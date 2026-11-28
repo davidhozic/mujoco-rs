@@ -16,6 +16,10 @@
   enabled via the ``download-static-mujoco`` Cargo feature :sup:`new`.
   It also supports cross-OS builds.
 
+.. rubric:: Bug fixes
+
+- MJZ (``application/zip``) encoding and decoding of |mj_spec| now work with static linking.
+
 .. rubric:: Other changes
 
 *MuJoCo downloads*

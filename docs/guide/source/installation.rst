@@ -289,7 +289,7 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
 
     .. tab:: Automatic download
 
-        To make MuJoCo-rs automatically download the (unofficial) statically MuJoCo library,
+        To make MuJoCo-rs automatically download the (unofficial) statically linkable MuJoCo library,
         enable MuJoCo-rs's Cargo feature ``download-static-mujoco``:
 
         ::

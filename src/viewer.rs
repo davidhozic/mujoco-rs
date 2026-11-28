@@ -871,7 +871,7 @@ impl MjViewer {
     ///     .build_passive(&model).unwrap();
     /// viewer.with_state_lock(|mut lock| {
     ///     let scene = lock.user_scene_mut();
-    ///     // SAFETY: the geom keeps the material, texture and object ids that `create_geom` zeroes.
+    ///     // SAFETY: the geom keeps the material, texture and object ids that `create_geom` sets to none.
     ///     unsafe {
     ///         scene.create_geom(MjtGeom::mjGEOM_BOX, Some([1.0, 1.0, 1.0]), Some([0.0, 0.0, 0.0]), None, None);
     ///     }
