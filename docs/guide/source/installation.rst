@@ -146,7 +146,7 @@ you can either tell MuJoCo-rs to download MuJoCo automatically or you can downlo
 
     .. tab:: Automatic download
 
-        To make MuJoCo-rs automatically download MuJoCo, enable MuJoCo-rs's Cargo feature
+        To make MuJoCo-rs automatically download the MuJoCo library, enable MuJoCo-rs's Cargo feature
         ``download-dynamic-mujoco``:
 
         ::
@@ -289,6 +289,13 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
 
     .. tab:: Automatic download
 
+        To make MuJoCo-rs automatically download the (unofficial) statically MuJoCo library,
+        enable MuJoCo-rs's Cargo feature ``download-static-mujoco``:
+
+        ::
+
+            cargo add mujoco-rs --features "download-static-mujoco"
+
         While Google Deepmind's MuJoCo team maintains the official dynamically linked release binaries,
         we (MuJoCo-rs authors) maintain unofficial statically linkable builds, uploaded at the
         `releases page <https://github.com/davidhozic/mujoco-fork/releases/tag/unofficial-3.17.0-static>`__
@@ -321,8 +328,6 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
         of the download location (by default, this is the build-script's output directory inside ``target/``).
         MuJoCo is extracted into its ``<os>-<arch>/mujoco-x.y.z-static/`` subdirectory
         (``mujoco-x.y.z-static-crt-static/`` for the Windows static CRT build).
-        The ``download-static-mujoco`` and ``download-dynamic-mujoco`` features cannot be
-        enabled together.
 
         These are the details for individual build:
 
