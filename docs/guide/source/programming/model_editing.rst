@@ -395,8 +395,7 @@ The world body does carry it, and it returns
     }
 
 ``delete`` is ``unsafe`` because MuJoCo cannot answer whether it already deleted an element. It
-keeps a deleted element allocated until the specification drops, so a second deletion of the same
-element frees it twice. The caller carries three obligations:
+frees the element during the deletion, so a second deletion of the same element is use-after-free. The caller carries three obligations:
 
 - Delete each element at most once.
 - Do not delete an element that the deletion of a body or a frame already took out of the
