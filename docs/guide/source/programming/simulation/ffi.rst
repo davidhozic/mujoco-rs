@@ -8,7 +8,7 @@ When the user requires extra flexibility that MuJoCo-rs does not offer, direct F
 C language structs and functions can be used. Most structs have their attributes public.
 The exceptions are the model-editing structs (``mjs*``, apart from the plain-data
 ``mjsOrientation``, ``mjsElement`` and ``mjsAuthored``) and the structs whose raw fields are
-unsafe to write directly (``mjLogConfig``, ``mjLogMessage``, ``mjrRendererInfo``). Read and write
+unsafe to write directly (``mjLogConfig``, ``mjLogMessage``, ``mjrRendererInfo``, ``mjBatchRecord``). Read and write
 the fields of the ``mjs*`` structs, ``mjLogConfig`` and ``mjLogMessage`` through the accessors of the
 matching wrapper.
 

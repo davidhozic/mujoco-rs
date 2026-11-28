@@ -85,7 +85,7 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     }
 
     /// Returns a mutable reference to the [`Vec`] holding [`MjvGeom`] objects which
-    /// are drawn upon each render call to the C++ (Simulate) viewer.
+    /// [`MjViewerCpp::sync_user_geoms`] copies to the C++ (Simulate) viewer.
     ///
     /// # Safety
     /// Every geom must be valid for rendering with the viewer's model: each index field
