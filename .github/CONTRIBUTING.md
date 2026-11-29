@@ -6,4 +6,4 @@ If you contribute, you agree to contribute under the [project's license](./LICEN
 
 Before you contribute also read the following:
 
-- [AI policy](./github/AI_POLICY.md).
+- [AI policy](./.github/AI_POLICY.md).
