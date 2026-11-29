@@ -35,9 +35,10 @@ at the start of the program.
     ``logto_console``, ``logto_file`` and ``logfile`` fields of
     :docs-rs:`~mujoco_rs::wrappers::mj_logging::<type>MjLogConfig` no longer reach the output.
     The install also writes every topic into the global topic bitmask once, so a bitmask that the
-    program set before the install is lost. The producer-side topic gate still reads that bitmask,
-    so a :docs-rs:`~mujoco_rs::wrappers::mj_logging::<fn>set_log_config` call after the install
-    still suppresses the topics it clears.
+    program set before the install is lost. Only the ``sleep`` topic has a producer-side gate that
+    still reads that bitmask, so a :docs-rs:`~mujoco_rs::wrappers::mj_logging::<fn>set_log_config`
+    call after the install suppresses only that topic. Filter the other topics by their
+    ``mujoco::<topic>`` target.
 
 .. attention::
 
