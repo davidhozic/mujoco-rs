@@ -733,7 +733,7 @@ fn extract_zip(filename: &Path, outdirname: &Path) {
     for i in 0..zip.len() {
         let mut zipfile = zip.by_index(i).unwrap();
         let mut path = if let Some(path) = zipfile.enclosed_name() { path } else {
-            println!("cargo::warning=Skipped potentially unsafe ZIP entry '{}' during extraction", zipfile.name());
+            println!("cargo::warning=Skipped potentially unsafe ZIP entry '{}' during extraction", String::from_utf8_lossy(zipfile.name_raw()));
             continue;
         };
 
@@ -752,7 +752,7 @@ fn extract_zip(filename: &Path, outdirname: &Path) {
             );
 
             std::io::copy(&mut zipfile, &mut outfile).unwrap_or_else(|err|
-                panic!("failed to copy {} to {} ({err})", zipfile.name(), path.display())
+                panic!("failed to copy {} to {} ({err})", String::from_utf8_lossy(zipfile.name_raw()), path.display())
             );
 
             outfile.sync_all().unwrap_or_else(|err|
