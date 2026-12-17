@@ -1,3 +1,14 @@
+7.2.1 (MuJoCo 3.17.0)
+=====================
+
+.. rubric:: Bug fixes
+
+*MuJoCo downloads*
+
+- Raised the version of the ``zip`` build dependency to 9.9.0, to fix a potential security
+  vulnerability, thus silencing Dependabot.
+- Raised the version of the ``pkg-config`` build dependency to 0.3.34, to fix potential build errors.
+
 7.2.0 (MuJoCo 3.17.0)
 =====================
 
