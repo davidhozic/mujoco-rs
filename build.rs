@@ -514,9 +514,9 @@ fn download_mujoco_dynamic(version: &str, host_os: &str) -> PathBuf {
     let download_url = format!("{MUJOCO_DOWNLOAD_LINK}/{version}/{filename}");
     let hash_verifier = |name: &str| {
         match name {
-            "mujoco-3.17.0-linux-aarch64.tar.gz" => Some("55467a37b74e7d943899768aee820e6754a66811ae5ffa17d2768f0c40fc983a"),
-            "mujoco-3.17.0-linux-x86_64.tar.gz" => Some("b3246fc698ca27e05ce36047fe2b6866fe23c9e95a26b3a84dd48f011b85e3e4"),
-            "mujoco-3.17.0-windows-x86_64.zip" => Some("84d92054e767d0b24b7a8a5c7f3e34e883eb8e4bf7e8eefd7604dd09d999a517"),
+            "mujoco-4.2.0-linux-aarch64.tar.gz" => Some("55467a37b74e7d943899768aee820e6754a66811ae5ffa17d2768f0c40fc983a"),
+            "mujoco-4.2.0-linux-x86_64.tar.gz" => Some("b3246fc698ca27e05ce36047fe2b6866fe23c9e95a26b3a84dd48f011b85e3e4"),
+            "mujoco-4.2.0-windows-x86_64.zip" => Some("84d92054e767d0b24b7a8a5c7f3e34e883eb8e4bf7e8eefd7604dd09d999a517"),
             _ => {
                 println!(
                     "cargo::warning=Skipping hash verification for '{name}' due to missed match case. \
@@ -582,14 +582,14 @@ fn download_mujoco_static(version: &str, target_os: &str) -> PathBuf {
     let download_url_mujoco = format!("{MUJOCO_DOWNLOAD_LINK}/unofficial-{version}-static/{filename_mujoco}");
     let hash_verifier_mujoco = |name: &str| {
         match name {
-            "mujoco-unofficial-3.17.0-static-linux-aarch64-crt-dynamic.tar.gz" => Some("481eeb359042dffe5417cdade701482b80fa38f6767bc49e6a2906264fa70cf0"),
-            "mujoco-unofficial-3.17.0-static-linux-x86_64-crt-dynamic.tar.gz" => Some("f9b816afa9dd8c88dcd16b96a01a0d062b5ab39aef6f245a6270f424ecb67dbd"),
-            "mujoco-unofficial-3.17.0-static-macos-aarch64-crt-dynamic.tar.gz" => Some("d8e01937fe9fff1c97a091168fcbd9029af927c27f5d39b099f314d9753dc768"),
-            "mujoco-unofficial-3.17.0-static-macos-x86_64-crt-dynamic.tar.gz" => Some("c687452c97cee6096a93b8adf19e8a869e4d96763d345bf362d51cfe525c4da8"),
-            "mujoco-unofficial-3.17.0-static-windows-aarch64-crt-dynamic.zip" => Some("50633ef5459aa21309c80e1679ffe0c29b708467df64011750f905a4944f0fd2"),
-            "mujoco-unofficial-3.17.0-static-windows-aarch64-crt-static.zip" => Some("17308b7bfd4d7ca69e780b2b8b22297be7529c3a35971e40deeda67b9242708b"),
-            "mujoco-unofficial-3.17.0-static-windows-x86_64-crt-dynamic.zip" => Some("78b50de6a84ebe3cd5176820e6fae6d08f50c44ff96670ab3fe03ddbf6bfabd5"),
-            "mujoco-unofficial-3.17.0-static-windows-x86_64-crt-static.zip" => Some("763f6dcacdf904c30c577806c8cfa1fd9025c7c711bc56dea75474ef257b65b5"),
+            "mujoco-unofficial-4.2.0-static-linux-aarch64-crt-dynamic.tar.gz" => Some("481eeb359042dffe5417cdade701482b80fa38f6767bc49e6a2906264fa70cf0"),
+            "mujoco-unofficial-4.2.0-static-linux-x86_64-crt-dynamic.tar.gz" => Some("f9b816afa9dd8c88dcd16b96a01a0d062b5ab39aef6f245a6270f424ecb67dbd"),
+            "mujoco-unofficial-4.2.0-static-macos-aarch64-crt-dynamic.tar.gz" => Some("d8e01937fe9fff1c97a091168fcbd9029af927c27f5d39b099f314d9753dc768"),
+            "mujoco-unofficial-4.2.0-static-macos-x86_64-crt-dynamic.tar.gz" => Some("c687452c97cee6096a93b8adf19e8a869e4d96763d345bf362d51cfe525c4da8"),
+            "mujoco-unofficial-4.2.0-static-windows-aarch64-crt-dynamic.zip" => Some("50633ef5459aa21309c80e1679ffe0c29b708467df64011750f905a4944f0fd2"),
+            "mujoco-unofficial-4.2.0-static-windows-aarch64-crt-static.zip" => Some("17308b7bfd4d7ca69e780b2b8b22297be7529c3a35971e40deeda67b9242708b"),
+            "mujoco-unofficial-4.2.0-static-windows-x86_64-crt-dynamic.zip" => Some("78b50de6a84ebe3cd5176820e6fae6d08f50c44ff96670ab3fe03ddbf6bfabd5"),
+            "mujoco-unofficial-4.2.0-static-windows-x86_64-crt-static.zip" => Some("763f6dcacdf904c30c577806c8cfa1fd9025c7c711bc56dea75474ef257b65b5"),
             _ => {
                 println!(
                     "cargo::warning=Skipping hash verification for '{name}' due to missed match case. \
@@ -607,14 +607,14 @@ fn download_mujoco_static(version: &str, target_os: &str) -> PathBuf {
         let download_url_simulate = format!("{MUJOCO_DOWNLOAD_LINK}/unofficial-{version}-static/{filename_simulate}");
         let hash_verifier_simulate = |name: &str| {
             match name {
-                "simulate-unofficial-3.17.0-static-linux-aarch64-crt-dynamic.tar.gz" => Some("452a5f9a3e43483ebbdb3b7d37f9c71b4b1d0cc8a78cb9fb96455a5eb97d08d6"),
-                "simulate-unofficial-3.17.0-static-linux-x86_64-crt-dynamic.tar.gz" => Some("03140a6205bd4154186549084ca15b736be22559e33ec1e6e77b3f586eef2e8c"),
-                "simulate-unofficial-3.17.0-static-macos-aarch64-crt-dynamic.tar.gz" => Some("194d92164bfb6da0761ccfef84a7dc2b936ced210300bf8403e7f9ddec7bdd76"),
-                "simulate-unofficial-3.17.0-static-macos-x86_64-crt-dynamic.tar.gz" => Some("bbf97afb047ce47da3b1b9dd051415d4e7aaf0608e9fe9328e62d3c40d94d435"),
-                "simulate-unofficial-3.17.0-static-windows-aarch64-crt-dynamic.zip" => Some("60fc5cb17f7d9783bfb452add4e87154eed221fa2ee214d0269200ec6455dddf"),
-                "simulate-unofficial-3.17.0-static-windows-aarch64-crt-static.zip" => Some("58a0097d4968d30165217cb8c067f73fadf5bf6dedc9828c519cabea6b22a050"),
-                "simulate-unofficial-3.17.0-static-windows-x86_64-crt-dynamic.zip" => Some("67859e2bf0ff07e3d2ce86594fac4ecce92ab88e6c08515bb22dd185dc138631"),
-                "simulate-unofficial-3.17.0-static-windows-x86_64-crt-static.zip" => Some("b497a704076d2aeb7f378472f9bd6991ceb596c4de9b9255c701fb811fff8d5f"),
+                "simulate-unofficial-4.2.0-static-linux-aarch64-crt-dynamic.tar.gz" => Some("452a5f9a3e43483ebbdb3b7d37f9c71b4b1d0cc8a78cb9fb96455a5eb97d08d6"),
+                "simulate-unofficial-4.2.0-static-linux-x86_64-crt-dynamic.tar.gz" => Some("03140a6205bd4154186549084ca15b736be22559e33ec1e6e77b3f586eef2e8c"),
+                "simulate-unofficial-4.2.0-static-macos-aarch64-crt-dynamic.tar.gz" => Some("194d92164bfb6da0761ccfef84a7dc2b936ced210300bf8403e7f9ddec7bdd76"),
+                "simulate-unofficial-4.2.0-static-macos-x86_64-crt-dynamic.tar.gz" => Some("bbf97afb047ce47da3b1b9dd051415d4e7aaf0608e9fe9328e62d3c40d94d435"),
+                "simulate-unofficial-4.2.0-static-windows-aarch64-crt-dynamic.zip" => Some("60fc5cb17f7d9783bfb452add4e87154eed221fa2ee214d0269200ec6455dddf"),
+                "simulate-unofficial-4.2.0-static-windows-aarch64-crt-static.zip" => Some("58a0097d4968d30165217cb8c067f73fadf5bf6dedc9828c519cabea6b22a050"),
+                "simulate-unofficial-4.2.0-static-windows-x86_64-crt-dynamic.zip" => Some("67859e2bf0ff07e3d2ce86594fac4ecce92ab88e6c08515bb22dd185dc138631"),
+                "simulate-unofficial-4.2.0-static-windows-x86_64-crt-static.zip" => Some("b497a704076d2aeb7f378472f9bd6991ceb596c4de9b9255c701fb811fff8d5f"),
                 _ => {
                     println!(
                         "cargo::warning=Skipping hash verification for '{name}' due to missed match case. \
