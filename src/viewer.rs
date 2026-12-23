@@ -1398,7 +1398,7 @@ impl MjViewer {
                 rectangle_from_ui,
                 HELP_MENU_TITLES,
                 Some(HELP_MENU_VALUES)
-            );
+            ).unwrap();
         }
 
         // Read later-required information and then drop the mutex lock
@@ -1459,7 +1459,7 @@ impl MjViewer {
                 rectangle_from_ui,
                 headers,
                 Some(&values)
-            );
+            ).unwrap();
         }
 
         // Check for slowdowns
@@ -1472,7 +1472,7 @@ impl MjViewer {
                 rectangle_full,
                 &format!("Realtime factor: {:.1} %", realtime_factor * 100.0),
                 None
-            );
+            ).unwrap();
         }
     }
 

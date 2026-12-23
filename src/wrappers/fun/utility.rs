@@ -375,10 +375,17 @@ pub fn mju_sqr_mat_td(res: &mut [MjtNum], mat: &[MjtNum], diag: Option<&[MjtNum]
 /// Intersect ray with pure geom, return nearest distance or -1 if no intersection.
 /// If `normal_out` is `Some`, it will be filled with the surface normal at the intersection.
 ///
-/// # Note
-/// MuJoCo raises a fatal error, which ends the process, when `geomtype` is not a plane, sphere,
-/// capsule, ellipsoid, cylinder or box.
+/// # Panics
+/// Panics if `geomtype` is not a plane, sphere, capsule, ellipsoid, cylinder or box.
 pub fn mju_ray_geom(pos: &[MjtNum; 3], mat: &[MjtNum; 9], size: &[MjtNum; 3], pnt: &[MjtNum; 3], vec: &[MjtNum; 3], geomtype: MjtGeomBase, normal_out: Option<&mut [MjtNum; 3]>) -> MjtNum  {
+    assert!(
+        matches!(
+            geomtype,
+            MjtGeomBase::mjGEOM_PLANE | MjtGeomBase::mjGEOM_SPHERE | MjtGeomBase::mjGEOM_CAPSULE
+                | MjtGeomBase::mjGEOM_ELLIPSOID | MjtGeomBase::mjGEOM_CYLINDER | MjtGeomBase::mjGEOM_BOX
+        ),
+        "geom type {geomtype:?} is not a primitive type"
+    );
     // SAFETY: all arguments are valid references; nullable parameters use null when None.
     unsafe { mujoco_c::mju_rayGeom(pos, mat, size, pnt, vec, geomtype as i32, normal_out.map_or(ptr::null_mut(), |x| x)) }
 }

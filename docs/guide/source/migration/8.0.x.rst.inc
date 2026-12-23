@@ -105,3 +105,17 @@ Removed deprecated methods and error variants
     // After
     body.add_frame().with_name("frame");
     body.add_geom().with_size([0.1; 3]).with_frame("frame").unwrap();
+
+Overlay text errors
+-------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>overlay` now returns a ``Result``
+instead of panicking when any of the input texts are non-ASCII or contain DEL.
+
+.. code-block:: rust
+
+    // Before
+    context.overlay(font, gridpos, viewport, "text", None);
+
+    // After
+    context.overlay(font, gridpos, viewport, "text", None)?;

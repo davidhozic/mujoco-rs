@@ -597,9 +597,9 @@ impl MjRenderer {
     ///   (only when the [`MjModel`] in `data` is incompatible with the internal [`MjvScene`] or
     ///   [`MjrContext`]).
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when the renderer's camera is a fixed camera
-    /// whose `fixedcamid` is out of range for `data`'s model.
+    /// # Panics
+    /// Panics if the renderer's camera is not valid for `data`'s model
+    /// (see [`MjvScene::update_with_catmask`]).
     pub fn sync_data<M: ModelType>(&mut self, data: &mut MjData<M>) -> Result<(), RendererError> {
         if !(
             self.scene.is_compatible_with_model(data.model()) &&
@@ -801,14 +801,13 @@ impl MjRenderer {
     /// Draws the scene to internal arrays.
     /// Use [`MjRenderer::rgb`] or [`MjRenderer::depth`] to obtain the rendered image.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when the scene holds geoms but
-    /// [`MjRenderer::sync_data`] was never called, which leaves `frustum_near` at zero.
-    ///
     /// # Errors
     /// - [`RendererError::GlutinError`] if the OpenGL context could not be made current.
     /// - [`RendererError::SceneError`] if the user-scene sync overflows the geom buffer.
     /// - [`RendererError::ContextError`] if reading pixels from the framebuffer fails.
+    ///
+    /// # Panics
+    /// Panics if the user scene holds geoms but [`MjRenderer::sync_data`] was never called.
     pub fn render(&mut self) -> Result<(), RendererError> {
         /* Sync user scene geoms into the main scene before rendering */
         sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
@@ -981,6 +980,7 @@ impl Drop for MjRenderer {
 
 #[cfg(test)]
 mod test {
+    use crate::error::MjrContextError;
     use crate::assert_relative_eq;
 
     use super::*;
@@ -1051,13 +1051,17 @@ mod test {
     /// This is only run on Linux due to EGL requirements (winit cannot be used on multiple threads).
     #[test]
     #[cfg(target_os = "linux")]
-    #[should_panic(expected = "ASCII")]
-    fn test_overlay_non_ascii_panics() {
+    fn test_overlay_rejects_non_ascii() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut renderer = MjRenderer::builder().build(&model).unwrap();
-        renderer.context.overlay(
-            MjtFont::mjFONT_NORMAL, MjtGridPos::mjGRID_TOPLEFT, MjrRectangle::default(), "\u{e9}", None
-        );
+        for (text, text2, rejected) in [("\u{e9}", None, "\u{e9}"), ("a", Some("\x7F"), "\x7F")] {
+            assert_eq!(
+                renderer.context.overlay(
+                    MjtFont::mjFONT_NORMAL, MjtGridPos::mjGRID_TOPLEFT, MjrRectangle::default(), text, text2
+                ),
+                Err(MjrContextError::NonAsciiText(rejected.to_owned()))
+            );
+        }
     }
 
     /// Decode a PNG file and return the raw pixel bytes.

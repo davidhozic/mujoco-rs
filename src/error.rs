@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::fmt;
 use std::io;
 
-use crate::wrappers::mj_model::{MjModelLayout, MjtObjBase};
+use crate::wrappers::mj_model::{MjModelLayout, MjtGeomBase, MjtObjBase};
 
 /// Errors that can occur in [`MjData`](crate::wrappers::MjData) physics data
 /// and Jacobian operations.
@@ -32,6 +32,15 @@ pub enum MjDataError {
     },
     /// The provided MuJoCo object type is not supported by this operation.
     UnsupportedObjectType(MjtObjBase),
+    /// The geom does not have the type that this operation requires.
+    GeomTypeMismatch {
+        /// The zero-based index of the geom.
+        id: usize,
+        /// The type that the operation requires.
+        expected: MjtGeomBase,
+        /// The type of the geom.
+        got: MjtGeomBase,
+    },
     /// MuJoCo failed to allocate the requested structure.
     AllocationFailed,
     /// A buffer passed to the operation is too small for the required data.
@@ -69,6 +78,11 @@ pub enum MjDataError {
         /// The zero-based index of the actuator or sensor.
         id: usize,
     },
+    /// The timestamps of a history buffer are not strictly increasing.
+    NonIncreasingTimes {
+        /// Index of the first timestamp that is not above the previous one.
+        index: usize,
+    },
     /// A history buffer cursor in the written state is outside its valid range.
     ///
     /// [`MjData::set_state`](crate::wrappers::MjData::set_state) rejects the write and leaves
@@ -103,6 +117,9 @@ impl fmt::Display for MjDataError {
             Self::UnsupportedObjectType(obj_type) => {
                 write!(f, "object type {obj_type:?} is not supported by this operation")
             }
+            Self::GeomTypeMismatch { id, expected, got } => {
+                write!(f, "geom {id} has type {got:?}, expected {expected:?}")
+            }
             Self::AllocationFailed => {
                 write!(f, "MuJoCo allocation failed")
             }
@@ -122,6 +139,9 @@ impl fmt::Display for MjDataError {
             }
             Self::NoHistoryBuffer { kind, id } => {
                 write!(f, "{kind} {id} has no history buffer")
+            }
+            Self::NonIncreasingTimes { index } => {
+                write!(f, "timestamp {index} is not above the previous timestamp")
             }
             Self::InvalidHistoryCursor { kind, id, nsample } => {
                 write!(f, "{kind} {id} history cursor is out of bounds [0, {nsample})")
@@ -270,6 +290,13 @@ pub enum MjrContextError {
         /// Minimum length the buffer must have.
         needed: usize,
     },
+    /// The contained text has a non-ASCII or a DEL byte, for which the font has no character.
+    NonAsciiText(String),
+    /// No Aux buffer exists at the index.
+    NoAuxBuffer {
+        /// The index that was supplied.
+        id: usize,
+    },
 }
 
 impl fmt::Display for MjrContextError {
@@ -291,6 +318,8 @@ impl fmt::Display for MjrContextError {
                      but need at least {needed}"
                 )
             }
+            Self::NonAsciiText(text) => write!(f, "text {text:?} is not ASCII without DEL"),
+            Self::NoAuxBuffer { id } => write!(f, "no Aux buffer exists at index {id}"),
         }
     }
 }

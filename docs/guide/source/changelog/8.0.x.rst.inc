@@ -55,6 +55,49 @@
   :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>LengthMismatch` for a source of the wrong length.
   The variant ``StateSliceLengthMismatch`` has been removed.
 
+- :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>overlay` now returns a ``Result``.
+  For a text that is not ASCII or that contains DEL, it returns
+  :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NonAsciiText` :sup:`new` instead of a panic.
+
+.. rubric:: Error handling
+
+- The following methods now return an error instead of letting MuJoCo stop the process (i.e., explicit checks were added):
+
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>init_ctrl_history` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>init_sensor_history` return
+    :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>NonIncreasingTimes`:sup:`new` for ``times``
+    that are not strictly increasing.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_ray_hfield` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_ray_mesh` return
+    :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>GeomTypeMismatch` :sup:`new` for
+    geoms that are not heightfields or meshes, respectively.
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>ray_hfield` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>ray_mesh` panic on such mismatches.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>set_aux` returns
+    :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NoAuxBuffer` :sup:`new` when the buffer
+    with given index does not exist.
+
+- The following functions now panic on invalid input instead of letting MuJoCo stop the process (i.e., explicit checks were added):
+
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update_with_catmask`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>render` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>find_selection`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>start` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>move_`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvCamera::<method>move_`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvCamera::<method>frame` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvCamera::<method>frustum`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvGLCamera::<method>average_camera` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvGeom::<method>connect`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>step`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>forward`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>reset`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>set_const` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>rollout`;
+  - :docs-rs:`~~mujoco_rs::wrappers::fun::utility::<fn>mju_ray_geom`.
+
+
 .. rubric:: New features and improvements
 
 *Model editing*
@@ -76,3 +119,19 @@
   refuses a model with equal assets but different bodies or geoms.
 - :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables,
   the flex shell cage diagonals and the text content, making a model with differing text now compatible.
+
+.. rubric:: Other changes
+
+- Removed the checks for errors that MuJoCo now handles itself:
+
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update_with_catmask` accept any
+    ``vis.quality.numslices``.
+    This also affects :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data`.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>move_` does nothing for an
+    out-of-range ``select``, instead of a panic.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>encode` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>encode` return an error for an empty
+    path, instead of a panic.
+  - :docs-rs:`~~mujoco_rs::wrappers::fun::utility::<fn>mju_normalize` returns 0 for an empty slice, instead of a
+    panic.
