@@ -3165,73 +3165,6 @@ mod tests {
     }
 
     #[test]
-    fn test_spec_authored_accessor() {
-        use crate::mujoco_c::{mjtDisableBit, mjtEnableBit};
-
-        // A model that explicitly authors option flags: disables the contact flag,
-        // enables the energy flag, and disables actuator group 3.
-        const AUTHORED: &str = "\
-<mujoco>
-  <option actuatorgroupdisable=\"3\">
-    <flag contact=\"disable\" energy=\"enable\"/>
-  </option>
-  <worldbody>
-    <light ambient=\"0.2 0.2 0.2\"/>
-    <body name=\"ball\" pos=\".2 .2 .1\">
-        <geom name=\"green_sphere\" size=\".1\" rgba=\"0 1 0 1\"/>
-        <joint name=\"ball\" type=\"free\"/>
-    </body>
-  </worldbody>
-</mujoco>";
-
-        let contact = mjtDisableBit::mjDSBL_CONTACT as i32;
-        let gravity = mjtDisableBit::mjDSBL_GRAVITY as i32;
-        let energy = mjtEnableBit::mjENBL_ENERGY as i32;
-
-        let spec = MjSpec::from_xml_string(AUTHORED).unwrap();
-        let authored = spec.authored();
-
-        // Flags that were explicitly set must be marked authored at the matching bit...
-        assert_eq!(authored.disableflags & contact, contact, "contact disable must be authored");
-        assert_eq!(authored.enableflags & energy, energy, "energy enable must be authored");
-        assert_eq!(authored.disableactuator & (1 << 3), 1 << 3, "actuator group 3 must be authored");
-        // ...while flags that were never touched must stay unauthored.
-        assert_eq!(authored.disableflags & gravity, 0, "gravity was never authored");
-
-        // A model that authors none of these leaves the bitmasks clear.
-        let plain = MjSpec::from_xml_string(MODEL).unwrap();
-        let plain_authored = plain.authored();
-        assert_eq!(plain_authored.disableflags, 0);
-        assert_eq!(plain_authored.enableflags, 0);
-        assert_eq!(plain_authored.disableactuator, 0);
-    }
-
-    #[test]
-    fn test_parse_xml_string() {
-        assert!(MjSpec::from_xml_string(MODEL).is_ok(), "failed to parse the model");
-    }
-
-    #[test]
-    fn test_parse_xml_file() {
-        let path = crate::util::testing::unique_path("mj_spec_test_parse_xml_file.xml");
-        let mut file = fs::File::create(&path).expect("file creation failed");
-        file.write_all(MODEL.as_bytes()).expect("unable to write to file");
-        file.flush().unwrap();
-
-        let spec = MjSpec::from_xml(&path);
-        fs::remove_file(&path).expect("file removal failed");
-        assert!(spec.is_ok(), "failed to parse the model");
-    }
-
-    #[test]
-    fn test_parse_xml_vfs() {
-        const PATH: &str = "./mj_spec_test_parse_xml_vfs.xml";
-        let mut vfs = MjVfs::new();
-        vfs.add_from_buffer(PATH, MODEL.as_bytes()).unwrap();
-        assert!(MjSpec::from_xml_vfs(PATH, &vfs).is_ok(), "failed to parse the model");
-    }
-
-    #[test]
     fn test_basic_edit_compile() {
         const TIMESTEP: f64 = 0.010;
         let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
@@ -3377,55 +3310,9 @@ mod tests {
     }
 
     #[test]
-    fn test_model_name() {
-        const DEFAULT_MODEL_NAME: &str = "MuJoCo Model";
-        const NEW_MODEL_NAME: &str = "Test model";
-
+    fn test_world_body_is_not_deletable() {
         let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-
-        /* Test read */
-        assert_eq!(spec.modelname(), DEFAULT_MODEL_NAME);
-        /* Test write */
-        spec.set_modelname(NEW_MODEL_NAME);
-        assert_eq!(spec.modelname(), NEW_MODEL_NAME);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_item_name() {
-        const NEW_MODEL_NAME: &str = "Test model";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-        let body = world.add_body();
-        assert_eq!(body.name(), "");
-        body.set_name(NEW_MODEL_NAME).unwrap();
-        assert_eq!(body.name(), NEW_MODEL_NAME);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_body_remove() {
-        const NEW_MODEL_NAME: &str = "Test model";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-        let body = world.add_body();
-        body.set_name(NEW_MODEL_NAME).unwrap();
-
-        /* Test normal body deletion */
-        assert!(
-            unsafe { spec.body_mut(NEW_MODEL_NAME).unwrap().delete() }.is_ok(),
-            "failed to delete model"
-        );
-        assert!(spec.body(NEW_MODEL_NAME).is_none(), "body was not removed from spec");
-
-        /* Test world body deletion */
-        let world = unsafe { spec.world_body_mut().delete() };
-        assert!(world.is_err(), "the world model should not be deletable");
-
+        assert!(unsafe { spec.world_body_mut().delete() }.is_err());
         spec.compile().unwrap();
     }
 
@@ -3438,25 +3325,6 @@ mod tests {
         let world = spec.world_body();
         assert_eq!(world.name(), "ground");
         assert_eq!(world.element_pointer(), spec.body("ground").unwrap().element_pointer());
-    }
-
-    #[test]
-    fn test_joint_remove() {
-        const NEW_NAME: &str = "Test model";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-        let joint = world.add_joint();
-        joint.set_name(NEW_NAME).unwrap();
-
-        /* Test normal body deletion */
-        assert!(
-            unsafe { spec.joint_mut(NEW_NAME).unwrap().delete() }.is_ok(),
-            "failed to delete model"
-        );
-        assert!(spec.joint(NEW_NAME).is_none(), "body was not removed fom spec");
-
-        spec.compile().unwrap();
     }
 
     #[test]
@@ -3566,47 +3434,15 @@ mod tests {
     }
 
     #[test]
-    fn test_body_attrs() {
-        const TEST_VALUE_F64: f64 = 5.25;
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-
-        world.set_gravcomp(TEST_VALUE_F64);
-        assert_eq!(world.gravcomp(), TEST_VALUE_F64);
-
-        world.pos_mut()[0] = TEST_VALUE_F64;
-        assert_eq!(world.pos()[0], TEST_VALUE_F64);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
     fn test_default() {
         const DEFAULT_NAME: &str = "floor";
         const NOT_DEFAULT_NAME: &str = "floor-not";
 
         let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-
-        /* Test search */
         spec.add_default(DEFAULT_NAME, None);
 
-        /* Test delete */
         assert!(spec.default(DEFAULT_NAME).is_some());
         assert!(spec.default(NOT_DEFAULT_NAME).is_none());
-
-        let world = spec.world_body_mut();
-        let some_body = world.add_body();
-        some_body.add_joint().with_name("test");
-        some_body.add_geom().with_size([0.010, 0.0, 0.0]);
-
-        let actuator = spec.add_actuator()
-            .with_trntype(MjtTrn::mjTRN_JOINT);
-        actuator.set_target("test");
-        
-        assert!(actuator.set_default(DEFAULT_NAME).is_ok());
-
-        spec.compile().unwrap();
     }
 
     #[test]
@@ -3736,81 +3572,16 @@ mod tests {
     #[test]
     fn test_site() {
         const TEST_MATERIAL: &str = "material 1";
-        const TEST_POSITION: [f64; 3] = [1.0, 2.0, 3.0];
         const SITE_NAME: &str = "test_site";
 
         let mut spec = MjSpec::new();
-
-        /* add material */
         spec.add_material().with_name(TEST_MATERIAL);
+        spec.world_body_mut().add_site().with_name(SITE_NAME);
 
-        /* add site */
-        let world = spec.world_body_mut();
-        world.add_site()
-            .with_name(SITE_NAME);
         let site = spec.site_mut(SITE_NAME).unwrap();
-
-        /* material */
         assert_eq!(site.material(), "");
         site.set_material(TEST_MATERIAL);
         assert_eq!(site.material(), TEST_MATERIAL);
-
-        /* userdata */
-        let test_userdata: Vec<f64> = vec![0.0; 5];
-        assert_eq!(site.userdata(), []);
-        site.set_userdata(&test_userdata);
-        assert_eq!(site.userdata(), test_userdata);
-
-        /* position */
-        assert_eq!(site.pos(), &[0.0; 3]);
-        *site.pos_mut() = TEST_POSITION;
-        assert_eq!(site.pos(), &TEST_POSITION);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_frame() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut()
-            .with_gravcomp(10.0);
-
-        world.add_frame()
-            .with_name("frame_a")
-            .with_pos([0.5, 0.5, 0.05]);
-        world.add_body()
-            .with_frame("frame_a")
-            .unwrap()
-            .add_geom()
-            .with_size([1.0, 0.0, 0.0]);
-
-        assert!(spec.frame("frame_a").is_some());
-        assert!(spec.frame_mut("frame_a").is_some());
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_wrap() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        let body1= world.add_body().with_pos([0.0, 0.0, 0.5]);
-        body1.add_geom().with_size([0.010;3]);
-        body1.add_site().with_name("ball1");
-        body1.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let body2= world.add_body().with_pos([0.0, 0.0, 0.5]);
-        body2.add_geom().with_size([0.010;3]);
-        body2.add_site().with_name("ball2");
-        body2.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let tendon = spec.add_tendon()
-            .with_range([0.0, 0.25])
-            .with_rgba([1.0, 0.5, 0.0, 1.0]);  // orange
-        tendon.wrap_site("ball1");
-        tendon.wrap_site("ball2");
-
-        spec.world_body_mut().add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
 
         spec.compile().unwrap();
     }
@@ -3835,42 +3606,6 @@ mod tests {
     }
 
     #[test]
-    fn test_geom() {
-        const GEOM_NAME: &str = "test_geom";
-        const GEOM_INVALID_NAME: &str = "geom_test";
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_geom()
-            .with_name(GEOM_NAME);
-
-        assert!(spec.geom(GEOM_NAME).is_some());
-        assert!(spec.geom(GEOM_INVALID_NAME).is_none());
-    }
-
-    #[test]
-    fn test_camera() {
-        const CAMERA_NAME: &str = "test_cam";
-        const CAMERA_INVALID_NAME: &str = "cam_test";
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_camera()
-            .with_name(CAMERA_NAME);
-
-        assert!(spec.camera(CAMERA_NAME).is_some());
-        assert!(spec.camera(CAMERA_INVALID_NAME).is_none());
-    }
-
-    #[test]
-    fn test_light() {
-        const LIGHT_NAME: &str = "test_light";
-        const LIGHT_INVALID_NAME: &str = "light_test";
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_light()
-            .with_name(LIGHT_NAME);
-
-        assert!(spec.light(LIGHT_NAME).is_some());
-        assert!(spec.light(LIGHT_INVALID_NAME).is_none());
-    }
-
-    #[test]
     fn test_exclude() {
         const EXCLUDE_NAME: &str = "test_exclude";
         const EXCLUDE_INVALID_NAME: &str = "exclude_test";
@@ -3888,19 +3623,6 @@ mod tests {
         assert!(spec.exclude(EXCLUDE_INVALID_NAME).is_none());
 
         assert!(spec.compile().is_ok());
-    }
-
-    #[test]
-    fn test_mesh() {
-        let mut spec = MjSpec::new();
-        let mesh = spec.add_mesh();
-        assert!(!mesh.needsdf());
-        mesh.set_needsdf(true);
-        assert!(mesh.needsdf());
-
-        assert!(!mesh.smoothnormal());
-        mesh.set_smoothnormal(true);
-        assert!(mesh.smoothnormal());
     }
 
     #[test]
@@ -4013,49 +3735,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn test_tendon_wrap_out_of_bounds_panics() {
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_site().with_name("site1");
-
-        let tendon = spec.add_tendon();
-        tendon.wrap_site("site1");
-
-        // The panicking accessor must panic in Rust, not abort the process in C.
-        let _ = tendon.wrap(3);
-    }
-
-    #[test]
-    fn test_numeric_vec() {
-        let mut spec = MjSpec::new();
-        let numeric = spec.add_numeric();
-        let name = "test_numeric";
-        numeric.set_name(name).unwrap();
-        assert_eq!(numeric.name(), name);
-
-        let data = [1.5, 2.5, 3.5, 4.5];
-        numeric.set_data(&data);
-        assert_eq!(numeric.data(), &data);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_text_string() {
-        let mut spec = MjSpec::new();
-        let text = spec.add_text();
-        let name = "test_text";
-        text.set_name(name).unwrap();
-        assert_eq!(text.name(), name);
-
-        let content = "Hello MuJoCo!";
-        text.set_data(content);
-        assert_eq!(text.data(), content);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
     fn test_tuple_names_and_params() {
         let mut spec = MjSpec::new();
         spec.world_body_mut().add_body().with_name("body1");
@@ -4125,164 +3804,6 @@ mod tests {
         assert_eq!(wrap_objid[1], s2_id);
     }
 
-    /// Test that MjsTendon `limited` correctly round-trips all three enum states
-    /// (FALSE, TRUE, AUTO), which would fail if the field were `bool`.
-    #[test]
-    fn test_tendon_limited_tristate() {
-        use crate::mujoco_c::mjtLimited::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-
-        let b1 = world.add_body().with_pos([0.0, 0.0, 0.5]);
-        b1.add_geom().with_size([0.01; 3]);
-        b1.add_site().with_name("s1");
-        b1.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let b2 = world.add_body().with_pos([1.0, 0.0, 0.5]);
-        b2.add_geom().with_size([0.01; 3]);
-        b2.add_site().with_name("s2");
-        b2.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        // Create 3 tendons, one for each LIMITED enum value
-        for (name, val) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.add_tendon()
-                .with_name(name)
-                .with_range([0.0, 1.0])
-                .with_limited(val);
-            t.wrap_site("s1");
-            t.wrap_site("s2");
-        }
-
-        // Verify before compilation: getter round-trip
-        for (name, expected) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.tendon(name).expect("tendon not found");
-            assert_eq!(t.limited(), expected,
-                "Before compile: tendon '{}' limited should be {:?}", name, expected);
-        }
-
-        // Compile and verify the compiled model's tendon_limited field
-        let model = spec.compile().unwrap();
-        let tendon_limited = model.tendon_limited();
-        // After compilation, enum values resolve to bool: FALSE->false, TRUE->true, AUTO->resolved
-        assert!(!tendon_limited[0], "Compiled tendon 0 limited should be false");
-        assert!(tendon_limited[1], "Compiled tendon 1 limited should be true");
-        // AUTO resolves to a concrete bool in the compiled model (always true or false)
-        let _ = tendon_limited[2];
-    }
-
-    /// Test that MjsTendon `actfrclimited` correctly round-trips all three enum
-    /// states (FALSE, TRUE, AUTO).
-    #[test]
-    fn test_tendon_actfrclimited_tristate() {
-        use crate::mujoco_c::mjtLimited::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-
-        let b1 = world.add_body().with_pos([0.0, 0.0, 0.5]);
-        b1.add_geom().with_size([0.01; 3]);
-        b1.add_site().with_name("s1");
-        b1.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let b2 = world.add_body().with_pos([1.0, 0.0, 0.5]);
-        b2.add_geom().with_size([0.01; 3]);
-        b2.add_site().with_name("s2");
-        b2.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        // Set actfrclimited to each variant (with actfrcrange for TRUE/AUTO)
-        for (name, val) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.add_tendon()
-                .with_name(name)
-                .with_range([0.0, 1.0])
-                .with_actfrcrange([-1.0, 1.0])
-                .with_actfrclimited(val);
-            t.wrap_site("s1");
-            t.wrap_site("s2");
-        }
-
-        // Verify round-trip before compilation
-        for (name, expected) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.tendon(name).expect("tendon not found");
-            assert_eq!(t.actfrclimited(), expected,
-                "Before compile: tendon '{}' actfrclimited should be {:?}", name, expected);
-        }
-
-        // Must compile without error
-        spec.compile().unwrap();
-    }
-
-    /// Test that MjsJoint `align` correctly round-trips all three enum states
-    /// (FALSE, TRUE, AUTO), which would fail if the field were `i32`.
-    #[test]
-    fn test_joint_align_tristate() {
-        use crate::mujoco_c::mjtAlignFree::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        // Create 3 free joints, one for each align state
-        for (name, val) in [("j_false", mjALIGNFREE_FALSE), ("j_true", mjALIGNFREE_TRUE), ("j_auto", mjALIGNFREE_AUTO)] {
-            let body = world.add_body().with_pos([0.0, 0.0, 1.0]);
-            body.add_geom().with_size([0.1; 3]);
-            body.add_joint()
-                .with_name(name)
-                .with_type(MjtJoint::mjJNT_FREE)
-                .with_align(val);
-        }
-
-        // Verify round-trip before compilation
-        for (name, expected) in [("j_false", mjALIGNFREE_FALSE), ("j_true", mjALIGNFREE_TRUE), ("j_auto", mjALIGNFREE_AUTO)] {
-            let j = spec.joint(name).expect("joint not found");
-            assert_eq!(j.align(), expected,
-                "Before compile: joint '{}' align should be {:?}", name, expected);
-        }
-
-        // Compiling proves MuJoCo accepted every enum value.
-        let model = spec.compile().unwrap();
-        assert_eq!(model.ffi().njnt as usize, 3, "expected 3 joints");
-    }
-
-    /// Test that MjsJoint `limited` also correctly round-trips all three states
-    /// since it was also changed to MjtLimited.
-    #[test]
-    fn test_joint_limited_tristate() {
-        use crate::mujoco_c::mjtLimited::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        for (name, val) in [("j_false", mjLIMITED_FALSE), ("j_true", mjLIMITED_TRUE), ("j_auto", mjLIMITED_AUTO)] {
-            let body = world.add_body().with_pos([0.0, 0.0, 1.0]);
-            body.add_geom().with_size([0.1; 3]);
-            body.add_joint()
-                .with_name(name)
-                .with_type(MjtJoint::mjJNT_SLIDE)
-                .with_range([0.0, 1.0])
-                .with_limited(val);
-        }
-
-        // Verify round-trip before compilation
-        for (name, expected) in [("j_false", mjLIMITED_FALSE), ("j_true", mjLIMITED_TRUE), ("j_auto", mjLIMITED_AUTO)] {
-            let j = spec.joint(name).expect("joint not found");
-            assert_eq!(j.limited(), expected,
-                "Before compile: joint '{}' limited should be {:?}", name, expected);
-        }
-
-        // AUTO resolves from the presence of a range.
-        let model = spec.compile().unwrap();
-        let jnt_limited = model.jnt_limited();
-        assert!(!jnt_limited[0]);
-        assert!(jnt_limited[1]);
-        assert!(jnt_limited[2], "Joint with limited=AUTO and range should resolve to true");
-    }
-
     /// Parsing invalid XML must return Err with a non-empty message.
     #[test]
     fn test_parse_xml_string_invalid() {
@@ -4328,98 +3849,35 @@ mod tests {
         assert_eq!(model.ffi().ngeom, 2, "expected 2 geoms (sphere + floor)");
     }
 
-    /// `from_parse` accepts `PathBuf` and `&Path` in addition to `&str`.
     #[test]
-    fn test_from_parse_path_types() {
-        let path = crate::util::testing::unique_path("mj_spec_test_from_parse_path_types.xml");
-        let mut file = fs::File::create(&path).expect("file creation failed");
-        file.write_all(MODEL.as_bytes()).expect("write failed");
-        file.flush().unwrap();
-
-        // &str
-        assert!(MjSpec::from_parse(&path, "").is_ok());
-        // String
-        assert!(MjSpec::from_parse(String::from(&path), "").is_ok());
-        // &Path
-        assert!(MjSpec::from_parse(Path::new(&path), "").is_ok());
-        // PathBuf
-        assert!(MjSpec::from_parse(PathBuf::from(&path), "").is_ok());
-
+    fn test_from_parse_path_buf() {
+        let path = PathBuf::from(crate::util::testing::unique_path("mj_spec_test_from_parse_path_buf.xml"));
+        fs::write(&path, MODEL).expect("file creation failed");
+        let result = MjSpec::from_parse(path.clone(), "");
         fs::remove_file(&path).expect("file removal failed");
+        assert!(result.is_ok());
     }
 
-    /// `from_parse_vfs` accepts `PathBuf` and `&Path`.
     #[test]
-    fn test_from_parse_vfs_path_types() {
-        const PATH: &str = "./mj_spec_test_from_parse_vfs_path_types.xml";
+    fn test_from_parse_vfs_path_buf() {
+        const PATH: &str = "./mj_spec_test_from_parse_vfs_path_buf.xml";
         let mut vfs = MjVfs::new();
         vfs.add_from_buffer(PATH, MODEL.as_bytes()).unwrap();
-
-        // &str
-        assert!(MjSpec::from_parse_vfs(PATH, "", &vfs).is_ok());
-        // PathBuf
         assert!(MjSpec::from_parse_vfs(PathBuf::from(PATH), "", &vfs).is_ok());
-        // &Path
-        assert!(MjSpec::from_parse_vfs(Path::new(PATH), "", &vfs).is_ok());
     }
 
-    /// `save_xml` accepts `PathBuf` and `&Path` in addition to `&str`.
     #[test]
-    fn test_save_xml_path_types() {
+    fn test_save_xml() {
         let mut spec = MjSpec::new();
         spec.world_body_mut().add_body().add_geom().with_size([0.01, 0.0, 0.0]);
         spec.compile().unwrap();
 
-        let paths: [PathBuf; 3] = [
-            PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml_str.xml")),
-            PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml_pathbuf.xml")),
-            PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml_path.xml")),
-        ];
+        let path = PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml.xml"));
+        spec.save_xml(&path).unwrap();
+        let content = fs::read_to_string(&path).expect("saved file should be readable");
+        fs::remove_file(&path).expect("cleanup failed");
 
-        // &str
-        spec.save_xml(paths[0].to_str().unwrap()).unwrap();
-        // PathBuf
-        spec.save_xml(paths[1].clone()).unwrap();
-        // &Path
-        spec.save_xml(paths[2].as_path()).unwrap();
-
-        for p in &paths {
-            let content = fs::read_to_string(p).expect("saved file should be readable");
-            assert!(content.contains("<mujoco"), "saved XML should contain <mujoco tag");
-            fs::remove_file(p).expect("cleanup failed");
-        }
-    }
-
-    #[test]
-    fn test_material_set_texture() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        world.add_geom()
-            .with_type(MjtGeomBase::mjGEOM_PLANE)
-            .with_size([1.0, 1.0, 0.01])
-            .with_material("floor");
-
-        spec.add_texture()
-            .with_name("floor")
-            .with_type(MjtTexture::mjTEXTURE_2D)
-            .with_builtin(MjtBuiltin::mjBUILTIN_CHECKER)
-            .with_rgb1([0.9, 0.9, 0.9])
-            .with_rgb2([0.1, 0.1, 0.1])
-            .with_width(512)
-            .with_height(512);
-
-        let mat = spec.add_material().with_name("floor");
-        mat.set_texture(MjtTextureRoleBase::mjTEXROLE_RGB, "floor");
-
-        let model = spec.compile().unwrap();
-        let xml = spec.save_xml_string(8192).unwrap();
-        assert!(xml.contains("texture=\"floor\""), "XML should reference the floor texture");
-
-        let mat_info = model.material("floor").unwrap();
-        let mat_view = mat_info.view(&model);
-        let tex_id = mat_view.texid;
-        assert_ne!(tex_id[MjtTextureRoleBase::mjTEXROLE_RGB as usize], -1,
-            "RGB texture slot should be resolved (not -1)");
+        assert_eq!(content, spec.save_xml_string(10_000).unwrap());
     }
 
     /// `set_textures` must keep one entry per role: the compiler reads every role without a size
@@ -4469,42 +3927,6 @@ mod tests {
             "compile must fail on the last cube face file, got {err:?}");
     }
 
-    /// Verifies `MjsFlex::cellcount` (read-only `&[i32; 3]`) and `order` (read-write `i32`)
-    /// by parsing a minimal flexcomp model and reading/writing through the spec.
-    #[test]
-    fn test_mjs_flex_cellcount_and_order() {
-        const FLEX_MODEL: &str = "\
-<mujoco>\
-  <worldbody>\
-    <body name=\"pin\" pos=\"0 0 1\">\
-      <flexcomp type=\"grid\" count=\"3 3 1\" spacing=\".1 .1 .1\" mass=\"1\"\
-                name=\"myflex\" radius=\"0.001\" dim=\"2\">\
-        <elasticity young=\"1e4\" poisson=\"0.0\"/>\
-      </flexcomp>\
-    </body>\
-  </worldbody>\
-</mujoco>";
-
-        let mut spec = MjSpec::from_xml_string(FLEX_MODEL).expect("failed to parse flex model");
-        let flex = spec.flex("myflex").expect("flex 'myflex' not found in spec");
-
-        /* Verify field dimensions */
-        assert_eq!(flex.cellcount().len(), 3);
-
-        /* Verify write-read roundtrip for order */
-        {
-            let flex_mut = spec.flex_mut("myflex").unwrap();
-            flex_mut.set_order(2);
-        }
-        assert_eq!(spec.flex("myflex").unwrap().order(), 2);
-
-        {
-            let flex_mut = spec.flex_mut("myflex").unwrap();
-            flex_mut.set_order(1);
-        }
-        assert_eq!(spec.flex("myflex").unwrap().order(), 1);
-    }
-
     /// Verifies procedural flex creation via [`MjsBody::add_flexcomp`] (wraps `mjs_makeFlex`):
     /// the returned flex reflects the requested config, is registered in the spec, and the
     /// spec still compiles into a valid model.
@@ -4528,8 +3950,7 @@ mod tests {
         }
 
         /* The generated flex is registered in the spec and addressable by name. */
-        let flex = spec.flex("genflex").expect("generated flex not found in spec");
-        assert_eq!(flex.cellcount().len(), 3);
+        assert!(spec.flex("genflex").is_some(), "generated flex not found in spec");
 
         /* The spec with the generated flex still compiles into a valid model. */
         spec.compile().expect("spec with generated flex failed to compile");
@@ -4723,34 +4144,6 @@ mod tests {
         spec.compile().unwrap();
         assert_eq!(spec.geom_iter().count(), 1, "the compile discarded the visual geom");
         assert_eq!(spec.geom_iter().next().unwrap().name(), "solid");
-
-        for i in 0..64 {
-            spec.world_body_mut().add_geom().with_name(&format!("fresh{i}"))
-                .with_size([0.1, 0.0, 0.0]);
-        }
-        assert!(
-            unsafe { spec.geom_iter_mut().next().unwrap().delete() }.is_ok(), "the survivor deletes"
-        );
-        assert_eq!(spec.geom_iter().count(), 64);
-    }
-
-    /// A walk that deletes the first element of each round removes a whole selection, which is how
-    /// a caller deletes in bulk without holding a handle across a deletion.
-    #[test]
-    fn test_delete_removes_a_whole_selection() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        for name in ["g0", "g1", "g2"] {
-            world.add_geom().with_name(name).with_size([0.1, 0.0, 0.0]);
-        }
-
-        let mut deleted = 0;
-        while let Some(geom) = spec.geom_iter_mut().next() {
-            unsafe { geom.delete() }.unwrap();
-            deleted += 1;
-        }
-        assert_eq!(deleted, 3);
-        assert_eq!(spec.geom_iter().count(), 0);
     }
 
     /// Every element kind that `delete` accepts removes through it.

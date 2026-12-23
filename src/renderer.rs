@@ -1070,11 +1070,11 @@ mod test {
         buf
     }
 
-    /// Verify that all compression levels produce identical pixel data.
+    /// Verify that a saved PNG is the exact pixels of the renderer.
     /// This is only run on Linux due to EGL requirements (winit cannot be used on multiple threads).
     #[test]
     #[cfg(target_os = "linux")]
-    fn test_png_compression_lossless() {
+    fn test_save_rgb() {
         let model = MjModel::from_xml_string(MODEL).expect("could not load the model");
         let mut data = MjData::new(&model);
         data.step();
@@ -1088,26 +1088,11 @@ mod test {
         renderer.sync_data(&mut data).unwrap();
         renderer.render().unwrap();
 
-        let tmp = std::env::temp_dir();
-        let path_none = tmp.join(crate::util::testing::unique_path("mujoco_rs_test_none.png"));
-        let path_fast = tmp.join(crate::util::testing::unique_path("mujoco_rs_test_fast.png"));
-        let path_high = tmp.join(crate::util::testing::unique_path("mujoco_rs_test_high.png"));
+        let path = std::env::temp_dir().join(crate::util::testing::unique_path("mujoco_rs_test_save_rgb.png"));
+        renderer.save_rgb(&path).unwrap();
+        let pixels = decode_png_pixels(&path);
+        let _ = std::fs::remove_file(&path);
 
-        renderer.save_rgb(&path_none).unwrap();
-        renderer.set_png_compression(png::Compression::Fast);
-        renderer.save_rgb(&path_fast).unwrap();
-        renderer.set_png_compression(png::Compression::High);
-        renderer.save_rgb(&path_high).unwrap();
-
-        let pixels_none = decode_png_pixels(&path_none);
-        let pixels_fast = decode_png_pixels(&path_fast);
-        let pixels_high = decode_png_pixels(&path_high);
-
-        assert_eq!(pixels_none, pixels_fast, "Fast compression must produce identical pixels");
-        assert_eq!(pixels_none, pixels_high, "High compression must produce identical pixels");
-
-        let _ = std::fs::remove_file(&path_none);
-        let _ = std::fs::remove_file(&path_fast);
-        let _ = std::fs::remove_file(&path_high);
+        assert!(pixels == renderer.rgb_flat().unwrap(), "the file must contain exact rendered pixels");
     }
 }

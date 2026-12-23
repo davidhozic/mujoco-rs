@@ -91,7 +91,8 @@ mod tests {
         let cache = MjCache::current();
         // Preallocated by default.
         assert_eq!(cache.capacity(), MJ_DEFAULT_CACHE_CAPACITY);
-        assert_eq!(cache.set_capacity(0), cache.capacity());
+        assert_eq!(cache.set_capacity(0), 0);
+        assert_eq!(cache.capacity(), 0);
     }
 
     /// Tests whether the cache actually caches elements.

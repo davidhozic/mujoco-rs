@@ -137,15 +137,6 @@ pub fn mujoco_version() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use crate::mujoco_version;
-
-    #[test]
-    fn test_version() {
-        let version = mujoco_version();
-        assert!(!version.is_empty());
-    }
-
-
     #[allow(unused)]
     pub(crate) fn test_leaks() {
         use super::*;

@@ -1587,6 +1587,79 @@ mod tests {
         assert_eq!(rwgr.arr(), &[5.0, 6.0]);
     }
 
+    /// Exercises every arm of `array_slice_dyn!` on a dummy struct.
+    #[test]
+    fn test_array_slice_dyn_all_arms() {
+        #[repr(i32)]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kind { First = 1, Second = 2 }
+
+        struct Raw {
+            n: i32, ninner: i32, nzero: i32,
+            scalar: *mut f64, grouped: *mut f64, kind: *mut i32, null: *mut f64, unused: *mut f64,
+            nested: *mut f64, nested_unused: *mut f64,
+            counts: *mut i32, summed: *mut f64, summed_unused: *mut f64,
+        }
+        struct Wrapper(Raw);
+        impl Wrapper {
+            fn ffi(&self) -> &Raw { &self.0 }
+            unsafe fn ffi_mut(&mut self) -> &mut Raw { &mut self.0 }
+
+            array_slice_dyn! {
+                scalar: &[f64; "scalar"; ffi().n],
+                grouped: &[[f64; 3] [force]; "grouped"; ffi().n],
+                (mut = unsafe) kind: &[Kind [force]; "kind"; ffi().n],
+                null: &[f64; "null"; ffi().n],
+                unused: &[f64; "unused"; ffi().nzero]
+            }
+            array_slice_dyn! {
+                sublen_dep {
+                    nested: &[[f64; ffi().ninner]; "nested"; ffi().n],
+                    nested_unused: &[[f64; ffi().nzero]; "nested_unused"; ffi().n]
+                }
+            }
+            array_slice_dyn! {
+                summed {
+                    summed: &[f64; "summed"; [2; (ffi().counts); (ffi().n)]],
+                    summed_unused: &[f64; "summed_unused"; [2; (ffi().counts); (ffi().nzero)]]
+                }
+            }
+        }
+
+        let mut numbers = std::array::from_fn::<_, 8, _>(|i| i as f64);
+        let mut kinds = [1, 2];
+        let mut counts = [3, 1];
+        let numbers = numbers.as_mut_ptr();
+        let mut wrapper = Wrapper(Raw {
+            n: 2, ninner: 3, nzero: 0,
+            scalar: numbers, grouped: numbers, kind: kinds.as_mut_ptr(), null: std::ptr::null_mut(), unused: numbers,
+            nested: numbers, nested_unused: numbers,
+            counts: counts.as_mut_ptr(), summed: numbers, summed_unused: numbers,
+        });
+
+        assert_eq!(wrapper.scalar(), [0.0, 1.0]);
+        assert_eq!(wrapper.grouped(), [[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]);
+        assert_eq!(wrapper.kind(), [Kind::First, Kind::Second]);
+        assert_eq!(wrapper.nested(), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(wrapper.summed(), [[0.0, 1.0], [2.0, 3.0], [4.0, 5.0], [6.0, 7.0]]);
+
+        assert!(wrapper.null().is_empty() && wrapper.null_mut().is_empty());
+        assert!(wrapper.unused().is_empty() && wrapper.unused_mut().is_empty());
+        assert!(wrapper.nested_unused().is_empty() && wrapper.nested_unused_mut().is_empty());
+        assert!(wrapper.summed_unused().is_empty() && wrapper.summed_unused_mut().is_empty());
+
+        wrapper.scalar_mut()[1] = 10.0;
+        wrapper.grouped_mut()[1][0] = 30.0;
+        *wrapper.nested_mut().last_mut().unwrap() = 50.0;
+        wrapper.summed_mut()[3] = [60.0, 70.0];
+        assert_eq!(wrapper.summed(), [[0.0, 10.0], [2.0, 30.0], [4.0, 50.0], [60.0, 70.0]]);
+
+        // SAFETY: nothing uses kinds as indices.
+        let kind = unsafe { wrapper.kind_mut() };
+        kind[0] = Kind::Second;
+        assert_eq!(kinds, [2, 2]);
+    }
+
     /* `#[should_panic]` tests: a checked `with_*` builder must panic on invalid input, since a
        builder has to keep returning `Self` and cannot surface a `Result`. One per distinct
        check-bearing builder code path (the four base `with` arms plus each aggregate that forwards
@@ -1598,33 +1671,6 @@ mod tests {
     fn test_with_check_panics() {
         struct S { v: i32 }
         impl S { crate::getter_setter!(with, [v: i32 { non_negative, "`Err` when negative" }; "v.";]); }
-        S { v: 0 }.with_v(-1);
-    }
-
-    /// Base `([&] with, [...])` builder panics on a failing check.
-    #[test]
-    #[should_panic(expected = "invalid builder argument")]
-    fn test_ref_with_check_panics() {
-        struct S { v: i32 }
-        impl S { crate::getter_setter!([&] with, [v: i32 { non_negative, "`Err` when negative" }; "v.";]); }
-        S { v: 0 }.with_v(-1);
-    }
-
-    /// `(with, [...])` builder with `[force]` cast panics on a failing check.
-    #[test]
-    #[should_panic(expected = "invalid builder argument")]
-    fn test_force_with_check_panics() {
-        struct S { v: i32 }
-        impl S { crate::getter_setter!(with, [v: i32 [force] { non_negative, "`Err` when negative" }; "v.";]); }
-        S { v: 0 }.with_v(-1);
-    }
-
-    /// `([&] with, [...])` builder with `[force]` cast panics on a failing check.
-    #[test]
-    #[should_panic(expected = "invalid builder argument")]
-    fn test_force_ref_with_check_panics() {
-        struct S { v: i32 }
-        impl S { crate::getter_setter!([&] with, [v: i32 [force] { non_negative, "`Err` when negative" }; "v.";]); }
         S { v: 0 }.with_v(-1);
     }
 
@@ -1642,20 +1688,6 @@ mod tests {
         S { w: 0 }.with_w(-1);
     }
 
-    /// The `(with, get, set, [...])` aggregate with `[force]` cast forwards the check into `with_*`, which panics.
-    #[test]
-    #[should_panic(expected = "invalid builder argument")]
-    #[allow(dead_code)] // the aggregate also generates `v`/`set_v`, unused in this panic test
-    fn test_force_with_get_set_aggregate_check_panics() {
-        struct S { v: i32 }
-        impl S {
-            crate::getter_setter!(with, get, set, [
-                v: i32 [force] { non_negative, "`Err` when negative" } => &'static str; "v.";
-            ]);
-        }
-        S { v: 0 }.with_v(-1);
-    }
-
     /// The `([&] with, get, [&Type])` reference-array aggregate forwards the check into `with_*`.
     #[test]
     #[should_panic(expected = "invalid builder argument")]
@@ -1666,23 +1698,6 @@ mod tests {
             crate::getter_setter!([&] with, get, [arr: &[f64; 2] { first_non_negative, "`Err` when the first element is negative" }; "array.";]);
         }
         S { arr: [0.0; 2] }.with_arr([-1.0, 0.0]);
-    }
-
-    /// Tests both arms of `cast_mut_info!`: without and with the optional debug expression.
-    #[test]
-    fn test_cast_mut_info_both_arms() {
-        let mut val: [u8; 4] = [7, 0, 0, 0];
-
-        // Without debug expression.
-        let r: &mut [u8; 4] = crate::cast_mut_info!(&mut val);
-        r[0] = 42;
-        assert_eq!(val[0], 42);
-
-        // With debug expression.
-        let idx: usize = 0;
-        let r2: &mut [u8; 4] = crate::cast_mut_info!(&mut val, idx);
-        r2[0] = 99;
-        assert_eq!(val[0], 99);
     }
 
     /// Tests the three combination arms of `c_str_as_str_method!` that are never

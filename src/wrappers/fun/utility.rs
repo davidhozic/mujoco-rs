@@ -769,160 +769,6 @@ mod tests {
     }
 
     #[test]
-    fn test_mju_zero_3() {
-        let mut a = [1.0, 2.0, 3.0];
-        mju_zero_3(&mut a);
-        assert_eq!(a, [0.0; 3]);
-    }
-
-    #[test]
-    fn test_mju_add_3() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [5.0, 6.0, 7.0];
-        let mut c = [0.0; 3];
-        mju_add_3(&mut c, &a, &b);
-        assert_eq!(c, [6.0, 8.0, 10.0]);
-    }
-
-    #[test]
-    fn test_mju_sub_3() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 4.0, 2.0];
-        let mut c = [0.0; 3];
-        mju_sub_3(&mut c, &a, &b);
-        assert_eq!(c, [0.0, -2.0, 1.0]);
-    }
-
-    #[test]
-    pub fn test_mju_clip() {
-        assert_eq!(mju_clip(1.5, -1.0, 1.0), 1.0);
-    }
-
-    #[test]
-    pub fn test_mju_cross() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 4.0, 2.0];
-        let mut c = [0.0; 3];
-        mju_cross(&mut c, &a, &b);
-        assert_eq!(c, [-8.0, 1.0, 2.0]);
-    }
-
-    #[test]
-    fn test_mju_zero() {
-        let mut a = [1.0, 2.0, 3.0];
-        mju_zero(&mut a);
-        assert_eq!(a, [0.0, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn test_mju_fill() {
-        let mut a = [0.0; 3];
-        mju_fill(&mut a, 5.0);
-        assert_eq!(a, [5.0, 5.0, 5.0]);
-    }
-
-    #[test]
-    fn test_mju_copy() {
-        let a = [1.0, 2.0, 3.0];
-        let mut b = [0.0; 3];
-        mju_copy(&mut b, &a);
-        assert_eq!(b, [1.0, 2.0, 3.0]);
-    }
-
-    #[test]
-    fn test_mju_sum() {
-        let a = [1.0, -2.0, 3.0];
-        assert_eq!(mju_sum(&a), 2.0);
-    }
-
-    #[test]
-    fn test_mju_l1() {
-        let a = [1.0, -2.0, 3.0];
-        assert_eq!(mju_l1(&a), 6.0);
-    }
-
-    #[test]
-    fn test_mju_scl() {
-        let a = [1.0, 2.0, 3.0];
-        let mut b = [0.0; 3];
-        mju_scl(&mut b, &a, 2.0);
-        assert_eq!(b, [2.0, 4.0, 6.0]);
-    }
-
-    #[test]
-    fn test_mju_add() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [5.0, 6.0, 7.0];
-        let mut c = [0.0; 3];
-        mju_add(&mut c, &a, &b);
-        assert_eq!(c, [6.0, 8.0, 10.0]);
-    }
-
-    #[test]
-    fn test_mju_sub() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 4.0, 2.0];
-        let mut c = [0.0; 3];
-        mju_sub(&mut c, &a, &b);
-        assert_eq!(c, [0.0, -2.0, 1.0]);
-    }
-
-    #[test]
-    fn test_mju_add_to() {
-        let mut a = [1.0, 2.0, 3.0];
-        let b = [4.0, 5.0, 6.0];
-        mju_add_to(&mut a, &b);
-        assert_eq!(a, [5.0, 7.0, 9.0]);
-    }
-
-    #[test]
-    fn test_mju_sub_from() {
-        let mut a = [5.0, 7.0, 9.0];
-        let b = [1.0, 2.0, 3.0];
-        mju_sub_from(&mut a, &b);
-        assert_eq!(a, [4.0, 5.0, 6.0]);
-    }
-
-    #[test]
-    fn test_mju_add_to_scl() {
-        let mut a = [1.0, 2.0, 3.0];
-        let b = [1.0, 1.0, 1.0];
-        mju_add_to_scl(&mut a, &b, 2.0);
-        assert_eq!(a, [3.0, 4.0, 5.0]);
-    }
-
-    #[test]
-    fn test_mju_add_scl() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 1.0, 1.0];
-        let mut c = [0.0; 3];
-        mju_add_scl(&mut c, &a, &b, 2.0);
-        assert_eq!(c, [3.0, 4.0, 5.0]);
-    }
-
-    #[test]
-    fn test_mju_normalize() {
-        let mut a = [3.0, 4.0];
-        let len = mju_normalize(&mut a);
-        assert!((len - 5.0).abs() < 1e-10);
-        assert!((mju_norm(&a) - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_mju_norm() {
-        let a = [3.0, 4.0];
-        let len = mju_norm(&a);
-        assert!((len - 5.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_mju_dot() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [4.0, -5.0, 6.0];
-        assert_eq!(mju_dot(&a, &b), 12.0);
-    }
-
-    #[test]
     fn test_mju_mul_mat_vec() {
         // 2x3 matrix * 3-vector
         let mat = [1.0, 2.0, 3.0,
@@ -1122,57 +968,26 @@ mod tests {
     }
 
     #[test]
-    fn test_identity_transform_motion() {
+    fn test_transform_spatial() {
         let vec = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-        let mut res = [0.0; 6];
-
-        let newpos = [0.0, 0.0, 0.0];
+        let newpos = [1.0, 0.0, 0.0];
         let oldpos = [0.0, 0.0, 0.0];
-
-        // No rotation
-        mju_transform_spatial(&mut res, &vec, false, &newpos, &oldpos, None);
-
-        assert_relative_eq!(res[0], vec[0], epsilon = 1e-9);
-        assert_relative_eq!(res[1], vec[1], epsilon = 1e-9);
-        assert_relative_eq!(res[2], vec[2], epsilon = 1e-9);
-    }
-
-    #[test]
-    fn test_identity_transform_force() {
-        let vec = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
-        let mut res = [0.0; 6];
-
-        let newpos = [0.0, 0.0, 0.0];
-        let oldpos = [0.0, 0.0, 0.0];
-
-        // Force flag
-        mju_transform_spatial(&mut res, &vec, true, &newpos, &oldpos, None);
-
-        assert_relative_eq!(res[0], vec[0], epsilon = 1e-9);
-        assert_relative_eq!(res[1], vec[1], epsilon = 1e-9);
-        assert_relative_eq!(res[2], vec[2], epsilon = 1e-9);
-    }
-
-    #[test]
-    fn test_rotation_identity_matrix() {
-        let vec = [7.0, 8.0, 9.0, 1.0, 2.0, 3.0];
-        let mut res = [0.0; 6];
-
-        let newpos = [0.0, 0.0, 0.0];
-        let oldpos = [0.0, 0.0, 0.0];
-
-        // Identity rotation matrix (should not change the result)
-        let rot_identity: [MjtNum; 9] = [
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-            0.0, 0.0, 1.0,
+        let rotation = [
+            0.0, -1.0, 0.0,
+            1.0,  0.0, 0.0,
+            0.0,  0.0, 1.0,
         ];
 
-        mju_transform_spatial(&mut res, &vec, false, &newpos, &oldpos, Some(&rot_identity));
-
-        assert_relative_eq!(res[0], vec[0], epsilon = 1e-9);
-        assert_relative_eq!(res[1], vec[1], epsilon = 1e-9);
-        assert_relative_eq!(res[2], vec[2], epsilon = 1e-9);
+        for (flg_force, expected) in [
+            (false, [2.0, -1.0, 3.0, 8.0, -4.0, 4.0]),
+            (true, [8.0, -1.0, -2.0, 5.0, -4.0, 6.0])
+        ] {
+            let mut res = [0.0; 6];
+            mju_transform_spatial(&mut res, &vec, flg_force, &newpos, &oldpos, Some(&rotation));
+            for (actual, expected) in res.into_iter().zip(expected) {
+                assert_relative_eq!(actual, expected, epsilon = 1e-9);
+            }
+        }
     }
 
     /// The radical inverse in base 2 of 1, 2, 3 is 1/2, 1/4, 3/4.

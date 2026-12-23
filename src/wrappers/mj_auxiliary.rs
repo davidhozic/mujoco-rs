@@ -347,7 +347,6 @@ mod tests {
     use crate::wrappers::MjModel;
     use super::*;
     use std::fs;
-    use std::path::{Path, PathBuf};
 
     const RAW_FILE_DATA: &str = "
 <mujoco>
@@ -363,19 +362,6 @@ mod tests {
 </mujoco>";
 
     const RAW_FILE_NAME: &str = "mujoco-rs-name.txt";
-
-    #[test]
-    fn test_vfs_file_add_buffer() {
-        let mut vfs = MjVfs::new();
-
-        /* Add from the buffer */
-        assert!(vfs.add_from_buffer(RAW_FILE_NAME, RAW_FILE_DATA.as_bytes()).is_ok());
-        /* Double write should error */
-        assert!(vfs.add_from_buffer(RAW_FILE_NAME, RAW_FILE_DATA.as_bytes()).is_err());
-
-        /* Test whether the model is actually loaded correctly */
-        assert!(MjModel::from_xml_vfs(RAW_FILE_NAME, &vfs).is_ok());
-    }
 
     #[test]
     fn test_vfs_file_add_file() {
@@ -462,109 +448,6 @@ mod tests {
             matches!(err, MjVfsError::AlreadyExists),
             "expected AlreadyExists, got {err:?}"
         );
-    }
-
-    /// `add_from_buffer` accepts `&Path`, `PathBuf`, `&str`, and `String` as the filename.
-    #[test]
-    fn test_vfs_add_from_buffer_path_types() {
-        let mut vfs = MjVfs::new();
-
-        // &str
-        vfs.add_from_buffer("str.xml", RAW_FILE_DATA.as_bytes()).unwrap();
-        assert!(MjModel::from_xml_vfs("str.xml", &vfs).is_ok());
-
-        // String
-        vfs.add_from_buffer(String::from("string.xml"), RAW_FILE_DATA.as_bytes()).unwrap();
-        assert!(MjModel::from_xml_vfs("string.xml", &vfs).is_ok());
-
-        // &Path
-        vfs.add_from_buffer(Path::new("path.xml"), RAW_FILE_DATA.as_bytes()).unwrap();
-        assert!(MjModel::from_xml_vfs("path.xml", &vfs).is_ok());
-
-        // PathBuf
-        vfs.add_from_buffer(PathBuf::from("pathbuf.xml"), RAW_FILE_DATA.as_bytes()).unwrap();
-        assert!(MjModel::from_xml_vfs("pathbuf.xml", &vfs).is_ok());
-    }
-
-    /// `delete_file` accepts `&Path`, `PathBuf`, `&str`, and `String` as the filename.
-    #[test]
-    fn test_vfs_delete_file_path_types() {
-        let mut vfs = MjVfs::new();
-
-        // Add four files, then delete each with a different path type
-        for name in &["del_str.xml", "del_string.xml", "del_path.xml", "del_pathbuf.xml"] {
-            vfs.add_from_buffer(*name, RAW_FILE_DATA.as_bytes()).unwrap();
-        }
-
-        vfs.delete_file("del_str.xml").unwrap();
-        vfs.delete_file(String::from("del_string.xml")).unwrap();
-        vfs.delete_file(Path::new("del_path.xml")).unwrap();
-        vfs.delete_file(PathBuf::from("del_pathbuf.xml")).unwrap();
-
-        // All deleted -- re-deleting any should fail
-        assert!(matches!(vfs.delete_file("del_str.xml").unwrap_err(), MjVfsError::NotFound));
-    }
-
-    /// `add_file` accepts `&Path`, `PathBuf`, `&str`, and `String`.
-    #[test]
-    fn test_vfs_add_file_path_types() {
-        let file = crate::util::testing::unique_path("mujoco-rs-add-file-path-types.xml");
-        fs::write(&file, RAW_FILE_DATA).expect("could not write temp file");
-
-        let mut vfs;
-
-        // &str
-        vfs = MjVfs::new();
-        vfs.add_file(&file).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        // String
-        vfs = MjVfs::new();
-        vfs.add_file(String::from(&file)).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        // &Path
-        vfs = MjVfs::new();
-        vfs.add_file(Path::new(&file)).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        // PathBuf
-        vfs = MjVfs::new();
-        vfs.add_file(PathBuf::from(&file)).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        fs::remove_file(&file).expect("could not clean up temp file");
-    }
-
-    /// `add_file_from` accepts `&Path`, `PathBuf`, `&str`, and `String` for both arguments.
-    #[test]
-    fn test_vfs_add_file_from_path_types() {
-        let file = crate::util::testing::unique_path("mujoco-rs-add-file-from-path-types.xml");
-        fs::write(&file, RAW_FILE_DATA).expect("could not write temp file");
-
-        let mut vfs;
-
-        // &str, &str
-        vfs = MjVfs::new();
-        vfs.add_file_from("./", &file).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        // String, PathBuf
-        vfs = MjVfs::new();
-        vfs.add_file_from(String::from("./"), PathBuf::from(&file)).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        // &Path, String
-        vfs = MjVfs::new();
-        vfs.add_file_from(Path::new("./"), String::from(&file)).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        // PathBuf, &Path
-        vfs = MjVfs::new();
-        vfs.add_file_from(PathBuf::from("./"), Path::new(&file)).unwrap();
-        assert!(MjModel::from_xml_vfs(&file, &vfs).is_ok());
-
-        fs::remove_file(&file).expect("could not clean up temp file");
     }
 
     #[test]

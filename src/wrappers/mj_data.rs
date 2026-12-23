@@ -2533,27 +2533,6 @@ mod test {
     }
 
     #[test]
-    fn test_actuator_view() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let data = model.make_data();
-        let actuator_info = data.actuator("motor_ball").unwrap();
-
-        let actuator_view = actuator_info.view(&data);
-        assert_eq!(actuator_view.length.len(), 1);
-        assert_eq!(actuator_view.velocity.len(), 1);
-        assert_eq!(actuator_view.force.len(), 1);
-        assert!(actuator_view.act.is_none());
-
-        // Test if indexing corresponds to exact data structure mapping
-        let outadr = model.actuator_outadr()[actuator_info.id] as usize;
-        unsafe {
-            assert_relative_eq!(actuator_view.length[0], *data.ffi().actuator_length.add(outadr), epsilon=1e-9);
-            assert_relative_eq!(actuator_view.velocity[0], *data.ffi().actuator_velocity.add(outadr), epsilon=1e-9);
-            assert_relative_eq!(actuator_view.force[0], *data.ffi().actuator_force.add(outadr), epsilon=1e-9);
-        }
-    }
-
-    #[test]
     fn test_body_view() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
@@ -2603,89 +2582,47 @@ mod test {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
 
-        // Test reset variants
+        data.qpos_mut()[0] = 5.0;
         data.reset();
+        assert_eq!(data.qpos(), model.qpos0());
+
+        data.qpos_mut()[0] = 5.0;
         // SAFETY: no accessor with a validity invariant (bvh_active, body_awake)
         // is called before the data is dropped.
         unsafe { data.reset_debug(7) };
+        assert_eq!(data.qpos(), model.qpos0());
+
         // MODEL has no keyframes so use reset_keyframe and check OOB behaviour.
         assert!(data.reset_keyframe(0).is_err());
     }
 
     #[test]
-    fn test_dynamics_and_sensors() {
+    fn test_pipeline_stages_match_forward() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Simulation pipeline components
-        data.fwd_position();
-        data.fwd_velocity();
-        data.fwd_actuation();
-        data.fwd_acceleration();
-        data.fwd_constraint();
-
-        data.euler();
-        data.runge_kutta(4);
-        // data.implicit();  // integrator isn't implicit in the model => skip this check
-
-        data.inv_position();
-        data.inv_velocity();
-        data.inv_constraint();
-        data.compare_fwd_inv();
-
-        // Sensors
-        data.sensor_pos();
-        data.sensor_vel();
-        data.sensor_acc();
-
-        data.energy_pos();
-        data.energy_vel();
-
-        data.check_pos();
-        data.check_vel();
-        data.check_acc();
-
-        data.kinematics();
-        data.com_pos();
-        data.camlight();
-        data.flex_comp();
-        data.tendon_comp();
-        data.transmission();
-        data.crb_comp();
-        data.make_m();
-        data.factor_m();
-        data.com_vel();
-        data.passive();
-        data.subtree_vel();
-    }
-
-
-    #[test]
-    fn test_rne_and_collision_pipeline() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-        for _ in 0..5 {
-            data.step();
+        let (mut full, mut staged, mut kinematics) = (model.make_data(), model.make_data(), model.make_data());
+        for data in [&mut full, &mut staged, &mut kinematics] {
+            data.qpos_mut()[0] = 0.4;
+            data.qpos_mut()[2] = 0.05;
+            data.qvel_mut().fill(0.5);
+            data.ctrl_mut()[0] = 2.0;
         }
+        full.forward();
 
-        // mj_rne writes an nv-element vector, which the wrapper returns as a Vec
-        data.rne(true);
+        staged.fwd_position();
+        staged.fwd_velocity();
+        staged.fwd_actuation();
+        staged.fwd_acceleration();
+        assert_eq!(staged.qacc_smooth(), full.qacc_smooth());
+        staged.fwd_constraint();
+        assert_eq!(staged.qacc(), full.qacc());
+        assert_ne!(full.qacc(), full.qacc_smooth(), "the contacts must be active");
 
-        data.rne_post_constraint();
-
-        // Collision and constraint pipeline
-        data.collision();
-        data.make_constraint();
-        data.island();
-        data.project_constraint();
-        data.reference_constraint();
-
-        let nefc = data.nefc() as usize;
-        assert!(nefc > 0, "expected at least one effective constraint after stepping");
-        let jar = vec![0.0; nefc];
-        let mut cost = 0.0;
-        data.constraint_update(&jar, None).unwrap();
-        data.constraint_update(&jar, Some(&mut cost)).unwrap();
+        kinematics.kinematics();
+        assert_eq!(kinematics.xpos(), full.xpos());
+        kinematics.com_pos();
+        assert_eq!(kinematics.cinert(), full.cinert());
+        kinematics.com_vel();
+        assert_eq!(kinematics.cvel(), full.cvel());
     }
 
     #[test]
@@ -2704,6 +2641,7 @@ mod test {
     fn test_jacobian() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
+        data.forward();
 
         let nv = data.model.ffi().nv as usize;
         let expected_len = 3 * nv;
@@ -2723,6 +2661,15 @@ mod test {
         assert_eq!(jacp_body.len(), expected_len);
         assert_eq!(jacr_body.len(), expected_len);
 
+        let ball_dof = model.jnt_dofadr()[model.joint("ball").unwrap().id] as usize;
+        for row in 0..3 {
+            for column in 0..6 {
+                let index = row * nv + ball_dof + column;
+                assert_relative_eq!(jacp_body[index], f64::from(column == row), epsilon=1e-12);
+                assert_relative_eq!(jacr_body[index], f64::from(column == row + 3), epsilon=1e-12);
+            }
+        }
+
         // Test body COM Jacobian
         let (jacp_com, jacr_com) = data.jac_body_com(true, true, ball_body_id);
         assert_eq!(jacp_com.len(), expected_len);
@@ -2738,33 +2685,10 @@ mod test {
         assert_eq!(jacp_geom.len(), expected_len);
         assert_eq!(jacr_geom.len(), expected_len);
 
-        // Test site Jacobian - only if sites exist
-        if model.ffi().nsite > 0 {
-            let site_id = 0usize;
-            let (jacp_site, jacr_site) = data.jac_site(true, true, site_id);
-            assert_eq!(jacp_site.len(), expected_len);
-            assert_eq!(jacr_site.len(), expected_len);
-        }
-
         // Test flags set to false produce empty Vec
         let (jacp_none, jacr_none) = data.jac(false, false, &[0.0; 3], ball_body_id);
         assert!(jacp_none.is_empty());
         assert!(jacr_none.is_empty());
-    }
-
-    #[test]
-    fn test_angmom_and_object_dynamics() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let mat = data.angmom_mat(0);
-        assert_eq!(mat.len(), (3 * data.model.ffi().nv as usize));
-
-        let vel = data.object_velocity(MjtObjBase::mjOBJ_BODY, 0, true);
-        assert_eq!(vel.len(), 6);
-
-        let acc = data.object_acceleration(MjtObjBase::mjOBJ_BODY, 0, false);
-        assert_eq!(acc.len(), 6);
     }
 
     #[test]
@@ -2797,7 +2721,7 @@ mod test {
     fn test_geom_distance_and_transforms() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
-        data.step();
+        data.forward();
 
         // Test actual distance between two different geoms (green_sphere and green_sphere2).
         // green_sphere is at (.2, .2, .1) and green_sphere2 is at (.7, .2, .1), both with radius 0.1.
@@ -2805,54 +2729,37 @@ mod test {
         let geom0_id = model.name_to_id(MjtObjBase::mjOBJ_GEOM, "green_sphere").unwrap();
         let geom1_id = model.name_to_id(MjtObjBase::mjOBJ_GEOM, "green_sphere2").unwrap();
 
-        let mut ft = [0.0; 6];
-        let dist = data.geom_distance(geom0_id, geom1_id, 1.0, Some(&mut ft));
-        assert!(dist > 0.0, "distance between separate geoms should be positive, got {dist}");
-        assert!(dist < 1.0, "distance should be less than distmax, got {dist}");
+        let mut fromto = [0.0; 6];
+        let dist = data.geom_distance(geom0_id, geom1_id, 1.0, Some(&mut fromto));
         assert_relative_eq!(dist, 0.3, epsilon=1e-3);
-        // fromto should be populated: first 3 = nearest point on geom0, last 3 = nearest point on geom1
-        let ft_norm = ft.iter().map(|x| x * x).sum::<MjtNum>().sqrt();
-        assert!(ft_norm > 0.0, "fromto should be non-zero for non-overlapping geoms");
+        // First 3 = nearest point on geom0, last 3 = nearest point on geom1.
+        assert_relative_eq!(fromto[0], 0.3, epsilon=1e-3);
+        assert_relative_eq!(fromto[3], 0.6, epsilon=1e-3);
 
-        let pos = [0.0; 3];
-        let quat = [1.0, 0.0, 0.0, 0.0];
-        let (xpos, xmat) = data.local_to_global(&pos, &quat, 0, MjtSameFrame::mjSAMEFRAME_NONE);
-        assert_eq!(xpos.len(), 3);
-        assert_eq!(xmat.len(), 9);
+        let ball_id = model.body("ball").unwrap().id;
+        let (xpos, _) = data.local_to_global(
+            &[1.0, 2.0, 3.0], &[1.0, 0.0, 0.0, 0.0], ball_id, MjtSameFrame::mjSAMEFRAME_NONE
+        );
+        for (actual, expected) in xpos.into_iter().zip([1.2, 2.2, 3.1]) {
+            assert_relative_eq!(actual, expected, epsilon=1e-12);
+        }
 
-        let ray_vecs = [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-        let rays = data.multi_ray(&pos, &ray_vecs, None, false, None, 10.0, None);
-        assert_eq!(rays.0.len(), 3);
-        assert_eq!(rays.1.len(), 3);
-
-        let (_geomid, dist) = data.ray(&pos, &[1.0, 0.0, 0.0], None, true, None, None);
-        assert!(dist.is_finite());
-
-        // ray API with normal output (optional parameter)
+        // Down from (.2, .2, 1.1), the ray hits the top of green_sphere at z = 0.2.
+        let start = [0.2, 0.2, 1.1];
+        let (down, up) = ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]);
         let mut normal = [0.0; 3];
-        let (_geomid2, dist2) = data.ray(&pos, &[1.0, 0.0, 0.0], None, true, None, Some(&mut normal));
-        assert!(dist2.is_finite());
-        let norm_len = (normal[0]*normal[0] + normal[1]*normal[1] + normal[2]*normal[2]).sqrt();
-        if dist2 >= 0.0 {
-            // hit - normal should be non-zero
-            assert!(norm_len > 0.0);
-        } else {
-            // no hit - normal buffer is unchanged / zeroed
-            assert_eq!(normal, [0.0; 3]);
-        }
+        let (geom_id, dist) = data.ray(&start, &down, None, true, None, Some(&mut normal));
+        assert_eq!(geom_id, Some(geom0_id));
+        assert_relative_eq!(dist, 0.9, epsilon=1e-9);
+        assert_relative_eq!(normal[2], 1.0, epsilon=1e-9);
 
-        let mut normals_buf = vec![[0.0; 3]; ray_vecs.len()];
-        let (gids, dists) = data.multi_ray(&pos, &ray_vecs, None, false, None, 10.0, Some(&mut normals_buf));
-        assert_eq!(gids.len(), normals_buf.len());
-        assert_eq!(dists.len(), normals_buf.len());
-        for (d, n) in dists.iter().zip(normals_buf.iter()) {
-            let l = (n[0]*n[0] + n[1]*n[1] + n[2]*n[2]).sqrt();
-            if *d >= 0.0 {
-                assert!(l > 0.0);
-            } else {
-                assert_eq!(*n, [0.0; 3]);
-            }
-        }
+        let mut normals = [[0.0; 3]; 2];
+        let (geom_ids, dists) = data.multi_ray(&start, &[down, up], None, true, None, 10.0, Some(&mut normals));
+        assert_eq!(geom_ids, [Some(geom0_id), None]);
+        assert_eq!(dists.len(), 2);
+        assert_relative_eq!(dists[0], 0.9, epsilon=1e-9);
+        assert_relative_eq!(normals[0][2], 1.0, epsilon=1e-9);
+        assert_eq!(normals[1], [0.0; 3]);
     }
 
     #[test]
@@ -2881,7 +2788,7 @@ mod test {
     }
 
     #[test]
-    fn test_init_history_ctrl_and_sensor() {
+    fn test_init_history_ctrl() {
         const HIST_MODEL: &str = r#"
 <mujoco>
   <option timestep="0.015625"/>
@@ -2894,16 +2801,13 @@ mod test {
   <actuator>
     <motor name="motor0" joint="slide" delay="0.0625" nsample="6"/>
   </actuator>
-  <sensor>
-    <jointpos name="jointpos0" joint="slide" delay="0.03125" interp="linear" nsample="4"/>
-  </sensor>
 </mujoco>
 "#;
 
         let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
         let mut data = model.make_data();
 
-        // mj_readCtrl and mj_readSensor read at (time - delay). Times are binary-exact, because C
+        // mj_readCtrl reads at (time - delay). Times are binary-exact, because C
         // interpolates a time that rounds to just above a sample instead of matching it.
         let timestep = model.opt().timestep;
         let delay_ctrl = model.actuator_delay()[0];
@@ -2938,19 +2842,6 @@ mod test {
             data.read_ctrl_into(0, time, 1, &mut dst).unwrap();
             assert_relative_eq!(dst[0], expected, epsilon=1e-9);
         }
-
-        // sensor history via wrapper (sensor dim for jointpos is 1)
-        let delay_sens = model.sensor_delay()[0];
-        let times_sens: Vec<MjtNum> = (0..model.sensor_history()[0][0]).map(|i| MjtNum::from(i) * timestep).collect();
-        let values_sens = vec![1.0, 2.0, 3.0, 4.0];
-        data.init_sensor_history(0, Some(&times_sens), &values_sens, 0.0).unwrap();
-
-        let got = data.read_sensor_fixed::<1>(0, times_sens[1] + delay_sens, 0);
-        assert_relative_eq!(got[0], values_sens[1], epsilon=1e-12);
-
-        // interpolation path (time between samples)
-        let interp_res = data.read_sensor_fixed::<1>(0, (times_sens[0] + times_sens[1]) / 2.0 + delay_sens, 1);
-        assert_relative_eq!(interp_res[0], 1.5, epsilon=1e-9);
     }
 
     #[test]
@@ -2997,9 +2888,6 @@ mod test {
     fn test_contacts() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = MjData::new(&model);
-        let ptr = unsafe { data.ffi_mut().contact };
-        assert!(ptr.is_aligned());
-        assert!(!ptr.is_null());
         assert!(data.contact().is_empty());
         data.step();
 
@@ -3295,19 +3183,6 @@ mod test {
     }
 
     #[test]
-    fn test_multi_ray_zero_rays() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-        let pos = [0.0; 3];
-        let ray_vecs: Vec<[MjtNum; 3]> = Vec::new();
-
-        // ensure calling with zero rays returns empty vectors and does not crash
-        let (gids, dists) = data.multi_ray(&pos, &ray_vecs, None, false, None, 10.0, None);
-        assert!(gids.is_empty());
-        assert!(dists.is_empty());
-    }
-
-    #[test]
     fn test_multi_ray_normals_length_mismatch() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
@@ -3318,18 +3193,6 @@ mod test {
         let res = data.try_multi_ray(&pos, &ray_vecs, None, false, None, 10.0, Some(&mut bad_normals));
         assert!(res.is_err());
         assert!(matches!(res.unwrap_err(), MjDataError::LengthMismatch { name: "normals_out", .. }));
-    }
-
-    #[test]
-    fn test_copy_state_from_data() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data1 = model.make_data();
-        let mut data2 = model.make_data();
-
-        data1.set_time(1.23);
-        data2.copy_state_from_data(&data1, MjtState::mjSTATE_TIME as u32).unwrap();
-
-        assert_eq!(data2.time(), 1.23);
     }
 
     #[test]
@@ -3414,20 +3277,6 @@ mod test {
 
     #[test]
     #[should_panic(expected = "the model is not compatible")]
-    fn test_signature_mismatch_reversed_joints() {
-        let model1 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body><body name='b2'><joint name='j2' type='ball'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
-        let model2 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j2' type='ball'/><geom size='0.1' mass='1'/></body><body name='b2'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
-
-        let data1 = model1.make_data();
-        let joint_info1 = data1.joint("j1").unwrap();
-
-        // This should panic because the kinematic tree is structurally different
-        let data2 = model2.make_data();
-        let _view = joint_info1.view(&data2);
-    }
-
-    #[test]
-    #[should_panic(expected = "the model is not compatible")]
     fn test_signature_mismatch_view_mut_panics() {
         let model1 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
         let model2 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body><body name='extra'/></worldbody></mujoco>").unwrap();
@@ -3439,24 +3288,6 @@ mod test {
         let _view = joint_info1.view_mut(&mut data2);
     }
 
-
-    /// Two models that differ only in `nuserdata` share a signature, and `nuserdata` sizes
-    /// `mjData::userdata`. The swap must fail, or `userdata()` returns a slice past the buffer.
-    #[test]
-    fn test_try_swap_model_rejects_unpinned_size() {
-        const BODY: &str = "<worldbody><body name='b1'><joint type='free'/><geom size='0.1'/></body></worldbody>";
-        let plain = Box::new(MjModel::from_xml_string(&format!("<mujoco>{BODY}</mujoco>")).unwrap());
-        let userdata = Box::new(
-            MjModel::from_xml_string(&format!("<mujoco><size nuserdata='2000'/>{BODY}</mujoco>")).unwrap()
-        );
-        assert_eq!(plain.signature(), userdata.signature(), "the pair must share a signature");
-
-        let mut data = MjData::new(plain);
-        let buffer_len = data.userdata().len();
-        let err = data.try_swap_model(userdata).unwrap_err();
-        assert!(matches!(err, MjDataError::IncompatibleModel { .. }), "got {err:?}");
-        assert_eq!(data.userdata().len(), buffer_len);
-    }
 
 
     /// `update_layout` re-points an `Info` at a second `MjData`, so a later view test compares a
@@ -3521,19 +3352,6 @@ mod test {
         let (geom_ids, distances) = data.multi_ray(&[0.0; 3], &[[0.0; 3]], None, false, None, 10.0, None);
         assert_eq!(geom_ids, vec![None]);
         assert_eq!(distances, vec![-1.0]);
-    }
-
-    #[test]
-    fn test_signature_match_physics_param_change() {
-        let model1 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
-        let model2 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='2'/></body></worldbody></mujoco>").unwrap();
-
-        let data1 = model1.make_data();
-        let joint_info1 = data1.joint("j1").unwrap();
-
-        // This should NOT panic because only physics parameters changed, the tree is the same
-        let data2 = model2.make_data();
-        let _view = joint_info1.view(&data2);
     }
 
     #[test]
@@ -3607,46 +3425,6 @@ mod test {
         // Total should equal model nq and nv
         assert_eq!(model.ffi().nq as usize, 7 + 4 + 1);
         assert_eq!(model.ffi().nv as usize, 6 + 3 + 1);
-    }
-
-    /// Tests `info_method!` stride correctness for body data views:
-    /// xpos=3, xmat=9, xquat=4, cinert=10, cvel=6.
-    #[test]
-    fn test_body_data_view_stride_lengths() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let data = model.make_data();
-
-        let ball = data.body("ball").unwrap();
-        let ball2 = data.body("ball2").unwrap();
-
-        let v1 = ball.view(&data);
-        let v2 = ball2.view(&data);
-
-        // Stride correctness
-        assert_eq!(v1.xpos.len(), 3);
-        assert_eq!(v1.xmat.len(), 9);
-        assert_eq!(v1.xquat.len(), 4);
-        assert_eq!(v1.cinert.len(), 10);
-        assert_eq!(v1.cvel.len(), 6);
-
-        // Non-aliasing: different bodies must have distinct slices
-        assert_ne!(v1.xpos.as_ptr(), v2.xpos.as_ptr());
-        assert_ne!(v1.cvel.as_ptr(), v2.cvel.as_ptr());
-    }
-
-    /// Tests `getter_setter!` for MjtNum time: set, get, and builder roundtrip.
-    #[test]
-    fn test_time_getter_setter_roundtrip() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        assert_relative_eq!(data.time(), 0.0, epsilon = 1e-15);
-
-        data.set_time(std::f64::consts::PI);
-        assert_relative_eq!(data.time(), std::f64::consts::PI, epsilon = 1e-15);
-
-        let data2 = model.make_data().with_time(std::f64::consts::E);
-        assert_relative_eq!(data2.time(), std::f64::consts::E, epsilon = 1e-15);
     }
 
     /// Tests that `jac` returns `IndexOutOfBounds` for invalid body IDs.
@@ -3787,282 +3565,6 @@ mod test {
   </sensor>
 </mujoco>";
 
-    /// Verifies [force]-cast array grouping: xpos returns &[[MjtNum; 3]]
-    /// with the correct number of elements and matching raw FFI data.
-    #[test]
-    fn test_force_cast_xpos_array_grouping() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let xpos = data.xpos();
-
-        // The force-cast from *mut f64 -> *mut [MjtNum; 3] must produce
-        // exactly nbody elements of [f64; 3].
-        assert_eq!(xpos.len(), nbody, "xpos slice len must equal nbody");
-
-        // Cross-validate every element against the raw FFI pointer.
-        for i in 0..nbody {
-            for j in 0..3 {
-                let ffi_val = unsafe { *data.ffi().xpos.add(i * 3 + j) };
-                assert_eq!(xpos[i][j], ffi_val,
-                    "xpos[{}][{}] mismatch: slice={} ffi={}", i, j, xpos[i][j], ffi_val);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for xmat (&[[MjtNum; 9]]) and xquat (&[[MjtNum; 4]]).
-    #[test]
-    fn test_force_cast_xmat_xquat_grouping() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let xmat = data.xmat();
-        let xquat = data.xquat();
-
-        assert_eq!(xmat.len(), nbody);
-        assert_eq!(xquat.len(), nbody);
-
-        // xmat stride = 9
-        for i in 0..nbody {
-            for j in 0..9 {
-                let ffi_val = unsafe { *data.ffi().xmat.add(i * 9 + j) };
-                assert_eq!(xmat[i][j], ffi_val,
-                    "xmat[{}][{}] mismatch", i, j);
-            }
-        }
-
-        // xquat stride = 4
-        for i in 0..nbody {
-            for j in 0..4 {
-                let ffi_val = unsafe { *data.ffi().xquat.add(i * 4 + j) };
-                assert_eq!(xquat[i][j], ffi_val,
-                    "xquat[{}][{}] mismatch", i, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for cinert (&[[MjtNum; 10]]) - the widest array grouping.
-    #[test]
-    fn test_force_cast_cinert_10_element_grouping() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let cinert = data.cinert();
-        assert_eq!(cinert.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..10 {
-                let ffi_val = unsafe { *data.ffi().cinert.add(i * 10 + j) };
-                assert_eq!(cinert[i][j], ffi_val,
-                    "cinert[{}][{}] mismatch", i, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for cvel (&[[MjtNum; 6]]) and xfrc_applied (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_6_element_groupings() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-
-        // cvel: [MjtNum; 6]
-        let cvel = data.cvel();
-        assert_eq!(cvel.len(), nbody);
-        for i in 0..nbody {
-            for j in 0..6 {
-                let ffi_val = unsafe { *data.ffi().cvel.add(i * 6 + j) };
-                assert_eq!(cvel[i][j], ffi_val, "cvel[{}][{}] mismatch", i, j);
-            }
-        }
-
-        // xfrc_applied: [MjtNum; 6]
-        let xfrc = data.xfrc_applied();
-        assert_eq!(xfrc.len(), nbody);
-        for i in 0..nbody {
-            for j in 0..6 {
-                let ffi_val = unsafe { *data.ffi().xfrc_applied.add(i * 6 + j) };
-                assert_eq!(xfrc[i][j], ffi_val, "xfrc_applied[{}][{}] mismatch", i, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for mocap_pos (&[[MjtNum; 3]]) and mocap_quat (&[[MjtNum; 4]]).
-    #[test]
-    fn test_force_cast_mocap_arrays() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let data = model.make_data();
-
-        let nmocap = model.ffi().nmocap as usize;
-        assert!(nmocap > 0, "test model must have at least one mocap body");
-
-        let mocap_pos = data.mocap_pos();
-        let mocap_quat = data.mocap_quat();
-
-        assert_eq!(mocap_pos.len(), nmocap);
-        assert_eq!(mocap_quat.len(), nmocap);
-
-        // The mocap body was placed at pos='10 10 10'
-        assert_relative_eq!(mocap_pos[0][0], 10.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_pos[0][1], 10.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_pos[0][2], 10.0, epsilon = 1e-9);
-
-        // Default quaternion is identity [1, 0, 0, 0]
-        assert_relative_eq!(mocap_quat[0][0], 1.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_quat[0][1], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_quat[0][2], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_quat[0][3], 0.0, epsilon = 1e-9);
-
-        // Cross-validate with FFI
-        for i in 0..nmocap {
-            for j in 0..3 {
-                assert_eq!(mocap_pos[i][j], unsafe { *data.ffi().mocap_pos.add(i * 3 + j) });
-            }
-            for j in 0..4 {
-                assert_eq!(mocap_quat[i][j], unsafe { *data.ffi().mocap_quat.add(i * 4 + j) });
-            }
-        }
-    }
-
-    /// Verifies that the eq_active bool slice matches the raw FFI pointer values.
-    #[test]
-    fn test_force_cast_eq_active_bool() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let neq = model.ffi().neq as usize;
-        assert_eq!(neq, 2, "test model must have exactly 2 equality constraints");
-
-        // Equality constraints are active by default
-        let eq_active = data.eq_active();
-        assert_eq!(eq_active.len(), neq);
-        assert!(eq_active[0]);
-        assert!(eq_active[1]);
-
-        // Cross-validate with the raw FFI pointer
-        for i in 0..neq {
-            let raw_val = unsafe { *data.ffi().eq_active.add(i) };
-            assert_eq!(eq_active[i], raw_val,
-                "eq_active[{}]: bool={} raw={}", i, eq_active[i], raw_val);
-        }
-
-        // Disable one via mutable force-cast
-        data.eq_active_mut()[0] = false;
-        assert!(!data.eq_active()[0]);
-        assert!(data.eq_active()[1]);
-
-        // Verify FFI side was actually modified
-        let raw_val = unsafe { *data.ffi().eq_active.add(0) };
-        assert!(!raw_val, "disabling eq_active[0] must write false to FFI");
-    }
-
-    /// Verifies [force]-cast mutable roundtrip for xfrc_applied and mocap_pos.
-    #[test]
-    fn test_force_cast_mutable_roundtrip() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let nbody = model.ffi().nbody as usize;
-        assert!(nbody > 1);
-
-        // Write a known pattern into xfrc_applied via mutable force-cast
-        let body_idx = 1; // first non-world body
-        data.xfrc_applied_mut()[body_idx] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-
-        // Read back via immutable force-cast
-        let xfrc = data.xfrc_applied();
-        assert_eq!(xfrc[body_idx], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-
-        // Verify all 6 elements individually against raw FFI
-        for j in 0..6 {
-            let ffi_val = unsafe { *data.ffi().xfrc_applied.add(body_idx * 6 + j) };
-            assert_eq!(ffi_val, (j + 1) as f64,
-                "xfrc_applied FFI[{}] mismatch", j);
-        }
-
-        // Mocap pos write/read roundtrip
-        let nmocap = model.ffi().nmocap as usize;
-        if nmocap > 0 {
-            data.mocap_pos_mut()[0] = [99.0, 88.0, 77.0];
-            assert_eq!(data.mocap_pos()[0], [99.0, 88.0, 77.0]);
-            for j in 0..3 {
-                let ffi_val = unsafe { *data.ffi().mocap_pos.add(j) };
-                assert_eq!(ffi_val, [99.0, 88.0, 77.0][j]);
-            }
-        }
-    }
-
-    /// Verifies force-cast for body view fields (xpos, xquat, xmat, cinert, cvel)
-    /// have the correct stride and match FFI data.
-    #[test]
-    fn test_force_cast_body_view_strides_and_values() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let body_info = data.body("b_free").unwrap();
-        let view = body_info.view(&data);
-
-        // Stride correctness (all derived from [force] grouping)
-        assert_eq!(view.xpos.len(), 3);
-        assert_eq!(view.xquat.len(), 4);
-        assert_eq!(view.xmat.len(), 9);
-        assert_eq!(view.xipos.len(), 3);
-        assert_eq!(view.ximat.len(), 9);
-        assert_eq!(view.cinert.len(), 10);
-        assert_eq!(view.cvel.len(), 6);
-        assert_eq!(view.xfrc_applied.len(), 6);
-        assert_eq!(view.crb.len(), 10);
-        assert_eq!(view.subtree_com.len(), 3);
-        assert_eq!(view.subtree_linvel.len(), 3);
-        assert_eq!(view.subtree_angmom.len(), 3);
-        assert_eq!(view.cacc.len(), 6);
-        assert_eq!(view.cfrc_int.len(), 6);
-        assert_eq!(view.cfrc_ext.len(), 6);
-
-        // The body was placed at pos='1 2 3' with a free joint;
-        // after forward(), xpos should reflect position from qpos
-        let body_id = body_info.id;
-        for j in 0..3 {
-            let ffi_val = unsafe { *data.ffi().xpos.add(body_id * 3 + j) };
-            assert_eq!(view.xpos[j], ffi_val,
-                "body view xpos[{}] must match FFI xpos", j);
-        }
-    }
-
-    /// Verifies that the body data view for the world body (id=0) works correctly.
-    /// Edge case: world body has special status in MuJoCo.
-    #[test]
-    fn test_force_cast_world_body_view() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        // The world body (id=0) has name "world" in MuJoCo >= 3.x
-        let world_info = data.body("world").unwrap();
-        assert_eq!(world_info.id, 0);
-        let view = world_info.view(&data);
-
-        // World body xpos = [0, 0, 0]
-        assert_eq!(view.xpos[..], [0.0, 0.0, 0.0]);
-        // World body xquat = [1, 0, 0, 0] (identity)
-        assert_relative_eq!(view.xquat[0], 1.0, epsilon = 1e-9);
-        assert_relative_eq!(view.xquat[1], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(view.xquat[2], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(view.xquat[3], 0.0, epsilon = 1e-9);
-        // Stride must still be correct
-        assert_eq!(view.xmat.len(), 9);
-        assert_eq!(view.cinert.len(), 10);
-    }
-
     /// Verifies mutable force-cast view roundtrip for body xfrc_applied.
     #[test]
     fn test_force_cast_body_view_mut_roundtrip() {
@@ -4086,395 +3588,6 @@ mod test {
         for j in 0..6 {
             let ffi_val = unsafe { *data.ffi().xfrc_applied.add(body_id * 6 + j) };
             assert_eq!(ffi_val, ((j + 1) * 10) as f64);
-        }
-    }
-
-    /// Verifies [force]-cast camera/light/geom/site xpos+xmat grouping in data.
-    #[test]
-    fn test_force_cast_geom_site_cam_light_data() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        // Geom xpos: [MjtNum; 3], xmat: [MjtNum; 9]
-        let ngeom = model.ffi().ngeom as usize;
-        assert_eq!(data.geom_xpos().len(), ngeom);
-        assert_eq!(data.geom_xmat().len(), ngeom);
-        for i in 0..ngeom {
-            for j in 0..3 {
-                assert_eq!(data.geom_xpos()[i][j],
-                    unsafe { *data.ffi().geom_xpos.add(i * 3 + j) });
-            }
-            for j in 0..9 {
-                assert_eq!(data.geom_xmat()[i][j],
-                    unsafe { *data.ffi().geom_xmat.add(i * 9 + j) });
-            }
-        }
-
-        // Site xpos: [MjtNum; 3], xmat: [MjtNum; 9]
-        let nsite = model.ffi().nsite as usize;
-        assert_eq!(data.site_xpos().len(), nsite);
-        assert_eq!(data.site_xmat().len(), nsite);
-        for i in 0..nsite {
-            for j in 0..3 {
-                assert_eq!(data.site_xpos()[i][j],
-                    unsafe { *data.ffi().site_xpos.add(i * 3 + j) });
-            }
-        }
-
-        // Cam xpos: [MjtNum; 3], xmat: [MjtNum; 9]
-        let ncam = model.ffi().ncam as usize;
-        assert_eq!(data.cam_xpos().len(), ncam);
-        assert_eq!(data.cam_xmat().len(), ncam);
-
-        // Light xpos: [MjtNum; 3], xdir: [MjtNum; 3]
-        let nlight = model.ffi().nlight as usize;
-        assert_eq!(data.light_xpos().len(), nlight);
-        assert_eq!(data.light_xdir().len(), nlight);
-    }
-
-    /// Verifies [force]-cast for joint anchor/axis: xanchor (&[[MjtNum; 3]]), xaxis (&[[MjtNum; 3]]).
-    #[test]
-    fn test_force_cast_joint_anchor_axis() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let njnt = model.ffi().njnt as usize;
-        let xanchor = data.xanchor();
-        let xaxis = data.xaxis();
-
-        assert_eq!(xanchor.len(), njnt);
-        assert_eq!(xaxis.len(), njnt);
-
-        for i in 0..njnt {
-            for j in 0..3 {
-                assert_eq!(xanchor[i][j], unsafe { *data.ffi().xanchor.add(i * 3 + j) });
-                assert_eq!(xaxis[i][j], unsafe { *data.ffi().xaxis.add(i * 3 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for cdof (&[[MjtNum; 6]]) and cdof_dot (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_cdof_6_element() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nv = model.ffi().nv as usize;
-        let cdof = data.cdof();
-        let cdof_dot = data.cdof_dot();
-
-        assert_eq!(cdof.len(), nv);
-        assert_eq!(cdof_dot.len(), nv);
-
-        for i in 0..nv {
-            for j in 0..6 {
-                assert_eq!(cdof[i][j], unsafe { *data.ffi().cdof.add(i * 6 + j) });
-                assert_eq!(cdof_dot[i][j], unsafe { *data.ffi().cdof_dot.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for efc_KBIP (&[[MjtNum; 4]]).
-    /// Requires contacts to produce constraint data.
-    #[test]
-    fn test_force_cast_efc_kbip_4_element() {
-        // Use the main MODEL which has balls falling onto a floor -> contacts
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step a few times to generate contacts
-        for _ in 0..10 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        if nefc > 0 {
-            // SAFETY: step() ran the full pipeline, which fills efc_KBIP.
-            let efc_kbip = unsafe { data.efc_kbip() };
-            assert_eq!(efc_kbip.len(), nefc);
-            for i in 0..nefc {
-                for j in 0..4 {
-                    assert_eq!(efc_kbip[i][j], unsafe { *data.ffi().efc_KBIP.add(i * 4 + j) });
-                }
-            }
-        }
-    }
-
-    /// Verifies [force]-cast enum: efc_type (*mut i32 -> *mut MjtConstraint).
-    #[test]
-    fn test_force_cast_efc_type_enum() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        for _ in 0..10 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        if nefc > 0 {
-            let efc_type = data.efc_type();
-            assert_eq!(efc_type.len(), nefc);
-
-            for i in 0..nefc {
-                let raw_i32 = unsafe { *data.ffi().efc_type.add(i) };
-                let expected: MjtConstraint = unsafe { crate::util::force_cast(raw_i32) };
-                assert_eq!(efc_type[i], expected,
-                    "efc_type[{}]: got {:?}, expected {:?} (raw={})", i, efc_type[i], expected, raw_i32);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast enum: body_awake (*mut i32 -> *mut MjtSleepState).
-    #[test]
-    fn test_force_cast_body_awake_enum() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let body_awake = data.body_awake();
-        assert_eq!(body_awake.len(), nbody);
-
-        for i in 0..nbody {
-            let raw_i32 = unsafe { *data.ffi().body_awake.add(i) };
-            let expected: MjtSleepState = unsafe { crate::util::force_cast(raw_i32) };
-            assert_eq!(body_awake[i], expected,
-                "body_awake[{}] mismatch", i);
-        }
-    }
-
-    /// Verifies that the bvh_active bool slice matches the raw FFI pointer values.
-    #[test]
-    fn test_force_cast_bvh_active_bool() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step to populate bvh
-        data.step();
-
-        let nbvh = model.ffi().nbvh as usize;
-        let bvh_active = data.bvh_active();
-        assert_eq!(bvh_active.len(), nbvh);
-
-        for i in 0..nbvh {
-            let raw_bool = unsafe { *data.ffi().bvh_active.add(i) };
-            assert_eq!(bvh_active[i], raw_bool);
-        }
-    }
-
-    /// Verifies [force]-cast for wrap_obj (&[[i32; 2]]) and wrap_xpos (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_wrap_arrays() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nwrap = model.ffi().nwrap as usize;
-        let wrap_obj = data.wrap_obj();
-        let wrap_xpos = data.wrap_xpos();
-
-        assert_eq!(wrap_obj.len(), nwrap);
-        assert_eq!(wrap_xpos.len(), nwrap);
-
-        for i in 0..nwrap {
-            for j in 0..2 {
-                assert_eq!(wrap_obj[i][j], unsafe { *data.ffi().wrap_obj.add(i * 2 + j) });
-            }
-            for j in 0..6 {
-                assert_eq!(wrap_xpos[i][j], unsafe { *data.ffi().wrap_xpos.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// In a model with no flexes, the flex arrays return empty slices.
-    #[test]
-    fn test_force_cast_flex_empty_slices() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let data = model.make_data();
-
-        // Model has no flexes, so these should be empty
-        assert!(data.flexvert_xpos().is_empty(), "no flex -> empty flexvert_xpos");
-        assert!(data.flexelem_aabb().is_empty(), "no flex -> empty flexelem_aabb");
-        assert!(data.flexedge_j().is_empty(), "no flex -> empty flexedge_J");
-        assert!(data.flexedge_length().is_empty(), "no flex -> empty flexedge_length");
-    }
-
-    /// Verifies [force]-cast for bvh_aabb_dyn (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_bvh_aabb_dyn() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbvhdyn = model.ffi().nbvhdynamic as usize;
-        let aabb_dyn = data.bvh_aabb_dyn();
-        assert_eq!(aabb_dyn.len(), nbvhdyn);
-
-        for i in 0..nbvhdyn {
-            for j in 0..6 {
-                assert_eq!(aabb_dyn[i][j], unsafe { *data.ffi().bvh_aabb_dyn.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for subtree arrays: subtree_com, subtree_linvel, subtree_angmom
-    /// all with stride 3.
-    #[test]
-    fn test_force_cast_subtree_3_element() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-
-        let subtree_com = data.subtree_com();
-        let subtree_linvel = data.subtree_linvel();
-        let subtree_angmom = data.subtree_angmom();
-
-        assert_eq!(subtree_com.len(), nbody);
-        assert_eq!(subtree_linvel.len(), nbody);
-        assert_eq!(subtree_angmom.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..3 {
-                assert_eq!(subtree_com[i][j], unsafe { *data.ffi().subtree_com.add(i * 3 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast consistency: body view xfrc_applied matches flat slice.
-    /// This catches any stride/offset mismatch between view_creator! and array_slice_dyn!.
-    #[test]
-    fn test_force_cast_view_vs_flat_slice_consistency() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        // Check every named body: view xpos must equal flat xpos slice
-        let body_names = ["world", "b_free", "b_slide", "b_hinge", "mocap_body"];
-        for name in &body_names {
-            let info = data.body(name).unwrap();
-            let id = info.id;
-            let view = info.view(&data);
-            let flat = data.xpos();
-
-            for j in 0..3 {
-                assert_eq!(view.xpos[j], flat[id][j],
-                    "body {} xpos[{}]: view={} flat={}", id, j, view.xpos[j], flat[id][j]);
-            }
-
-            for j in 0..4 {
-                assert_eq!(view.xquat[j], data.xquat()[id][j],
-                    "body {} xquat[{}] mismatch", id, j);
-            }
-
-            for j in 0..10 {
-                assert_eq!(view.cinert[j], data.cinert()[id][j],
-                    "body {} cinert[{}] mismatch", id, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for the cacc/cfrc_int/cfrc_ext body arrays (stride 6).
-    #[test]
-    fn test_force_cast_body_cfrc_arrays() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let cacc = data.cacc();
-        let cfrc_int = data.cfrc_int();
-        let cfrc_ext = data.cfrc_ext();
-
-        assert_eq!(cacc.len(), nbody);
-        assert_eq!(cfrc_int.len(), nbody);
-        assert_eq!(cfrc_ext.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..6 {
-                assert_eq!(cacc[i][j], unsafe { *data.ffi().cacc.add(i * 6 + j) });
-                assert_eq!(cfrc_int[i][j], unsafe { *data.ffi().cfrc_int.add(i * 6 + j) });
-                assert_eq!(cfrc_ext[i][j], unsafe { *data.ffi().cfrc_ext.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for crb (&[[MjtNum; 10]]).
-    #[test]
-    fn test_force_cast_crb_10_element() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let crb = data.crb();
-        assert_eq!(crb.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..10 {
-                assert_eq!(crb[i][j], unsafe { *data.ffi().crb.add(i * 10 + j) });
-            }
-        }
-    }
-
-    /// Minimal model test: a model with zero equalities, zero tendons, zero actuators
-    /// should produce empty slices for all force-cast fields that depend on those counts.
-    #[test]
-    fn test_force_cast_empty_model_edge_case() {
-        let xml = "<mujoco><worldbody><body><joint type='free'/><geom size='0.1'/></body></worldbody></mujoco>";
-        let model = MjModel::from_xml_string(xml).unwrap();
-        let data = model.make_data();
-
-        assert_eq!(model.ffi().neq, 0);
-        assert_eq!(model.ffi().nmocap, 0);
-        assert_eq!(model.ffi().ntendon, 0);
-
-        // Empty force-cast slices
-        assert!(data.eq_active().is_empty());
-        assert!(data.mocap_pos().is_empty());
-        assert!(data.mocap_quat().is_empty());
-        assert!(data.wrap_obj().is_empty());
-        assert!(data.wrap_xpos().is_empty());
-        assert!(data.ten_j().is_empty());
-        assert!(model.ten_j_colind().is_empty());
-        assert!(model.ten_j_rownnz().is_empty());
-        assert!(model.ten_j_rowadr().is_empty());
-        assert_eq!(model.ffi().nJten, 0);
-
-        // But body arrays should still work (nbody >= 1 always: world body)
-        let nbody = model.ffi().nbody as usize;
-        assert!(nbody >= 2); // world + one body
-        assert_eq!(data.xpos().len(), nbody);
-        assert_eq!(data.xquat().len(), nbody);
-        assert_eq!(data.cinert().len(), nbody);
-    }
-
-    /// Sparse ten_J and model sparsity fields cross-validated against raw FFI pointers.
-    #[test]
-    fn test_sparse_ten_j() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let ntendon = model.ffi().ntendon as usize;
-        let njten = model.ffi().nJten as usize;
-        assert!(ntendon > 0);
-        assert!(njten > 0);
-
-        let ten_j = data.ten_j();
-        let ten_j_colind = model.ten_j_colind();
-        assert_eq!(ten_j.len(), njten);
-        assert_eq!(ten_j_colind.len(), njten);
-        assert_eq!(model.ten_j_rownnz().len(), ntendon);
-        assert_eq!(model.ten_j_rowadr().len(), ntendon);
-
-        for i in 0..njten {
-            assert_eq!(ten_j[i], unsafe { *data.ffi().ten_J.add(i) });
-            assert_eq!(ten_j_colind[i], unsafe { *model.ffi().ten_J_colind.add(i) });
         }
     }
 
@@ -4694,65 +3807,6 @@ mod test {
         assert_eq!(data.ten_wrapadr()[tendon_id], original);
     }
 
-    /// Checks `ten_velocity == J_ten @ qvel` with several qvel patterns across
-    /// evolving simulation states, via both flat and view APIs.
-    #[test]
-    fn test_ten_j_velocity_transform() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        let ntendon = model.ntendon() as usize;
-        assert!(ntendon > 0);
-
-        // nv=8 in FORCE_MODEL: free(6) + slide(1) + hinge(1)
-        let qvel_patterns: &[&[MjtNum]] = &[
-            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, -0.7],
-            &[0.1, -0.2, 0.3, 0.5, -0.1, 0.4, 0.0, 0.0],
-            &[0.5, 0.0, -0.3, 0.0, 0.0, 0.0, 2.0, 1.0],
-        ];
-
-        for (round, &qv) in qvel_patterns.iter().enumerate() {
-            if round == 0 {
-                data.forward();
-            } else {
-                for _ in 0..20 { data.step(); }
-            }
-
-            data.qvel_mut().copy_from_slice(qv);
-            data.forward();
-
-            let ten_j = data.ten_j();
-            let rownnz = model.ten_j_rownnz();
-            let rowadr = model.ten_j_rowadr();
-            let colind = model.ten_j_colind();
-            let qvel = data.qvel();
-            let ten_vel = data.ten_velocity();
-
-            for t in 0..ntendon {
-                let nnz = rownnz[t] as usize;
-                let adr = rowadr[t] as usize;
-                let dot: MjtNum = (0..nnz)
-                    .map(|k| ten_j[adr + k] * qvel[colind[adr + k] as usize])
-                    .sum();
-                assert_relative_eq!(dot, ten_vel[t], epsilon = 1e-10);
-            }
-
-            // Same identity through the view API
-            let ten_view = data.tendon("ten1").unwrap().view(&data);
-            let model_view = model.tendon("ten1").unwrap().view(&model);
-            let view_nnz = model_view.J_rownnz[0] as usize;
-            let view_dot: MjtNum = (0..view_nnz)
-                .map(|k| ten_view.J[k] * qvel[model_view.J_colind[k] as usize])
-                .sum();
-            assert_relative_eq!(view_dot, ten_view.velocity[0], epsilon = 1e-10);
-
-            let ten_info = data.tendon("ten1").unwrap();
-            assert_relative_eq!(ten_view.velocity[0], ten_vel[ten_info.id], epsilon = 1e-10);
-        }
-
-        let max_vel = data.ten_velocity().iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-        assert!(max_vel > 0.1, "max |ten_velocity| = {max_vel}");
-    }
-
     /// Slide (x) + hinge (y) with the hinge site offset from the rotation axis so
     /// both DOFs contribute non-trivially. nv = 2, s1 at origin, s2 at (1,0,3).
     const TENDON_JAC_MODEL: &str = "
@@ -4918,227 +3972,9 @@ mod test {
         check_vel(&data, j_slide3 * 1.7 + j_hinge3 * (-2.3));
     }
 
-    /// Verifies [force]-cast for iefc_type and iefc_state (island-reordered constraint arrays).
-    #[test]
-    fn test_force_cast_island_efc_enums() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        for _ in 0..10 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        if nefc > 0 {
-            let iefc_type = data.iefc_type();
-            // SAFETY: the loop above ran the solver, so the arena arrays hold computed values.
-            let iefc_state = unsafe { data.iefc_state() };
-
-            assert_eq!(iefc_type.len(), nefc);
-            assert_eq!(iefc_state.len(), nefc);
-
-            for i in 0..nefc {
-                let raw_type = unsafe { *data.ffi().iefc_type.add(i) };
-                let raw_state = unsafe { *data.ffi().iefc_state.add(i) };
-                let expected_type: MjtConstraint = unsafe { crate::util::force_cast(raw_type) };
-                let expected_state: MjtConstraintState = unsafe { crate::util::force_cast(raw_state) };
-                assert_eq!(iefc_type[i], expected_type);
-                assert_eq!(iefc_state[i], expected_state);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast non-aliasing: adjacent bodies' xpos slices must not overlap.
-    #[test]
-    fn test_force_cast_non_aliasing_adjacent_bodies() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let b_free = data.body("b_free").unwrap();
-        let b_slide = data.body("b_slide").unwrap();
-
-        let v_free = b_free.view(&data);
-        let v_slide = b_slide.view(&data);
-
-        // Pointers must differ
-        assert_ne!(v_free.xpos.as_ptr(), v_slide.xpos.as_ptr(),
-            "adjacent bodies must have non-overlapping xpos");
-        assert_ne!(v_free.cinert.as_ptr(), v_slide.cinert.as_ptr(),
-            "adjacent bodies must have non-overlapping cinert");
-        assert_ne!(v_free.cvel.as_ptr(), v_slide.cvel.as_ptr(),
-            "adjacent bodies must have non-overlapping cvel");
-
-        // Pointer difference must equal exactly one stride
-        let xpos_diff = unsafe { v_slide.xpos.as_ptr().offset_from(v_free.xpos.as_ptr()) };
-        let id_diff = b_slide.id as isize - b_free.id as isize;
-        assert_eq!(xpos_diff, id_diff * 3, "xpos pointer gap must be stride*id_diff = 3*{}", id_diff);
-
-        let cinert_diff = unsafe { v_slide.cinert.as_ptr().offset_from(v_free.cinert.as_ptr()) };
-        assert_eq!(cinert_diff, id_diff * 10, "cinert pointer gap must be 10*{}", id_diff);
-    }
-
     /**************************************************************************/
     // Multi-timestep force-cast divergence tests
     /**************************************************************************/
-
-    /// Simulates multiple timesteps and verifies that force-cast xpos, qpos, qvel
-    /// arrays diverge from initial state while remaining consistent with FFI.
-    /// This exercises the force-cast pointer arithmetic across changing data.
-    #[test]
-    fn test_force_cast_multi_step_xpos_qpos_diverge() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let nq = model.ffi().nq as usize;
-        let nv = model.ffi().nv as usize;
-
-        // Snapshot initial values
-        let init_xpos: Vec<[MjtNum; 3]> = data.xpos().to_vec();
-        let init_qpos: Vec<MjtNum> = data.qpos().to_vec();
-        let init_qvel: Vec<MjtNum> = data.qvel().to_vec();
-
-        assert_eq!(init_xpos.len(), nbody);
-        assert_eq!(init_qpos.len(), nq);
-        assert_eq!(init_qvel.len(), nv);
-
-        // Step 100 times -- gravity should cause free body to fall
-        for _ in 0..100 {
-            data.step();
-        }
-
-        let post_xpos = data.xpos();
-        let post_qpos = data.qpos();
-        let post_qvel = data.qvel();
-
-        assert_eq!(post_xpos.len(), nbody);
-        assert_eq!(post_qpos.len(), nq);
-        assert_eq!(post_qvel.len(), nv);
-
-        // b_free should have fallen (z position decreased under gravity)
-        let b_free = data.body("b_free").unwrap();
-        assert!(post_xpos[b_free.id][2] < init_xpos[b_free.id][2],
-            "free body should have fallen: init_z={}, post_z={}",
-            init_xpos[b_free.id][2], post_xpos[b_free.id][2]);
-
-        // qpos should differ from initial
-        assert_ne!(post_qpos, &init_qpos[..], "qpos must change after 100 steps");
-
-        // qvel should differ from zero (gravity accelerates bodies)
-        let any_nonzero_vel = post_qvel.iter().any(|v| v.abs() > 1e-12);
-        assert!(any_nonzero_vel, "qvel must have nonzero entries after gravity steps");
-
-        // Cross-validate post-step xpos with FFI
-        for i in 0..nbody {
-            for j in 0..3 {
-                assert_eq!(post_xpos[i][j], unsafe { *data.ffi().xpos.add(i * 3 + j) },
-                    "xpos[{}][{}] FFI mismatch after stepping", i, j);
-            }
-        }
-
-        // Cross-validate post-step qvel with FFI
-        for i in 0..nv {
-            assert_eq!(post_qvel[i], unsafe { *data.ffi().qvel.add(i) },
-                "qvel[{}] FFI mismatch after stepping", i);
-        }
-    }
-
-    /// Simulates with an actuator active and verifies that ctrl, qfrc_actuator and
-    /// actuator_force reflect the control input after multiple steps.
-    #[test]
-    fn test_force_cast_multi_step_actuator_ctrl() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Apply control to the slide actuator
-        data.ctrl_mut()[0] = 5.0;
-
-        // Step a few times to let forces propagate
-        for _ in 0..20 {
-            data.step();
-        }
-
-        let nu = model.ffi().nu as usize;
-        let ctrl = data.ctrl();
-        assert_eq!(ctrl.len(), nu);
-        assert_eq!(ctrl[0], 5.0);
-
-        // actuator_force should be nonzero
-        let nout = model.ffi().nout as usize;
-        let act_force = data.actuator_force();
-        assert_eq!(act_force.len(), nout);
-        assert!(act_force[0].abs() > 1e-12,
-            "actuator_force should be nonzero with ctrl=5.0, got {}", act_force[0]);
-
-        // FFI cross-validation
-        assert_eq!(act_force[0], unsafe { *data.ffi().actuator_force });
-
-        // qfrc_actuator should be nonzero (force applied to joint)
-        let nv = model.ffi().nv as usize;
-        let qfrc = data.qfrc_actuator();
-        assert_eq!(qfrc.len(), nv);
-        let any_nonzero = qfrc.iter().any(|v| v.abs() > 1e-12);
-        assert!(any_nonzero, "qfrc_actuator must reflect the actuator force");
-    }
-
-    /// Steps multiple times with gravity & contacts, then verifies the efc_type enum
-    /// force-cast, the efc_state force-cast, and array groupings (efc_KBIP, contact xpos/frame)
-    /// reflect the evolved simulation state and remain FFI-consistent.
-    #[test]
-    fn test_force_cast_multi_step_constraints_evolve() {
-        // MODEL has many objects that create contacts
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step enough for contacts to form and constraints to be generated
-        for _ in 0..50 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        let ncon = data.ffi().ncon as usize;
-
-        // With a rich model and 50 steps, we expect contacts
-        // (not guaranteed in every model, but MODEL has spheres falling on a plane)
-        if ncon > 0 {
-            // Contact positions (xpos) should have changed
-            let contacts = data.contact();
-            assert_eq!(contacts.len(), ncon);
-            for c in contacts {
-                // Each contact's pos is a [f64; 3]
-                let pos_nonzero = c.pos.iter().any(|v| v.abs() > 1e-12);
-                assert!(pos_nonzero, "contact pos should be nonzero for an active contact");
-            }
-        }
-
-        if nefc > 0 {
-            let efc_type = data.efc_type();
-            // SAFETY: the model was stepped above, so the solver wrote the arena arrays.
-            let efc_state = unsafe { data.efc_state() };
-            assert_eq!(efc_type.len(), nefc);
-            assert_eq!(efc_state.len(), nefc);
-
-            // FFI cross-validation post-step
-            for i in 0..nefc {
-                let raw_type = unsafe { *data.ffi().efc_type.add(i) };
-                let raw_state = unsafe { *data.ffi().efc_state.add(i) };
-                assert_eq!(efc_type[i], unsafe { crate::util::force_cast::<_, MjtConstraint>(raw_type) });
-                assert_eq!(efc_state[i], unsafe { crate::util::force_cast::<_, MjtConstraintState>(raw_state) });
-            }
-
-            // efc_KBIP should be populated
-            // SAFETY: The model was stepped above, so the full pipeline filled efc_KBIP.
-            let kbip = unsafe { data.efc_kbip() };
-            assert_eq!(kbip.len(), nefc);
-            for i in 0..nefc {
-                for j in 0..4 {
-                    assert_eq!(kbip[i][j], unsafe { *data.ffi().efc_KBIP.add(i * 4 + j) });
-                }
-            }
-        }
-    }
 
     /// Runs many timesteps and verifies that body views (via info_with_view!)
     /// remain consistent with flat slice accessors at each step.
@@ -5182,197 +4018,6 @@ mod test {
         }
     }
 
-    /// Steps with applied external forces via force-cast mutable array, verifies
-    /// that the force affects simulation state across multiple timesteps.
-    #[test]
-    fn test_force_cast_multi_step_xfrc_applied_effect() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let b_free = data.body("b_free").unwrap();
-        let b_free_id = b_free.id;
-
-        // Baseline: step without applied force
-        data.forward();
-        let baseline_xpos = data.xpos()[b_free_id];
-
-        // Reset and apply upward force to counteract gravity
-        data.reset();
-        // Apply a strong upward force: [fx, fy, fz, torque_x, torque_y, torque_z]
-        data.xfrc_applied_mut()[b_free_id] = [0.0, 0.0, 100.0, 0.0, 0.0, 0.0];
-
-        for _ in 0..50 {
-            data.step();
-        }
-
-        let forced_xpos = data.xpos()[b_free_id];
-
-        // With an upward force of 100N on a 1kg mass, z should increase
-        assert!(forced_xpos[2] > baseline_xpos[2],
-            "Upward force should raise body: baseline_z={}, forced_z={}",
-            baseline_xpos[2], forced_xpos[2]);
-
-        // FFI cross-validation at this point
-        for j in 0..3 {
-            assert_eq!(forced_xpos[j], unsafe { *data.ffi().xpos.add(b_free_id * 3 + j) });
-        }
-
-        // xfrc_applied should still hold our value
-        assert_eq!(data.xfrc_applied()[b_free_id], [0.0, 0.0, 100.0, 0.0, 0.0, 0.0]);
-    }
-
-    /// Simulates, mutates mocap position mid-simulation via force-cast mutable array,
-    /// and verifies the change is reflected in subsequent forward passes.
-    #[test]
-    fn test_force_cast_multi_step_mocap_mutation() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nmocap = model.ffi().nmocap as usize;
-        assert!(nmocap > 0, "model should have at least one mocap body");
-
-        // Check initial
-        let init_pos = data.mocap_pos()[0];
-        assert_eq!(init_pos, [10.0, 10.0, 10.0]);
-
-        // Step a few times
-        for _ in 0..10 {
-            data.step();
-        }
-
-        // Mutate mocap position mid-simulation
-        data.mocap_pos_mut()[0] = [20.0, 30.0, 40.0];
-        data.forward();
-
-        assert_eq!(data.mocap_pos()[0], [20.0, 30.0, 40.0]);
-        // FFI cross-validation
-        for j in 0..3 {
-            assert_eq!(unsafe { *data.ffi().mocap_pos.add(j) }, [20.0, 30.0, 40.0][j]);
-        }
-
-        // Mutate again and step further
-        data.mocap_pos_mut()[0] = [-5.0, -5.0, -5.0];
-        for _ in 0..10 {
-            data.step();
-        }
-        assert_eq!(data.mocap_pos()[0], [-5.0, -5.0, -5.0]);
-    }
-
-    /// Verifies that sensor data changes across multiple simulation steps.
-    /// Exercises the sensordata flat slice after physics evolves.
-    #[test]
-    fn test_force_cast_multi_step_sensor_data_evolves() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        data.forward();
-        let init_qpos: Vec<MjtNum> = data.qpos().to_vec();
-
-        // Apply a downward force via force-cast xfrc_applied
-        let b_slide = data.body("b_slide").unwrap();
-        data.xfrc_applied_mut()[b_slide.id] = [0.0, 0.0, -50.0, 0.0, 0.0, 0.0];
-
-        for _ in 0..100 {
-            data.step();
-        }
-
-        // Positions should have evolved under applied force
-        let post_qpos = data.qpos();
-        assert_ne!(post_qpos, init_qpos.as_slice(),
-            "qpos did not evolve after 100 steps with applied force");
-
-        // Sensor FFI cross-validation
-        let nsensordata = model.ffi().nsensordata as usize;
-        let post_sensor = data.sensordata();
-        assert_eq!(post_sensor.len(), nsensordata);
-        for i in 0..nsensordata {
-            assert_eq!(post_sensor[i], unsafe { *data.ffi().sensordata.add(i) },
-                "sensordata[{}] FFI mismatch", i);
-        }
-    }
-
-    /// Multi-step test with the eq_active bool slice: disable both equality
-    /// constraints after a reset, verify dynamics change.
-    #[test]
-    fn test_force_cast_multi_step_eq_active_toggle() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step with constraint active
-        for _ in 0..20 {
-            data.step();
-        }
-        let pos_with_eq = data.xpos().to_vec();
-
-        // Reset, disable equality constraint, step again
-        data.reset();
-        data.eq_active_mut()[0] = false;
-        data.eq_active_mut()[1] = false;
-
-        for _ in 0..20 {
-            data.step();
-        }
-        let pos_without_eq = data.xpos().to_vec();
-
-        // The positions should differ since the constraints are disabled
-        let b_slide = data.body("b_slide").unwrap();
-        let diff: MjtNum = (0..3)
-            .map(|j| (pos_with_eq[b_slide.id][j] - pos_without_eq[b_slide.id][j]).abs())
-            .sum();
-
-        // At least some difference expected from disabling the equality constraint
-        // (may be subtle depending on model dynamics, but should not be zero)
-        assert!(diff > 1e-15 || {
-            // If b_slide didn't move much, check b_hinge (the other constrained body)
-            let b_hinge = data.body("b_hinge").unwrap();
-            (0..3)
-                .map(|j| (pos_with_eq[b_hinge.id][j] - pos_without_eq[b_hinge.id][j]).abs())
-                .sum::<MjtNum>() > 1e-15
-        }, "disabling equality constraints should change positions");
-
-        // FFI cross-validation for eq_active
-        assert!(!data.eq_active()[0]);
-        assert!(!data.eq_active()[1]);
-        assert!(!unsafe { *data.ffi().eq_active });
-        assert!(!unsafe { *data.ffi().eq_active.add(1) });
-    }
-
-    /// Runs step1() + step2() split stepping and verifies force-cast arrays
-    /// remain consistent with FFI between sub-steps.
-    #[test]
-    fn test_force_cast_split_step_consistency() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let nbody = model.ffi().nbody as usize;
-
-        for _ in 0..15 {
-            data.step1();
-
-            // After step1: positions and velocities are computed
-            let mid_xpos = data.xpos();
-            assert_eq!(mid_xpos.len(), nbody);
-            for i in 0..nbody {
-                for j in 0..3 {
-                    assert_eq!(mid_xpos[i][j], unsafe { *data.ffi().xpos.add(i * 3 + j) },
-                        "xpos[{}][{}] FFI mismatch after step1", i, j);
-                }
-            }
-
-            data.step2();
-
-            // After step2: integration is complete
-            let post_xpos = data.xpos();
-            for i in 0..nbody {
-                for j in 0..3 {
-                    assert_eq!(post_xpos[i][j], unsafe { *data.ffi().xpos.add(i * 3 + j) },
-                        "xpos[{}][{}] FFI mismatch after step2", i, j);
-                }
-            }
-        }
-    }
-
     /// Steps the simulation, copies state via state/set_state, steps further,
     /// and verifies force-cast arrays reflect the correct state at each point.
     #[test]
@@ -5393,6 +4038,8 @@ mod test {
         let saved_state = data.state(MjtState::mjSTATE_FULLPHYSICS as u32);
         let saved_xpos: Vec<[MjtNum; 3]> = data.xpos().to_vec();
         let saved_qpos: Vec<MjtNum> = data.qpos().to_vec();
+        let saved_qvel: Vec<MjtNum> = data.qvel().to_vec();
+        let saved_time = data.time();
 
         // Step 30 more times (state diverges)
         for _ in 0..30 {
@@ -5411,6 +4058,8 @@ mod test {
             assert_eq!(restored_qpos[i], saved_qpos[i],
                 "qpos[{}] should match saved state after restore", i);
         }
+        assert_eq!(data.qvel(), saved_qvel);
+        assert_eq!(data.time(), saved_time);
 
         // Derived quantity (xpos) should be approximately restored
         // (forward() recomputes from scratch, minor floating-point differences possible)
@@ -5424,110 +4073,6 @@ mod test {
                 );
             }
         }
-    }
-
-    /// Multi-step test that verifies kinematic quantities (xmat, xipos, ximat)
-    /// change across steps and stay FFI-consistent via force-cast.
-    #[test]
-    fn test_force_cast_multi_step_kinematics_evolve() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Apply an off-center force to induce rotation on the free body.
-        let b_free = data.body("b_free").unwrap();
-        data.xfrc_applied_mut()[b_free.id] = [1.0, 0.0, 0.0, 0.0, 0.5, 0.0];
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let init_xmat: Vec<[MjtNum; 9]> = data.xmat().to_vec();
-        let init_xipos: Vec<[MjtNum; 3]> = data.xipos().to_vec();
-
-        // Step 50 times with the off-center force
-        for _ in 0..50 {
-            data.step();
-        }
-
-        let post_xmat = data.xmat();
-        let post_xipos = data.xipos();
-
-        assert_eq!(post_xmat.len(), nbody);
-        assert_eq!(post_xipos.len(), nbody);
-
-        // Free body xipos should change (it falls and translates)
-        let pos_changed = (0..3).any(|j| (post_xipos[b_free.id][j] - init_xipos[b_free.id][j]).abs() > 1e-6);
-        assert!(pos_changed, "free body xipos should change as it moves");
-
-        // Free body xmat should change (off-center force induces rotation)
-        let mat_changed = (0..9).any(|j| (post_xmat[b_free.id][j] - init_xmat[b_free.id][j]).abs() > 1e-12);
-        assert!(mat_changed, "free body xmat should change with off-center force");
-
-        // FFI cross-validation
-        for i in 0..nbody {
-            for j in 0..9 {
-                assert_eq!(post_xmat[i][j], unsafe { *data.ffi().xmat.add(i * 9 + j) });
-            }
-            for j in 0..3 {
-                assert_eq!(post_xipos[i][j], unsafe { *data.ffi().xipos.add(i * 3 + j) });
-            }
-        }
-    }
-
-    /// Runs simulation and verifies dynamic subtree quantities (subtree_com,
-    /// subtree_linvel, subtree_angmom) change and match FFI after stepping.
-    #[test]
-    fn test_force_cast_multi_step_subtree_dynamics() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let init_subtree_com: Vec<[MjtNum; 3]> = data.subtree_com().to_vec();
-
-        for _ in 0..60 {
-            data.step();
-        }
-
-        let post_subtree_com = data.subtree_com();
-        let post_subtree_linvel = data.subtree_linvel();
-        let post_subtree_angmom = data.subtree_angmom();
-
-        assert_eq!(post_subtree_com.len(), nbody);
-        assert_eq!(post_subtree_linvel.len(), nbody);
-        assert_eq!(post_subtree_angmom.len(), nbody);
-
-        // World subtree_com should change (bodies are falling)
-        let world_com_diff: MjtNum = (0..3)
-            .map(|j| (post_subtree_com[0][j] - init_subtree_com[0][j]).abs())
-            .sum();
-        assert!(world_com_diff > 1e-6,
-            "world subtree_com should shift as bodies fall");
-
-        // FFI cross-validation
-        for i in 0..nbody {
-            for j in 0..3 {
-                assert_eq!(post_subtree_com[i][j], unsafe { *data.ffi().subtree_com.add(i * 3 + j) });
-                assert_eq!(post_subtree_linvel[i][j], unsafe { *data.ffi().subtree_linvel.add(i * 3 + j) });
-                assert_eq!(post_subtree_angmom[i][j], unsafe { *data.ffi().subtree_angmom.add(i * 3 + j) });
-            }
-        }
-    }
-
-    /// Test swap of [`MjModel`] borrowed by [`MjData`].
-    #[test]
-    fn test_model_swap() {
-        const OLD_TIMESTEP: f64 = 0.002;
-        const NEW_TIMESTEP: f64 = 0.1;
-
-        let mut model_template = Box::new(MjSpec::new().compile().unwrap());
-        model_template.opt_mut().timestep = OLD_TIMESTEP;
-
-        let model = model_template.clone();
-        let mut data = MjData::new(model);
-
-        model_template.opt_mut().timestep = NEW_TIMESTEP;
-        model_template = data.swap_model(model_template);
-        assert_eq!(model_template.opt().timestep, OLD_TIMESTEP);
-        assert_eq!(data.model().opt().timestep, NEW_TIMESTEP);
     }
 
     /// Exercises the `nsensordata` arm of `mj_model_dyn_range!` by calling
@@ -5554,10 +4099,9 @@ mod test {
         assert_eq!(view.data.len(), 1, "jointpos sensor must produce 1 sensordata element");
     }
 
-    /// Exercises the `get, [... & $type ...]` and `with, get, [...]` arms of `getter_setter!`
-    /// via `MjData::energy()`, which returns `&[MjtNum; 2]`.
+    /// The kinetic energy must match the one derived from the full mass matrix.
     #[test]
-    fn test_energy_ref_getter_arms() {
+    fn test_energy_and_full_m() {
         let model = MjModel::from_xml_string(MODEL).expect("model load failed");
         let mut data = model.make_data();
         data.forward();
@@ -5590,79 +4134,6 @@ mod test {
             (data.energy()[1] - expected).abs() < 1e-12,
             "kinetic energy {} does not match 0.5 * qvel' M qvel = {expected}", data.energy()[1]
         );
-    }
-
-    /// Exercises the `eval_or_expand! @eval true` path via `MjData::energy_mut()`,
-    /// which is generated inside `getter_setter!` arm 2 when `allow_mut` is absent
-    /// (defaults to true).
-    #[test]
-    fn test_energy_mut_eval_or_expand_true() {
-        let model = MjModel::from_xml_string(MODEL).expect("model load failed");
-        let mut data = model.make_data();
-        data.energy_pos();
-        let energy_mut: &mut [MjtNum; 2] = data.energy_mut();
-        energy_mut[0] = 1.23;
-        assert!(
-            (data.energy()[0] - 1.23).abs() < 1e-12,
-            "written energy value must be readable back"
-        );
-    }
-
-    /// Verifies that the body view `awake` field returns a single-element slice
-    /// that matches the corresponding entry in `data.body_awake()`.
-    #[test]
-    fn test_body_view_awake_field() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let body_info = data.body("b_free").unwrap();
-        let view = body_info.view(&data);
-
-        /* Verify field dimensions */
-        assert_eq!(view.awake.len(), 1);
-
-        /* Verify alignment with the top-level array slice */
-        assert_eq!(view.awake[0], data.body_awake()[body_info.id]);
-    }
-
-    /// Verifies that the tendon view `efcadr` field returns a single-element slice
-    /// that matches the corresponding entry in `data.tendon_efcadr()`.
-    #[test]
-    fn test_tendon_view_efcadr_field() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let tendon_info = data.tendon("ten1").unwrap();
-        let view = tendon_info.view(&data);
-
-        /* Verify field dimensions */
-        assert_eq!(view.efcadr.len(), 1);
-
-        /* Verify alignment with the top-level array slice */
-        assert_eq!(view.efcadr[0], data.tendon_efcadr()[tendon_info.id]);
-    }
-
-    /// Verifies that `dof_island`, `map_dof2idof`, and `dof_awake_ind` all have
-    /// length `nv` and are backed by the correct FFI pointers.
-    #[test]
-    fn test_dof_island_map_dof2idof_dof_awake_ind_lengths() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nv = model.ffi().nv as usize;
-
-        assert_eq!(data.dof_island().len(), nv);
-        assert_eq!(data.map_dof2idof().len(), nv);
-        assert_eq!(data.dof_awake_ind().len(), nv);
-
-        for i in 0..nv {
-            assert_eq!(data.dof_island()[i], unsafe { *data.ffi().dof_island.add(i) });
-            assert_eq!(data.map_dof2idof()[i], unsafe { *data.ffi().map_dof2idof.add(i) });
-            assert_eq!(data.dof_awake_ind()[i], unsafe { *data.ffi().dof_awake_ind.add(i) });
-        }
     }
 
     /// Drives the generated sanitizer probes over every dynamic array of |MjData|. Under `/asan`

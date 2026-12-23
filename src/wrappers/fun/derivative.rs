@@ -36,24 +36,20 @@ mod tests {
 
     #[test]
     fn test_sub_quat() {
-        let qa: [MjtNum; 4] = [1.0, 0.0, 0.0, 0.0]; // identity quaternion
-        let qb: [MjtNum; 4] = [0.0, 1.0, 0.0, 0.0]; // 180 degree rotation about x
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let qa: [MjtNum; 4] = [half, 0.0, 0.0, half];
+        let qb: [MjtNum; 4] = [1.0, 0.0, 0.0, 0.0];
 
-        // Case 1: No derivatives (just check it doesn't crash)
-        mjd_sub_quat(&qa, &qb, None, None);
-
-        // Case 2: With derivatives
         let mut da = [0.0; 9];
         let mut db = [0.0; 9];
         mjd_sub_quat(&qa, &qb, Some(&mut da), Some(&mut db));
 
-        // Check Db = -Da^T
-        for i in 0..3 {
-            for j in 0..3 {
-                let da_ij = da[3 * i + j];
-                let db_ij = db[3 * j + i]; // transpose
-                assert_relative_eq!(db_ij, -da_ij, epsilon = 1e-9);
-            }
+        let q = std::f64::consts::FRAC_PI_4;
+        let expected_da = [q, -q, 0.0, q, q, 0.0, 0.0, 0.0, 1.0];
+        let expected_db = [-q, -q, 0.0, q, -q, 0.0, 0.0, 0.0, -1.0];
+        for i in 0..9 {
+            assert_relative_eq!(da[i], expected_da[i], epsilon = 1e-9);
+            assert_relative_eq!(db[i], expected_db[i], epsilon = 1e-9);
         }
     }
 

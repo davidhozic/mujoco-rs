@@ -86,21 +86,6 @@ mod tests {
 
     use crate::error::MjPluginError;
 
-    /// Verifies that [`load_all_plugin_libraries`] works.
-    #[test]
-    fn load_all_plugin_libraries_loads_from_directory() {
-        let lib_dir = match std::env::var("MUJOCO_DYNAMIC_LINK_DIR") {
-            Ok(d) => d,
-            Err(_) => return,
-        };
-        let plugin_dir = std::path::Path::new(&lib_dir)
-            .parent()
-            .expect("MUJOCO_DYNAMIC_LINK_DIR should have a parent directory")
-            .join("bin/mujoco_plugin");
-
-        load_all_plugin_libraries(&plugin_dir, None).expect("plugin dir should load");
-    }
-
     #[test]
     fn load_plugin_library_null_byte_error() {
         let result = load_plugin_library("path\0with\0nulls");

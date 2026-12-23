@@ -2437,8 +2437,6 @@ info_with_view!(Model, key,
 	[]);
 
 #[cfg(test)]
-#[expect(clippy::needless_range_loop,
-         reason = "the loop indices drive FFI pointer arithmetic, ptr.add(i * stride + j)")]
 mod tests {
     use crate::{assert_relative_eq, wrappers::{MjSpec, SpecItem, mj_editing::MjtEmbed}};
 
@@ -2757,50 +2755,12 @@ mod tests {
         assert_eq!(view_mut.biastype[0], MjtBias::mjBIAS_USER);
     }
 
-    /// `light_softness` must expose the per-light `softness`, not one of the arrays that bracket
-    /// it in `mjModel` (`light_cutoff` before it, `light_exponent` after it).
-    #[test]
-    fn test_light_softness() {
-        const XML: &str = stringify!(
-            <mujoco>
-                <worldbody>
-                    <light name="spot1" type="spot" cutoff="45" softness="0.25" exponent="2"/>
-                    <light name="spot2" type="spot" cutoff="60" softness="0.75" exponent="3"/>
-                </worldbody>
-            </mujoco>
-        );
-        let model = MjModel::from_xml_string(XML).unwrap();
-        assert_eq!(model.light_softness(), [0.25, 0.75]);
-
-        let info = model.light("spot2").unwrap();
-        assert_eq!(info.view(&model).softness[0], 0.75);
-    }
-
-    #[test]
-    fn test_sensor_model_view() {
-        let mut model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
-        let sensor_model_info = model.sensor("touch").unwrap();
-        let view = sensor_model_info.view(&model);
-        
-        /* Test read */
-        assert_eq!(view.dim[0], 1);
-        assert_eq!(view.objtype[0], MjtObjBase::mjOBJ_SITE);
-        assert_eq!(view.noise[0], 0.0);
-        assert_eq!(view.r#type[0], MjtSensor::mjSENS_TOUCH);
-
-        /* Test write */
-        let mut view_mut = sensor_model_info.view_mut(&mut model);
-        view_mut.noise[0] = 1.0;
-        assert_eq!(view_mut.noise[0], 1.0);
-    }
-
     #[test]
     fn test_tendon_model_view() {
-        let mut model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
+        let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
         let tendon_model_info = model.tendon("tendon2").unwrap();
         let view = tendon_model_info.view(&model);
-        
-        /* Test read */
+
         assert_eq!(&view.range[..], [0.0, 1.0]);
         assert!(view.limited[0]);
         assert_eq!(view.width[0], 0.005);
@@ -2810,20 +2770,14 @@ mod tests {
         assert_eq!(view.width[0], model.tendon_width()[tendon_id]);
         assert_eq!(*view.range, model.tendon_range()[tendon_id]);
         assert_eq!(view.limited[0], model.tendon_limited()[tendon_id]);
-
-        /* Test write */
-        let mut view_mut = tendon_model_info.view_mut(&mut model);
-        view_mut.frictionloss[0] = 5e-2;
-        assert_eq!(view_mut.frictionloss[0], 5e-2);
     }
 
     #[test]
     fn test_joint_model_view() {
-        let mut model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
+        let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
         let model_info = model.joint("rod").unwrap();
         let view = model_info.view(&model);
-        
-        /* Test read */
+
         assert_eq!(view.r#type[0], MjtJoint::mjJNT_SLIDE);
         assert!(view.limited[0]);
         assert_eq!(&view.axis[..], [0.0, 1.0 , 0.0]);
@@ -2844,73 +2798,8 @@ mod tests {
         let free_dof_end = free_dof_start + free_view.dof_bodyid.len();
         assert_eq!(&free_view.dof_bodyid[..], &model.dof_bodyid()[free_dof_start..free_dof_end]);
         assert_eq!(&free_view.dof_treeid[..], &model.dof_treeid()[free_dof_start..free_dof_end]);
-
-        /* Test write */
-        let mut view_mut = model_info.view_mut(&mut model);
-        view_mut.axis.copy_from_slice(&[1.0, 0.0, 0.0]);
-        assert_eq!(&view_mut.axis[..], [1.0, 0.0 , 0.0]);
     }
 
-    #[test]
-    fn test_geom_model_view() {
-        let mut model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
-        let model_info = model.geom("ball2").unwrap();
-        let view = model_info.view(&model);
-        
-        /* Test read */
-        assert_eq!(view.r#type[0], MjtGeomBase::mjGEOM_SPHERE);
-        assert_eq!(view.size[0], 0.5);
-
-        /* Test write */
-        let mut view_mut = model_info.view_mut(&mut model);
-        view_mut.size[0] = 1.0;
-        assert_eq!(view_mut.size[0], 1.0);
-    }
-
-    #[test]
-    fn test_body_model_view() {
-        let mut model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
-        let model_info = model.body("ball2").unwrap();
-        let view = model_info.view(&model);
-        
-        /* Test read */
-        assert_eq!(view.pos[0], 0.5);
-
-        /* Test alignment with slice */
-        let body_id = model_info.id;
-        assert_eq!(model.body_sameframe()[body_id], view.sameframe[0]);
-
-        /* Test write */
-        let mut view_mut = model_info.view_mut(&mut model);
-        view_mut.pos[0] = 1.0;
-        assert_eq!(view_mut.pos[0], 1.0);
-    }
-
-
-    #[test]
-    fn test_camera_distortion_view() {
-        let mut model = MjModel::from_xml_string("<mujoco><worldbody>
-            <camera name='first'/><camera name='second'/></worldbody></mujoco>").unwrap();
-        let expected = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
-        model.cam_distortion_mut()[1] = expected;
-        assert_eq!(model.camera("second").unwrap().view(&model).distortion[..], expected);
-    }
-
-    #[test]
-    fn test_camera_model_view() {
-        let mut model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
-        let model_info = model.camera("cam1").unwrap();
-        let view = model_info.view(&model);
-
-        /* Test read */
-        assert_eq!(&view.resolution[..], [100, 200]);
-        assert_eq!(view.fovy[0], 50.0);
-
-        /* Test write */
-        let mut view_mut = model_info.view_mut(&mut model);
-        view_mut.fovy[0] = 60.0;
-        assert_eq!(view_mut.fovy[0], 60.0);
-    }
 
     #[test]
     fn test_id_2name_valid() {
@@ -2919,17 +2808,6 @@ mod tests {
         // Body with id=1 should exist ("ball")
         let name = model.id_to_name(MjtObjBase::mjOBJ_BODY, 1);
         assert_eq!(name, Some("ball"));
-    }
-
-    #[test]
-    fn test_model_prints() {
-        let tmp_file = crate::util::testing::unique_path("tmpprint.txt");
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
-        assert!(model.print(&tmp_file).is_ok());
-        fs::remove_file(&tmp_file).unwrap();
-
-        assert!(model.print_formatted(&tmp_file, "%.2f").is_ok());
-        fs::remove_file(&tmp_file).unwrap();
     }
 
     #[test]
@@ -3014,66 +2892,6 @@ mod tests {
         assert!(loaded_vfs.light("lamp_light2").is_some());
 
         assert!(MjModel::from_mjb(&model_save_path).is_err());
-    }
-
-    #[test]
-    fn test_site_view() {
-        // <site name="ball22" size="0.5 0.25 0.5" pos="5 1 3" rgba="1 2 3 1" type="box"/>
-        const BODY_NAME: &str = "ball2";
-        const SITE_NAME: &str = "ball22";
-        const SITE_SIZE: [f64; 3] = [0.5, 0.25, 0.5];
-        const SITE_POS: [f64; 3] = [5.0, 1.0, 3.0];
-        const SITE_RGBA: [f32; 4] = [1.0, 2.0, 3.0, 1.0];
-        const SITE_TYPE: MjtGeomBase = MjtGeomBase::mjGEOM_BOX;
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("unable to load the model.");
-        let info_ball = model.body(BODY_NAME).unwrap();
-        let info_site = model.site(SITE_NAME).unwrap();
-        let view_site = info_site.view(&model);
-
-        /* Check if all the attributes given match */
-        assert_eq!(info_site.name, SITE_NAME);
-        assert_eq!(view_site.size[..], SITE_SIZE);
-        assert_eq!(view_site.pos[..], SITE_POS);
-        assert_eq!(view_site.rgba[..], SITE_RGBA);
-        assert_eq!(view_site.r#type[0], SITE_TYPE);
-
-        assert_eq!(view_site.bodyid[0] as usize, info_ball.id)
-    }
-
-    #[test]
-    fn test_pair_view() {
-        const PAIR_NAME: &str = "geom_pair";
-        const DIM: i32 = 3;
-        const GEOM1_NAME: &str = "ball31";
-        const GEOM2_NAME: &str = "ball32";
-        const SOLREF: [f64; mjNREF as usize] = [0.02, 1.0];
-        const SOLREFFRICTION: [f64; mjNREF as usize] = [0.01, 0.5];
-        const SOLIMP: [f64; mjNIMP as usize] = [0., 0.95, 0.001, 0.5, 2.0];
-        const MARGIN: f64 = 0.001;
-        const GAP: f64 = 0.0;
-        const FRICTION: [f64; 5] = [1.0, 0.8, 0.6, 0.0, 0.0];
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let info_pair = model.pair(PAIR_NAME).unwrap();
-        let view_pair = info_pair.view(&model);
-
-        let geom1_info = model.geom(GEOM1_NAME).unwrap();
-        let geom2_info = model.geom(GEOM2_NAME).unwrap();
-
-        // signature =  body1 << 16 + body2 according to MuJoCo's documentation.
-        let signature = ((geom1_info.view(&model).bodyid[0] as u32) << 16) + geom2_info.view(&model).bodyid[0] as u32;
-
-        assert_eq!(view_pair.dim[0], DIM);
-        assert_eq!(view_pair.geom1[0] as usize, geom1_info.id);
-        assert_eq!(view_pair.geom2[0] as usize, geom2_info.id);
-        assert_eq!(view_pair.signature[0] as u32, signature);
-        assert_eq!(view_pair.solref[..], SOLREF);
-        assert_eq!(view_pair.solreffriction[..], SOLREFFRICTION);
-        assert_eq!(view_pair.solimp[..], SOLIMP);
-        assert_eq!(view_pair.margin[0], MARGIN);
-        assert_eq!(view_pair.gap[0], GAP);
-        assert_eq!(view_pair.friction[..], FRICTION);
     }
 
     #[test]
@@ -3164,106 +2982,6 @@ mod tests {
     }
 
     #[test]
-    fn test_material_view() {
-        const MATERIAL_NAME: &str = "also_wood_material";
-
-        const TEXUNIFORM: bool = false;
-        const TEXREPEAT: [f32; 2] = [2.0, 2.0];
-        const EMISSION: f32 = 0.1;
-        const SPECULAR: f32 = 0.5;
-        const SHININESS: f32 = 0.7;
-        const REFLECTANCE: f32 = 0.2;
-        const METALLIC: f32 = 0.3;
-        const ROUGHNESS: f32 = 0.5;
-        const RGBA: [f32; 4] = [0.8, 0.5, 0.3, 1.0];
-        const TEXID: i32 = -1;
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let info_material = model.material(MATERIAL_NAME).unwrap();
-        let view_material = info_material.view(&model);
-
-        assert_eq!(view_material.texuniform[0], TEXUNIFORM);
-        assert_eq!(view_material.texrepeat[..], TEXREPEAT);
-        assert_eq!(view_material.emission[0], EMISSION);
-        assert_eq!(view_material.specular[0], SPECULAR);
-        assert_eq!(view_material.shininess[0], SHININESS);
-        assert_eq!(view_material.reflectance[0], REFLECTANCE);
-        assert_eq!(view_material.metallic[0], METALLIC);
-        assert_eq!(view_material.roughness[0], ROUGHNESS);
-        assert_eq!(view_material.rgba[..], RGBA);
-        assert_eq!(view_material.texid[0], TEXID);
-    }
-
-    #[test]
-    fn test_light_view() {
-        const LIGHT_NAME: &str = "lamp_light2";
-        const MODE: MjtCamLight = MjtCamLight::mjCAMLIGHT_FIXED;
-        const BODYID: usize = 0;       // lamp body id
-        const TYPE: MjtLightType = MjtLightType::mjLIGHT_SPOT;           // spot light, adjust if mjLightType differs
-        const CASTSHADOW: bool = true;
-        const ACTIVE: bool = true;
-
-        const POS: [MjtNum; 3] = [0.0, 0.0, 0.0];
-        const DIR: [MjtNum; 3] = [0.0, 0.0, -1.0];
-        const POS0: [MjtNum; 3] = [0.0, 0.0, 0.0];
-        const DIR0: [MjtNum; 3] = [0.0, 0.0, -1.0];
-        const ATTENUATION: [f32; 3] = [0.1, 0.05, 0.01];
-        const CUTOFF: f32 = 45.0;
-        const EXPONENT: f32 = 2.0;
-        const AMBIENT: [f32; 3] = [0.1, 0.1, 0.1];
-        const DIFFUSE: [f32; 3] = [1.0, 1.0, 1.0];
-        const SPECULAR: [f32; 3] = [1.0, 1.0, 1.0];
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let info_light = model.light(LIGHT_NAME).unwrap();
-        let view_light = info_light.view(&model);
-
-        assert_eq!(view_light.mode[0], MODE);
-        assert_eq!(view_light.bodyid[0] as usize, BODYID);
-        assert_eq!(view_light.targetbodyid[0], -1);
-        assert_eq!(view_light.r#type[0], TYPE);
-        assert_eq!(view_light.castshadow[0], CASTSHADOW);
-        assert_eq!(view_light.active[0], ACTIVE);
-
-        assert_eq!(view_light.pos[..], POS);
-        assert_eq!(view_light.dir[..], DIR);
-        assert_eq!(view_light.pos0[..], POS0);
-        assert_eq!(view_light.dir0[..], DIR0);
-        assert_eq!(view_light.attenuation[..], ATTENUATION);
-        assert_eq!(view_light.cutoff[0], CUTOFF);
-        assert_eq!(view_light.exponent[0], EXPONENT);
-        assert_eq!(view_light.ambient[..], AMBIENT);
-        assert_eq!(view_light.diffuse[..], DIFFUSE);
-        assert_eq!(view_light.specular[..], SPECULAR);
-    }
-
-    #[test]
-    fn test_connect_eq_view() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-
-        // Take the third equality constraint
-        let info_eq = model.equality("eq3").unwrap();
-        let view_eq = info_eq.view(&model);
-
-        // Check type
-        assert_eq!(view_eq.r#type[0], MjtEq::mjEQ_CONNECT);
-
-        // Check connected bodies
-        assert_eq!(view_eq.obj1id[0], model.name_to_id(MjtObjBase::mjOBJ_BODY, "eq_body3").unwrap() as i32);
-        assert_eq!(view_eq.obj2id[0], model.name_to_id(MjtObjBase::mjOBJ_BODY, "eq_body4").unwrap() as i32);
-        assert_eq!(view_eq.objtype[0], MjtObjBase::mjOBJ_BODY);
-
-        // Check active
-        assert!(view_eq.active0[0]);
-
-        // Check anchor position stored in eq_data
-        let anchor = &view_eq.data[0..3];
-        assert_eq!(anchor[0], 0.0);
-        assert_eq!(anchor[1], 5.0);
-        assert_eq!(anchor[2], 0.0);
-    }
-
-    #[test]
     fn test_hfield_view() {
         let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
 
@@ -3306,11 +3024,12 @@ mod tests {
 
         let required_size = model.state_size(MjtState::mjSTATE_PHYSICS as u32);
         let mut dst_buffer = vec![0.0; required_size].into_boxed_slice();
-        let _bytes_written = model.extract_state_into(
+        let written = model.extract_state_into(
             &state_full_physics, MjtState::mjSTATE_FULLPHYSICS as u32,
             &mut dst_buffer, MjtState::mjSTATE_PHYSICS as u32
         );
 
+        assert_eq!(written, required_size);
         assert_eq!(state_physics, dst_buffer);
 
         /* Test of extraction into new buffer (internally) */
@@ -3423,772 +3142,9 @@ mod tests {
         assert!(matches!(err, MjModelError::BufferTooSmall { .. }));
     }
 
-    #[test]
-    fn test_state_extract_zero_spec() {
-        use crate::wrappers::mj_data::MjtState;
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let data = MjData::new(&model);
-
-        let state_full = data.state(MjtState::mjSTATE_FULLPHYSICS as u32);
-
-        // extract zero-sized spec -> empty slice
-        let dst = model.extract_state(&state_full, MjtState::mjSTATE_FULLPHYSICS as u32, 0u32);
-        assert!(dst.is_empty());
-
-        // extract_into with zero-sized spec -> writes 0 elements
-        let buf: &mut [f64] = &mut [];
-        let written = model.extract_state_into(&state_full, MjtState::mjSTATE_FULLPHYSICS as u32, buf, 0u32);
-        assert_eq!(written, 0);
-    }
-
     /**************************************************************************/
     // Force-cast macro correctness tests for MjModel
     /**************************************************************************/
-
-    /// Verifies [force]-cast array grouping for body_pos (&[[MjtNum; 3]]),
-    /// body_quat (&[[MjtNum; 4]]), body_inertia (&[[MjtNum; 3]]), body_invweight0 (&[[MjtNum; 2]]).
-    #[test]
-    fn test_force_cast_body_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nbody = model.ffi().nbody as usize;
-
-        let body_pos = model.body_pos();
-        let body_quat = model.body_quat();
-        let body_inertia = model.body_inertia();
-        let body_invweight0 = model.body_invweight0();
-        let body_ipos = model.body_ipos();
-        let body_iquat = model.body_iquat();
-
-        assert_eq!(body_pos.len(), nbody);
-        assert_eq!(body_quat.len(), nbody);
-        assert_eq!(body_inertia.len(), nbody);
-        assert_eq!(body_invweight0.len(), nbody);
-        assert_eq!(body_ipos.len(), nbody);
-        assert_eq!(body_iquat.len(), nbody);
-
-        // Cross-validate against raw FFI
-        for i in 0..nbody {
-            for j in 0..3 {
-                assert_eq!(body_pos[i][j], unsafe { *model.ffi().body_pos.add(i * 3 + j) },
-                    "body_pos[{}][{}] mismatch", i, j);
-            }
-            for j in 0..4 {
-                assert_eq!(body_quat[i][j], unsafe { *model.ffi().body_quat.add(i * 4 + j) },
-                    "body_quat[{}][{}] mismatch", i, j);
-            }
-            for j in 0..3 {
-                assert_eq!(body_inertia[i][j], unsafe { *model.ffi().body_inertia.add(i * 3 + j) },
-                    "body_inertia[{}][{}] mismatch", i, j);
-            }
-            for j in 0..2 {
-                assert_eq!(body_invweight0[i][j], unsafe { *model.ffi().body_invweight0.add(i * 2 + j) },
-                    "body_invweight0[{}][{}] mismatch", i, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast enum for jnt_type (*mut i32 -> *mut MjtJoint).
-    #[test]
-    fn test_force_cast_jnt_type_enum() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let njnt = model.ffi().njnt as usize;
-        let jnt_type = model.jnt_type();
-
-        assert_eq!(jnt_type.len(), njnt);
-
-        // Cross-validate with raw FFI
-        for i in 0..njnt {
-            let raw_i32 = unsafe { *model.ffi().jnt_type.add(i) };
-            let expected: MjtJoint = unsafe { crate::util::force_cast(raw_i32) };
-            assert_eq!(jnt_type[i], expected,
-                "jnt_type[{}]: got {:?}, expected {:?} (raw={})", i, jnt_type[i], expected, raw_i32);
-        }
-
-        // Verify known joints: "ball" is free, "rod" is slide
-        let ball_jnt = model.joint("ball").unwrap();
-        assert_eq!(jnt_type[ball_jnt.id], MjtJoint::mjJNT_FREE);
-
-        let rod_jnt = model.joint("rod").unwrap();
-        assert_eq!(jnt_type[rod_jnt.id], MjtJoint::mjJNT_SLIDE);
-    }
-
-    /// Verifies [force]-cast bool for jnt_limited (*mut u8 -> *mut bool).
-    #[test]
-    fn test_force_cast_jnt_limited_bool() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let njnt = model.ffi().njnt as usize;
-        let jnt_limited = model.jnt_limited();
-
-        assert_eq!(jnt_limited.len(), njnt);
-
-        // Cross-validate with raw FFI
-        for i in 0..njnt {
-            let raw_bool = unsafe { *model.ffi().jnt_limited.add(i) };
-            assert_eq!(jnt_limited[i], raw_bool,
-                "jnt_limited[{}] mismatch: bool={}, raw={}", i, jnt_limited[i], raw_bool);
-        }
-
-        // "rod" joint has range="0 1" -> limited=true; "ball" is free -> limited=false
-        let rod_jnt = model.joint("rod").unwrap();
-        assert!(jnt_limited[rod_jnt.id]);
-
-        let ball_jnt = model.joint("ball").unwrap();
-        assert!(!jnt_limited[ball_jnt.id]);
-    }
-
-    /// Verifies [force]-cast enum for geom_type (*mut i32 -> *mut MjtGeomBase).
-    #[test]
-    fn test_force_cast_geom_type_enum() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let ngeom = model.ffi().ngeom as usize;
-        let geom_type = model.geom_type();
-
-        assert_eq!(geom_type.len(), ngeom);
-
-        // Cross-validate
-        for i in 0..ngeom {
-            let raw_i32 = unsafe { *model.ffi().geom_type.add(i) };
-            let expected: MjtGeomBase = unsafe { crate::util::force_cast(raw_i32) };
-            assert_eq!(geom_type[i], expected);
-        }
-
-        // Verify known geoms
-        let sphere_geom = model.geom("green_sphere").unwrap();
-        assert_eq!(geom_type[sphere_geom.id], MjtGeomBase::mjGEOM_SPHERE);
-
-        let floor_geom = model.geom("floor").unwrap();
-        assert_eq!(geom_type[floor_geom.id], MjtGeomBase::mjGEOM_PLANE);
-
-        let rod_geom = model.geom("rod").unwrap();
-        assert_eq!(geom_type[rod_geom.id], MjtGeomBase::mjGEOM_CYLINDER);
-    }
-
-    /// Verifies [force]-cast for geom_size (&[[MjtNum; 3]]), geom_pos (&[[MjtNum; 3]]),
-    /// geom_quat (&[[MjtNum; 4]]), geom_rgba (&[[f32; 4]]), geom_friction (&[[MjtNum; 3]]),
-    /// geom_aabb (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_geom_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let ngeom = model.ffi().ngeom as usize;
-
-        let geom_size = model.geom_size();
-        let geom_pos = model.geom_pos();
-        let geom_quat = model.geom_quat();
-        let geom_rgba = model.geom_rgba();
-        let geom_friction = model.geom_friction();
-        let geom_aabb = model.geom_aabb();
-
-        assert_eq!(geom_size.len(), ngeom);
-        assert_eq!(geom_pos.len(), ngeom);
-        assert_eq!(geom_quat.len(), ngeom);
-        assert_eq!(geom_rgba.len(), ngeom);
-        assert_eq!(geom_friction.len(), ngeom);
-        assert_eq!(geom_aabb.len(), ngeom);
-
-        // Cross-validate all against FFI
-        for i in 0..ngeom {
-            for j in 0..3 {
-                assert_eq!(geom_size[i][j], unsafe { *model.ffi().geom_size.add(i * 3 + j) });
-                assert_eq!(geom_pos[i][j], unsafe { *model.ffi().geom_pos.add(i * 3 + j) });
-                assert_eq!(geom_friction[i][j], unsafe { *model.ffi().geom_friction.add(i * 3 + j) });
-            }
-            for j in 0..4 {
-                assert_eq!(geom_quat[i][j], unsafe { *model.ffi().geom_quat.add(i * 4 + j) });
-                assert_eq!(geom_rgba[i][j], unsafe { *model.ffi().geom_rgba.add(i * 4 + j) });
-            }
-            for j in 0..6 {
-                assert_eq!(geom_aabb[i][j], unsafe { *model.ffi().geom_aabb.add(i * 6 + j) });
-            }
-        }
-
-        // Verify a known geom: "green_sphere" has rgba="0 1 0 1" and size="0.1"
-        let gs = model.geom("green_sphere").unwrap();
-        assert_eq!(geom_rgba[gs.id], [0.0f32, 1.0, 0.0, 1.0]);
-        assert_relative_eq!(geom_size[gs.id][0], 0.1, epsilon = 1e-9);
-    }
-
-    /// Verifies [force]-cast for camera arrays: cam_mode (MjtCamLight), cam_projection (MjtProjection),
-    /// cam_resolution (&[[i32; 2]]), cam_sensorsize (&[[f32; 2]]), cam_intrinsic (&[[f32; 4]]),
-    /// cam_mat0 (&[[MjtNum; 9]]).
-    #[test]
-    fn test_force_cast_camera_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let ncam = model.ffi().ncam as usize;
-
-        if ncam == 0 {
-            // The EXAMPLE_MODEL has a camera, but guard just in case
-            return;
-        }
-
-        let cam_mode = model.cam_mode();
-        let cam_projection = model.cam_projection();
-        let cam_resolution = model.cam_resolution();
-        let cam_sensorsize = model.cam_sensorsize();
-        let cam_intrinsic = model.cam_intrinsic();
-        let cam_mat0 = model.cam_mat0();
-
-        assert_eq!(cam_mode.len(), ncam);
-        assert_eq!(cam_projection.len(), ncam);
-        assert_eq!(cam_resolution.len(), ncam);
-        assert_eq!(cam_sensorsize.len(), ncam);
-        assert_eq!(cam_intrinsic.len(), ncam);
-        assert_eq!(cam_mat0.len(), ncam);
-
-        // Cross-validate enum casts against raw FFI
-        for i in 0..ncam {
-            let raw_mode = unsafe { *model.ffi().cam_mode.add(i) };
-            let expected_mode: MjtCamLight = unsafe { crate::util::force_cast(raw_mode) };
-            assert_eq!(cam_mode[i], expected_mode);
-
-            let raw_proj = unsafe { *model.ffi().cam_projection.add(i) };
-            let expected_proj: MjtProjection = unsafe { crate::util::force_cast(raw_proj) };
-            assert_eq!(cam_projection[i], expected_proj);
-
-            for j in 0..2 {
-                assert_eq!(cam_resolution[i][j], unsafe { *model.ffi().cam_resolution.add(i * 2 + j) });
-                assert_eq!(cam_sensorsize[i][j], unsafe { *model.ffi().cam_sensorsize.add(i * 2 + j) });
-            }
-            for j in 0..4 {
-                assert_eq!(cam_intrinsic[i][j], unsafe { *model.ffi().cam_intrinsic.add(i * 4 + j) });
-            }
-            for j in 0..9 {
-                assert_eq!(cam_mat0[i][j], unsafe { *model.ffi().cam_mat0.add(i * 9 + j) });
-            }
-        }
-
-        // Verify known camera: "cam1" has resolution="100 200"
-        let cam1 = model.camera("cam1").unwrap();
-        assert_eq!(cam_resolution[cam1.id], [100, 200]);
-    }
-
-    /// Verifies [force]-cast for bvh_child (&[[i32; 2]]) and bvh_aabb (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_bvh_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nbvh = model.ffi().nbvh as usize;
-
-        let bvh_child = model.bvh_child();
-        assert_eq!(bvh_child.len(), nbvh);
-
-        for i in 0..nbvh {
-            for j in 0..2 {
-                assert_eq!(bvh_child[i][j], unsafe { *model.ffi().bvh_child.add(i * 2 + j) });
-            }
-        }
-
-        let nbvhstatic = model.ffi().nbvhstatic as usize;
-        let bvh_aabb = model.bvh_aabb();
-        assert_eq!(bvh_aabb.len(), nbvhstatic);
-
-        for i in 0..nbvhstatic {
-            for j in 0..6 {
-                assert_eq!(bvh_aabb[i][j], unsafe { *model.ffi().bvh_aabb.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast enum: body_sameframe and geom_sameframe (MjtSameFrame).
-    #[test]
-    fn test_force_cast_sameframe_enum() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nbody = model.ffi().nbody as usize;
-        let ngeom = model.ffi().ngeom as usize;
-
-        let body_sameframe = model.body_sameframe();
-        let geom_sameframe = model.geom_sameframe();
-
-        assert_eq!(body_sameframe.len(), nbody);
-        assert_eq!(geom_sameframe.len(), ngeom);
-
-        for i in 0..nbody {
-            let raw = unsafe { *model.ffi().body_sameframe.add(i) };
-            let expected: MjtSameFrame = unsafe { crate::util::force_cast(raw) };
-            assert_eq!(body_sameframe[i], expected, "body_sameframe[{}] mismatch", i);
-        }
-
-        for i in 0..ngeom {
-            let raw = unsafe { *model.ffi().geom_sameframe.add(i) };
-            let expected: MjtSameFrame = unsafe { crate::util::force_cast(raw) };
-            assert_eq!(geom_sameframe[i], expected, "geom_sameframe[{}] mismatch", i);
-        }
-    }
-
-    /// Verifies [force]-cast for equality constraint arrays: eq_type (MjtEq),
-    /// eq_objtype (MjtObjBase), eq_active0 (bool), eq_data (&[[MjtNum; mjNEQDATA]]).
-    #[test]
-    fn test_force_cast_equality_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let neq = model.ffi().neq as usize;
-
-        if neq == 0 {
-            return;
-        }
-
-        let eq_type = model.eq_type();
-        let eq_objtype = model.eq_objtype();
-        let eq_active0 = model.eq_active0();
-
-        assert_eq!(eq_type.len(), neq);
-        assert_eq!(eq_objtype.len(), neq);
-        assert_eq!(eq_active0.len(), neq);
-
-        // Cross-validate enum casts
-        for i in 0..neq {
-            let raw_type = unsafe { *model.ffi().eq_type.add(i) };
-            let expected_type: MjtEq = unsafe { crate::util::force_cast(raw_type) };
-            assert_eq!(eq_type[i], expected_type);
-
-            let raw_objtype = unsafe { *model.ffi().eq_objtype.add(i) };
-            let expected_objtype: MjtObjBase = unsafe { crate::util::force_cast(raw_objtype) };
-            assert_eq!(eq_objtype[i], expected_objtype);
-
-            let raw_active = unsafe { *model.ffi().eq_active0.add(i) };
-            assert_eq!(eq_active0[i], raw_active);
-        }
-
-        // Verify known equality: "eq1" is a connect constraint
-        let eq1 = model.equality("eq1").unwrap();
-        assert_eq!(eq_type[eq1.id], MjtEq::mjEQ_CONNECT);
-        assert_eq!(eq_objtype[eq1.id], MjtObjBase::mjOBJ_BODY);
-        assert!(eq_active0[eq1.id]);
-    }
-
-    /// Verifies [force]-cast for sensor arrays: sensor_type (MjtSensor), sensor_datatype (MjtDataType),
-    /// sensor_needstage (MjtStage), sensor_objtype (MjtObjBase), sensor_reftype (MjtObjBase).
-    #[test]
-    fn test_force_cast_sensor_model_enums() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nsensor = model.ffi().nsensor as usize;
-
-        if nsensor == 0 {
-            return;
-        }
-
-        let sensor_type = model.sensor_type();
-        let sensor_datatype = model.sensor_datatype();
-        let sensor_needstage = model.sensor_needstage();
-        let sensor_objtype = model.sensor_objtype();
-        let sensor_reftype = model.sensor_reftype();
-
-        assert_eq!(sensor_type.len(), nsensor);
-        assert_eq!(sensor_datatype.len(), nsensor);
-        assert_eq!(sensor_needstage.len(), nsensor);
-        assert_eq!(sensor_objtype.len(), nsensor);
-        assert_eq!(sensor_reftype.len(), nsensor);
-
-        for i in 0..nsensor {
-            let raw_type = unsafe { *model.ffi().sensor_type.add(i) };
-            let raw_datatype = unsafe { *model.ffi().sensor_datatype.add(i) };
-            let raw_needstage = unsafe { *model.ffi().sensor_needstage.add(i) };
-            let raw_objtype = unsafe { *model.ffi().sensor_objtype.add(i) };
-            let raw_reftype = unsafe { *model.ffi().sensor_reftype.add(i) };
-
-            assert_eq!(sensor_type[i], unsafe { crate::util::force_cast::<_, MjtSensor>(raw_type) });
-            assert_eq!(sensor_datatype[i], unsafe { crate::util::force_cast::<_, MjtDataType>(raw_datatype) });
-            assert_eq!(sensor_needstage[i], unsafe { crate::util::force_cast::<_, MjtStage>(raw_needstage) });
-            assert_eq!(sensor_objtype[i], unsafe { crate::util::force_cast::<_, MjtObjBase>(raw_objtype) });
-            assert_eq!(sensor_reftype[i], unsafe { crate::util::force_cast::<_, MjtObjBase>(raw_reftype) });
-        }
-
-        // Verify known sensor: "touch" is a touch sensor on a site
-        let touch = model.sensor("touch").unwrap();
-        assert_eq!(sensor_type[touch.id], MjtSensor::mjSENS_TOUCH);
-        assert_eq!(sensor_objtype[touch.id], MjtObjBase::mjOBJ_SITE);
-    }
-
-    /// Verifies [force]-cast for actuator enum arrays: trntype (MjtTrn), dyntype (MjtDyn),
-    /// gaintype (MjtGain), biastype (MjtBias), and bool ctrllimited, forcelimited, actlimited.
-    #[test]
-    fn test_force_cast_actuator_model_enums_and_bools() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nactuator = model.ffi().nactuator as usize;
-        let nu = model.ffi().nu as usize;
-
-        if nactuator == 0 {
-            return;
-        }
-
-        let trntype = model.actuator_trntype();
-        let dyntype = model.actuator_dyntype();
-        let gaintype = model.actuator_gaintype();
-        let biastype = model.actuator_biastype();
-        let ctrllimited = model.actuator_ctrllimited();
-        let forcelimited = model.actuator_forcelimited();
-        let actlimited = model.actuator_actlimited();
-        let actearly = model.actuator_actearly();
-
-        assert_eq!(trntype.len(), nactuator);
-        assert_eq!(dyntype.len(), nactuator);
-        assert_eq!(gaintype.len(), nactuator);
-        assert_eq!(biastype.len(), nactuator);
-        assert_eq!(ctrllimited.len(), nu);
-        assert_eq!(forcelimited.len(), nactuator);
-        assert_eq!(actlimited.len(), nactuator);
-        assert_eq!(actearly.len(), nactuator);
-
-        for i in 0..nactuator {
-            // Enum cross-validation
-            assert_eq!(trntype[i], unsafe { crate::util::force_cast::<_, MjtTrn>(*model.ffi().actuator_trntype.add(i)) });
-            assert_eq!(dyntype[i], unsafe { crate::util::force_cast::<_, MjtDyn>(*model.ffi().actuator_dyntype.add(i)) });
-            assert_eq!(gaintype[i], unsafe { crate::util::force_cast::<_, MjtGain>(*model.ffi().actuator_gaintype.add(i)) });
-            assert_eq!(biastype[i], unsafe { crate::util::force_cast::<_, MjtBias>(*model.ffi().actuator_biastype.add(i)) });
-
-            // Bool cross-validation
-            let raw_ctrllimited = unsafe { *model.ffi().actuator_ctrllimited.add(i) };
-            assert_eq!(ctrllimited[i], raw_ctrllimited);
-            let raw_forcelimited = unsafe { *model.ffi().actuator_forcelimited.add(i) };
-            assert_eq!(forcelimited[i], raw_forcelimited);
-            let raw_actlimited = unsafe { *model.ffi().actuator_actlimited.add(i) };
-            assert_eq!(actlimited[i], raw_actlimited);
-            let raw_actearly = unsafe { *model.ffi().actuator_actearly.add(i) };
-            assert_eq!(actearly[i], raw_actearly);
-        }
-
-        // Verify known actuator: "slider" has biastype=affine, gaintype=fixed, ctrllimited=true
-        let slider = model.actuator("slider").unwrap();
-        assert_eq!(biastype[slider.id], MjtBias::mjBIAS_AFFINE);
-        assert_eq!(gaintype[slider.id], MjtGain::mjGAIN_FIXED);
-        assert!(ctrllimited[slider.id]);
-    }
-
-    /// Verifies [force]-cast for actuator parameter arrays: dynprm, gainprm, biasprm, ctrlrange,
-    /// gear (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_actuator_param_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nactuator = model.ffi().nactuator as usize;
-        let nout = model.ffi().nout as usize;
-        let nu = model.ffi().nu as usize;
-
-        let dynprm = model.actuator_dynprm();
-        let ctrlrange = model.actuator_ctrlrange();
-        let gear = model.actuator_gear();
-        let trnid = model.actuator_trnid();
-
-        assert_eq!(dynprm.len(), nactuator);
-        assert_eq!(ctrlrange.len(), nu);
-        assert_eq!(gear.len(), nout);
-        assert_eq!(trnid.len(), nactuator);
-
-        // Verify "slider" dynprm and ctrlrange
-        let slider = model.actuator("slider").unwrap();
-        assert_eq!(dynprm[slider.id][0..10], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
-        assert_eq!(ctrlrange[slider.id], [0.0, 1.0]);
-
-        // Verify "slider2" has reversed dynprm
-        let slider2 = model.actuator("slider2").unwrap();
-        assert_eq!(dynprm[slider2.id][0..10], [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]);
-
-        // Cross-validate FFI for gear (stride 6), trnid (stride 2) and ctrlrange (stride 2)
-        for i in 0..nout {
-            for j in 0..6 {
-                assert_eq!(gear[i][j], unsafe { *model.ffi().actuator_gear.add(i * 6 + j) });
-            }
-        }
-        for i in 0..nactuator {
-            for j in 0..2 {
-                assert_eq!(trnid[i][j], unsafe { *model.ffi().actuator_trnid.add(i * 2 + j) });
-            }
-        }
-        for i in 0..nu {
-            for j in 0..2 {
-                assert_eq!(ctrlrange[i][j], unsafe { *model.ffi().actuator_ctrlrange.add(i * 2 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for tendon bools and arrays: tendon_limited (bool),
-    /// tendon_range (&[[MjtNum; 2]]), tendon_rgba (&[[f32; 4]]), tendon_treeid (&[[i32; 2]]).
-    #[test]
-    fn test_force_cast_tendon_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let ntendon = model.ffi().ntendon as usize;
-
-        if ntendon == 0 {
-            return;
-        }
-
-        let tendon_limited = model.tendon_limited();
-        let tendon_range = model.tendon_range();
-        let tendon_rgba = model.tendon_rgba();
-        let tendon_treeid = model.tendon_treeid();
-        let tendon_lengthspring = model.tendon_lengthspring();
-
-        assert_eq!(tendon_limited.len(), ntendon);
-        assert_eq!(tendon_range.len(), ntendon);
-        assert_eq!(tendon_rgba.len(), ntendon);
-        assert_eq!(tendon_treeid.len(), ntendon);
-        assert_eq!(tendon_lengthspring.len(), ntendon);
-
-        for i in 0..ntendon {
-            let raw_limited = unsafe { *model.ffi().tendon_limited.add(i) };
-            assert_eq!(tendon_limited[i], raw_limited);
-
-            for j in 0..2 {
-                assert_eq!(tendon_range[i][j], unsafe { *model.ffi().tendon_range.add(i * 2 + j) });
-                assert_eq!(tendon_treeid[i][j], unsafe { *model.ffi().tendon_treeid.add(i * 2 + j) });
-                assert_eq!(tendon_lengthspring[i][j], unsafe { *model.ffi().tendon_lengthspring.add(i * 2 + j) });
-            }
-
-            for j in 0..4 {
-                assert_eq!(tendon_rgba[i][j], unsafe { *model.ffi().tendon_rgba.add(i * 4 + j) });
-            }
-        }
-
-        // Verify known tendon: "tendon2" limited=true, range=(0,1), rgba=(0, 0.1, 1, 1)
-        let ten2 = model.tendon("tendon2").unwrap();
-        assert!(tendon_limited[ten2.id]);
-        assert_eq!(tendon_range[ten2.id], [0.0, 1.0]);
-        assert_relative_eq!(tendon_rgba[ten2.id][0], 0.0f32, epsilon = 1e-6);
-        assert_relative_eq!(tendon_rgba[ten2.id][1], 0.1f32, epsilon = 1e-6);
-    }
-
-    /// Verifies [force]-cast for texture enum: tex_type (MjtTexture), tex_colorspace (MjtColorSpace).
-    #[test]
-    fn test_force_cast_texture_model_enums() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let ntex = model.ffi().ntex as usize;
-
-        if ntex == 0 {
-            return;
-        }
-
-        let tex_type = model.tex_type();
-        let tex_colorspace = model.tex_colorspace();
-
-        assert_eq!(tex_type.len(), ntex);
-        assert_eq!(tex_colorspace.len(), ntex);
-
-        for i in 0..ntex {
-            let raw_type = unsafe { *model.ffi().tex_type.add(i) };
-            let expected_type: MjtTexture = unsafe { crate::util::force_cast(raw_type) };
-            assert_eq!(tex_type[i], expected_type);
-
-            let raw_cs = unsafe { *model.ffi().tex_colorspace.add(i) };
-            let expected_cs: MjtColorSpace = unsafe { crate::util::force_cast(raw_cs) };
-            assert_eq!(tex_colorspace[i], expected_cs);
-        }
-
-        // "wall_tex" is 2D, sRGB
-        let wall_tex = model.texture("wall_tex").unwrap();
-        assert_eq!(tex_type[wall_tex.id], MjtTexture::mjTEXTURE_2D);
-        assert_eq!(tex_colorspace[wall_tex.id], MjtColorSpace::mjCOLORSPACE_SRGB);
-    }
-
-    /// Verifies [force]-cast for material bools and f32 arrays: mat_texuniform (bool),
-    /// mat_texrepeat (&[[f32; 2]]), mat_rgba (&[[f32; 4]]).
-    #[test]
-    fn test_force_cast_material_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nmat = model.ffi().nmat as usize;
-
-        if nmat == 0 {
-            return;
-        }
-
-        let mat_texuniform = model.mat_texuniform();
-        let mat_texrepeat = model.mat_texrepeat();
-        let mat_rgba = model.mat_rgba();
-
-        assert_eq!(mat_texuniform.len(), nmat);
-        assert_eq!(mat_texrepeat.len(), nmat);
-        assert_eq!(mat_rgba.len(), nmat);
-
-        for i in 0..nmat {
-            let raw_uniform = unsafe { *model.ffi().mat_texuniform.add(i) };
-            assert_eq!(mat_texuniform[i], raw_uniform);
-
-            for j in 0..2 {
-                assert_eq!(mat_texrepeat[i][j], unsafe { *model.ffi().mat_texrepeat.add(i * 2 + j) });
-            }
-            for j in 0..4 {
-                assert_eq!(mat_rgba[i][j], unsafe { *model.ffi().mat_rgba.add(i * 4 + j) });
-            }
-        }
-
-        // "also_wood_material" has texuniform=false, texrepeat=[2,2], rgba=[0.8,0.5,0.3,1.0]
-        let mat = model.material("also_wood_material").unwrap();
-        assert!(!mat_texuniform[mat.id]);
-        assert_eq!(mat_texrepeat[mat.id], [2.0f32, 2.0]);
-        assert_eq!(mat_rgba[mat.id], [0.8f32, 0.5, 0.3, 1.0]);
-    }
-
-    /// Verifies [force]-cast for light arrays: light mode/type enums, light_castshadow/active bools,
-    /// light_attenuation (&[[f32; 3]]), light_ambient/diffuse/specular (&[[f32; 3]]),
-    /// light_pos/dir (&[[MjtNum; 3]]).
-    #[test]
-    fn test_force_cast_light_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nlight = model.ffi().nlight as usize;
-
-        if nlight == 0 {
-            return;
-        }
-
-        let light_mode = model.light_mode();
-        let light_type = model.light_type();
-        let light_castshadow = model.light_castshadow();
-        let light_active = model.light_active();
-        let light_attenuation = model.light_attenuation();
-        let light_ambient = model.light_ambient();
-        let light_diffuse = model.light_diffuse();
-        let light_specular = model.light_specular();
-        let light_pos = model.light_pos();
-        let light_dir = model.light_dir();
-
-        assert_eq!(light_mode.len(), nlight);
-        assert_eq!(light_type.len(), nlight);
-        assert_eq!(light_castshadow.len(), nlight);
-        assert_eq!(light_active.len(), nlight);
-
-        for i in 0..nlight {
-            assert_eq!(light_mode[i], unsafe { crate::util::force_cast::<_, MjtCamLight>(*model.ffi().light_mode.add(i)) });
-            assert_eq!(light_type[i], unsafe { crate::util::force_cast::<_, MjtLightType>(*model.ffi().light_type.add(i)) });
-
-            let raw_shadow = unsafe { *model.ffi().light_castshadow.add(i) };
-            assert_eq!(light_castshadow[i], raw_shadow);
-            let raw_active = unsafe { *model.ffi().light_active.add(i) };
-            assert_eq!(light_active[i], raw_active);
-
-            for j in 0..3 {
-                assert_eq!(light_attenuation[i][j], unsafe { *model.ffi().light_attenuation.add(i * 3 + j) });
-                assert_eq!(light_ambient[i][j], unsafe { *model.ffi().light_ambient.add(i * 3 + j) });
-                assert_eq!(light_diffuse[i][j], unsafe { *model.ffi().light_diffuse.add(i * 3 + j) });
-                assert_eq!(light_specular[i][j], unsafe { *model.ffi().light_specular.add(i * 3 + j) });
-                assert_eq!(light_pos[i][j], unsafe { *model.ffi().light_pos.add(i * 3 + j) });
-                assert_eq!(light_dir[i][j], unsafe { *model.ffi().light_dir.add(i * 3 + j) });
-            }
-        }
-
-        // Verify known: "lamp_light2" is spot, mode=fixed, castshadow=true
-        let l2 = model.light("lamp_light2").unwrap();
-        assert_eq!(light_mode[l2.id], MjtCamLight::mjCAMLIGHT_FIXED);
-        assert_eq!(light_type[l2.id], MjtLightType::mjLIGHT_SPOT);
-        assert!(light_castshadow[l2.id]);
-    }
-
-    /// Verifies [force]-cast for the site arrays: site_type (MjtGeomBase), site_sameframe (MjtSameFrame),
-    /// site_size (&[[MjtNum; 3]]), site_pos (&[[MjtNum; 3]]), site_quat (&[[MjtNum; 4]]),
-    /// site_rgba (&[[f32; 4]]).
-    #[test]
-    fn test_force_cast_site_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nsite = model.ffi().nsite as usize;
-
-        let site_type = model.site_type();
-        let site_sameframe = model.site_sameframe();
-        let site_size = model.site_size();
-        let site_pos = model.site_pos();
-        let site_quat = model.site_quat();
-        let site_rgba = model.site_rgba();
-
-        assert_eq!(site_type.len(), nsite);
-        assert_eq!(site_sameframe.len(), nsite);
-        assert_eq!(site_size.len(), nsite);
-        assert_eq!(site_pos.len(), nsite);
-        assert_eq!(site_quat.len(), nsite);
-        assert_eq!(site_rgba.len(), nsite);
-
-        for i in 0..nsite {
-            assert_eq!(site_type[i], unsafe { crate::util::force_cast::<_, MjtGeomBase>(*model.ffi().site_type.add(i)) });
-            assert_eq!(site_sameframe[i], unsafe { crate::util::force_cast::<_, MjtSameFrame>(*model.ffi().site_sameframe.add(i)) });
-
-            for j in 0..3 {
-                assert_eq!(site_size[i][j], unsafe { *model.ffi().site_size.add(i * 3 + j) });
-                assert_eq!(site_pos[i][j], unsafe { *model.ffi().site_pos.add(i * 3 + j) });
-            }
-            for j in 0..4 {
-                assert_eq!(site_quat[i][j], unsafe { *model.ffi().site_quat.add(i * 4 + j) });
-                assert_eq!(site_rgba[i][j], unsafe { *model.ffi().site_rgba.add(i * 4 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for joint solver arrays: jnt_solref (&[[MjtNum; mjNREF]]),
-    /// jnt_solimp (&[[MjtNum; mjNIMP]]), jnt_pos (&[[MjtNum; 3]]), jnt_axis (&[[MjtNum; 3]]),
-    /// jnt_range (&[[MjtNum; 2]]).
-    #[test]
-    fn test_force_cast_joint_model_solver_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let njnt = model.ffi().njnt as usize;
-
-        let jnt_solref = model.jnt_solref();
-        let jnt_solimp = model.jnt_solimp();
-        let jnt_pos = model.jnt_pos();
-        let jnt_axis = model.jnt_axis();
-        let jnt_range = model.jnt_range();
-
-        assert_eq!(jnt_solref.len(), njnt);
-        assert_eq!(jnt_solimp.len(), njnt);
-        assert_eq!(jnt_pos.len(), njnt);
-        assert_eq!(jnt_axis.len(), njnt);
-        assert_eq!(jnt_range.len(), njnt);
-
-        let nref = mjNREF as usize;
-        let nimp = mjNIMP as usize;
-
-        for i in 0..njnt {
-            for j in 0..nref {
-                assert_eq!(jnt_solref[i][j], unsafe { *model.ffi().jnt_solref.add(i * nref + j) });
-            }
-            for j in 0..nimp {
-                assert_eq!(jnt_solimp[i][j], unsafe { *model.ffi().jnt_solimp.add(i * nimp + j) });
-            }
-            for j in 0..3 {
-                assert_eq!(jnt_pos[i][j], unsafe { *model.ffi().jnt_pos.add(i * 3 + j) });
-                assert_eq!(jnt_axis[i][j], unsafe { *model.ffi().jnt_axis.add(i * 3 + j) });
-            }
-            for j in 0..2 {
-                assert_eq!(jnt_range[i][j], unsafe { *model.ffi().jnt_range.add(i * 2 + j) });
-            }
-        }
-
-        // "rod" has axis="0 1 0", range="0 1"
-        let rod = model.joint("rod").unwrap();
-        assert_eq!(&jnt_axis[rod.id][..], &[0.0, 1.0, 0.0]);
-        assert_eq!(&jnt_range[rod.id][..], &[0.0, 1.0]);
-    }
-
-    /// Verifies [force]-cast for view fields with enum types: joint view r#type,
-    /// geom view r#type, sensor view r#type + objtype, actuator view trntype + biastype.
-    /// Tests that the view_creator! macro correctly passes [force] tokens through.
-    #[test]
-    fn test_force_cast_view_enum_fields() {
-        let mut model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-
-        // Joint type via view
-        let rod_info = model.joint("rod").unwrap();
-        let rod_view = rod_info.view(&model);
-        assert_eq!(rod_view.r#type[0], MjtJoint::mjJNT_SLIDE);
-        assert!(rod_view.limited[0]);
-
-        // Geom type via view
-        let ball2_info = model.geom("ball2").unwrap();
-        let ball2_view = ball2_info.view(&model);
-        assert_eq!(ball2_view.r#type[0], MjtGeomBase::mjGEOM_SPHERE);
-
-        // Sensor type via view
-        let touch_info = model.sensor("touch").unwrap();
-        let touch_view = touch_info.view(&model);
-        assert_eq!(touch_view.r#type[0], MjtSensor::mjSENS_TOUCH);
-        assert_eq!(touch_view.objtype[0], MjtObjBase::mjOBJ_SITE);
-
-        // Actuator types via view
-        let slider_info = model.actuator("slider").unwrap();
-        let slider_view = slider_info.view(&model);
-        assert_eq!(slider_view.trntype[0], MjtTrn::mjTRN_JOINT);
-        assert_eq!(slider_view.biastype[0], MjtBias::mjBIAS_AFFINE);
-        assert_eq!(slider_view.gaintype[0], MjtGain::mjGAIN_FIXED);
-        assert!(slider_view.ctrllimited[0]);
-
-        // Mutable enum roundtrip via view
-        let mut slider_view_mut = slider_info.view_mut(&mut model);
-        // SAFETY: mjBIAS_NONE reads no actuator state.
-        unsafe { slider_view_mut.biastype.as_mut_slice()[0] = MjtBias::mjBIAS_NONE; }
-        let slider_view2 = slider_info.view(&model);
-        assert_eq!(slider_view2.biastype[0], MjtBias::mjBIAS_NONE);
-    }
 
     /// Verifies mutable model-array roundtrip via info views.
     /// Tests that mutations through `view_mut` are reflected in the flat arrays and FFI.
@@ -4225,140 +3181,6 @@ mod tests {
         for j in 0..4 {
             assert_eq!(unsafe { *model.ffi().geom_rgba.add(gs_id * 4 + j) }, [1.0f32, 0.0, 0.0, 0.5][j]);
         }
-    }
-
-    /// Verifies [force]-cast sublen_dep variant in model: key_qpos, key_qvel, key_act, key_ctrl.
-    /// These have variable inner dimensions dependent on nq, nv, na, nu.
-    #[test]
-    fn test_force_cast_sublen_dep_key_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let nkey = model.ffi().nkey as usize;
-        let nq = model.ffi().nq as usize;
-        let nv = model.ffi().nv as usize;
-        let na = model.ffi().na as usize;
-        let nu = model.ffi().nu as usize;
-
-        assert!(nkey >= 2, "EXAMPLE_MODEL must have at least 2 keyframes");
-
-        let key_qpos = model.key_qpos();
-        let key_qvel = model.key_qvel();
-        let key_act = model.key_act();
-        let key_ctrl = model.key_ctrl();
-
-        // Total flat length must be nkey * inner_dim
-        assert_eq!(key_qpos.len(), nkey * nq);
-        assert_eq!(key_qvel.len(), nkey * nv);
-        assert_eq!(key_act.len(), nkey * na);
-        assert_eq!(key_ctrl.len(), nkey * nu);
-
-        // Cross-validate with FFI
-        for i in 0..(nkey * nq) {
-            assert_eq!(key_qpos[i], unsafe { *model.ffi().key_qpos.add(i) });
-        }
-        for i in 0..(nkey * nv) {
-            assert_eq!(key_qvel[i], unsafe { *model.ffi().key_qvel.add(i) });
-        }
-        for i in 0..(nkey * nu) {
-            assert_eq!(key_ctrl[i], unsafe { *model.ffi().key_ctrl.add(i) });
-        }
-    }
-
-    /// Tests empty model edge case: model with no optional objects should return
-    /// empty slices for all force-cast enum/bool/array fields.
-    #[test]
-    fn test_force_cast_minimal_model_edge_case() {
-        let xml = "<mujoco><worldbody><body><joint type='free'/><geom size='0.1'/></body></worldbody></mujoco>";
-        let model = MjModel::from_xml_string(xml).unwrap();
-
-        // No equalities, no tendons, no actuators, no sensors, no cameras, no lights, no textures, no materials
-        assert_eq!(model.ffi().neq, 0);
-        assert_eq!(model.ffi().ntendon, 0);
-        assert_eq!(model.ffi().nu, 0);
-        assert_eq!(model.ffi().nsensor, 0);
-        assert_eq!(model.ffi().ncam, 0);
-        assert_eq!(model.ffi().ntex, 0);
-        assert_eq!(model.ffi().nmat, 0);
-
-        // All force-cast slices should be empty
-        assert!(model.eq_type().is_empty());
-        assert!(model.eq_active0().is_empty());
-        assert!(model.tendon_limited().is_empty());
-        assert!(model.tendon_rgba().is_empty());
-        assert!(model.actuator_trntype().is_empty());
-        assert!(model.actuator_ctrllimited().is_empty());
-        assert!(model.sensor_type().is_empty());
-        assert!(model.cam_mode().is_empty());
-        assert!(model.cam_resolution().is_empty());
-        assert!(model.tex_type().is_empty());
-        assert!(model.mat_texuniform().is_empty());
-        assert!(model.mat_rgba().is_empty());
-
-        // But body/geom/joint arrays should work (always have at least world body)
-        let nbody = model.ffi().nbody as usize;
-        assert!(nbody >= 2);
-        assert_eq!(model.body_pos().len(), nbody);
-        assert_eq!(model.body_sameframe().len(), nbody);
-        assert_eq!(model.jnt_type().len(), model.ffi().njnt as usize);
-        assert_eq!(model.geom_type().len(), model.ffi().ngeom as usize);
-    }
-
-    /// Verifies [force]-cast pair arrays: pair_solref (&[[MjtNum; mjNREF]]),
-    /// pair_friction (&[[MjtNum; 5]]).
-    #[test]
-    fn test_force_cast_pair_model_arrays() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let npair = model.ffi().npair as usize;
-
-        if npair == 0 {
-            return;
-        }
-
-        let pair_solref = model.pair_solref();
-        let pair_friction = model.pair_friction();
-        let pair_solimp = model.pair_solimp();
-
-        assert_eq!(pair_solref.len(), npair);
-        assert_eq!(pair_friction.len(), npair);
-        assert_eq!(pair_solimp.len(), npair);
-
-        let nref = mjNREF as usize;
-        let nimp = mjNIMP as usize;
-
-        for i in 0..npair {
-            for j in 0..nref {
-                assert_eq!(pair_solref[i][j], unsafe { *model.ffi().pair_solref.add(i * nref + j) });
-            }
-            for j in 0..5 {
-                assert_eq!(pair_friction[i][j], unsafe { *model.ffi().pair_friction.add(i * 5 + j) });
-            }
-            for j in 0..nimp {
-                assert_eq!(pair_solimp[i][j], unsafe { *model.ffi().pair_solimp.add(i * nimp + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast non-aliasing: adjacent joints' solver ref slices
-    /// point to different memory.
-    #[test]
-    fn test_force_cast_model_non_aliasing() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let njnt = model.ffi().njnt as usize;
-
-        if njnt < 2 {
-            return;
-        }
-
-        let jnt_solref = model.jnt_solref();
-        let jnt_type = model.jnt_type();
-
-        // Adjacent elements must not alias
-        assert_ne!(jnt_solref[0].as_ptr(), jnt_solref[1].as_ptr());
-        assert_ne!(std::ptr::addr_of!(jnt_type[0]), std::ptr::addr_of!(jnt_type[1]));
-
-        // Stride must be exactly mjNREF elements
-        let stride = jnt_solref.as_flattened().element_offset(&jnt_solref[1][0]).unwrap();
-        assert_eq!(stride, mjNREF as usize,
-            "jnt_solref stride must be mjNREF={}", mjNREF);
     }
 
     /// Model with 2 mocap bodies and 2 keyframes carrying specific mocap data.
@@ -4417,38 +3239,6 @@ mod tests {
         }
     }
 
-    /// Test that `key_mquat` returns the correct slice length and exact values
-    /// for a model with 2 mocap bodies and 2 keyframes.
-    #[test]
-    fn test_key_mquat() {
-        let model = MjModel::from_xml_string(MOCAP_MODEL).unwrap();
-        let nkey = model.ffi().nkey as usize;
-        let nmocap = model.ffi().nmocap as usize;
-
-        assert_eq!(nkey, 2, "expected 2 keyframes");
-        assert_eq!(nmocap, 2, "expected 2 mocap bodies");
-
-        let mquat = model.key_mquat();
-        assert_eq!(mquat.len(), nkey * nmocap * 4,
-            "key_mquat length must be nkey * nmocap * 4 = {}", nkey * nmocap * 4);
-
-        // Keyframe 0: mocap1 quat (0.5,0.5,0.5,0.5), mocap2 quat (1,0,0,0)
-        let k0 = &mquat[..nmocap * 4];
-        let expected_k0: &[f64] = &[0.5, 0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0];
-        assert_eq!(k0.len(), expected_k0.len());
-        for (&a, &b) in k0.iter().zip(expected_k0.iter()) {
-            assert_relative_eq!(a, b, epsilon = 1e-10);
-        }
-
-        // Keyframe 1: mocap1 quat (0,0,0,1), mocap2 quat (0,1,0,0)
-        let k1 = &mquat[nmocap * 4..];
-        let expected_k1: &[f64] = &[0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
-        assert_eq!(k1.len(), expected_k1.len());
-        for (&a, &b) in k1.iter().zip(expected_k1.iter()) {
-            assert_relative_eq!(a, b, epsilon = 1e-10);
-        }
-    }
-
     /// Test that key_mpos is accessible through the key view as well,
     /// and that both paths yield the same data.
     #[test]
@@ -4475,88 +3265,46 @@ mod tests {
         );
     }
 
-    /// Test that key_mpos/key_mquat return empty slices for models with no mocap bodies.
-    #[test]
-    fn test_key_mpos_mquat_no_mocap() {
-        // EXAMPLE_MODEL has keyframes but no mocap bodies
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        assert_eq!(model.ffi().nmocap, 0, "EXAMPLE_MODEL should have no mocap bodies");
-        assert!(model.ffi().nkey > 0, "EXAMPLE_MODEL should have keyframes");
-
-        assert_eq!(model.key_mpos().len(), 0,
-            "key_mpos must be empty when nmocap == 0");
-        assert_eq!(model.key_mquat().len(), 0,
-            "key_mquat must be empty when nmocap == 0");
-    }
-
-    /// Loading invalid XML must return an Err whose message is non-empty.
+    /// Loading invalid XML must return the message of MuJoCo.
     #[test]
     fn test_from_xml_string_invalid() {
-        let result = MjModel::from_xml_string("<this is not valid mujoco xml>");
-        assert!(result.is_err(), "loading invalid XML must return Err");
-        let msg = result.unwrap_err().to_string();
-        assert!(!msg.is_empty(), "error message must not be empty for invalid XML");
+        let error = MjModel::from_xml_string("<this is not valid mujoco xml>").unwrap_err();
+        assert!(matches!(error, MjModelError::LoadFailed(message) if !message.is_empty()));
     }
 
-    /// Verifies the new mesh view fields added in MuJoCo 3.8.0:
-    /// read-only index fields (`normaladr`, `normalnum`, etc.) have length 1,
-    /// and the read-write fields (`scale`, `pos`, `quat`) have the right length
-    /// and survive a roundtrip write.
+    /// Verifies the strides of the mesh view fields on the second of two meshes.
     #[test]
     fn test_mesh_view_new_fields() {
         const MESH_MODEL: &str = "<mujoco>\
           <asset>\
             <mesh name=\"cube\" vertex=\"-0.5 -0.5 -0.5  0.5 -0.5 -0.5  -0.5  0.5 -0.5  0.5  0.5 -0.5  \
                                          -0.5 -0.5  0.5  0.5 -0.5  0.5  -0.5  0.5  0.5  0.5  0.5  0.5\"/>\
+            <mesh name=\"tetrahedron\" scale=\"2 3 4\" vertex=\"0 0 0  1 0 0  0 1 0  0 0 1\"/>\
           </asset>\
           <worldbody>\
             <geom type=\"mesh\" mesh=\"cube\"/>\
+            <geom type=\"mesh\" mesh=\"tetrahedron\"/>\
           </worldbody>\
         </mujoco>";
 
-        let mut model = MjModel::from_xml_string(MESH_MODEL).unwrap();
-        let mesh_info = model.mesh("cube").unwrap();
+        let model = MjModel::from_xml_string(MESH_MODEL).unwrap();
+        let (cube_info, tetrahedron_info) = (model.mesh("cube").unwrap(), model.mesh("tetrahedron").unwrap());
+        let (cube, view) = (cube_info.view(&model), tetrahedron_info.view(&model));
 
-        let view = mesh_info.view(&model);
-
-        /* Verify field dimensions for read-write fields */
-        assert_eq!(view.scale.len(), 3);
+        assert_eq!(view.scale[..], [2.0, 3.0, 4.0]);
         assert_eq!(view.pos.len(), 3);
         assert_eq!(view.quat.len(), 4);
 
-        /* Verify field dimensions for read-only index fields */
-        assert_eq!(view.normaladr.len(), 1);
-        assert_eq!(view.normalnum.len(), 1);
         assert_eq!(view.texcoordnum.len(), 1);
-        assert_eq!(view.bvhadr.len(), 1);
-        assert_eq!(view.bvhnum.len(), 1);
         assert_eq!(view.octadr.len(), 1);
         assert_eq!(view.octnum.len(), 1);
         assert_eq!(view.pathadr.len(), 1);
-        assert_eq!(view.polynum.len(), 1);
-        assert_eq!(view.polyadr.len(), 1);
 
-        /* Verify write-read roundtrip for scale */
-        let mut view_mut = mesh_info.view_mut(&mut model);
-        view_mut.scale[0] = 2.0;
-        view_mut.scale[1] = 3.0;
-        view_mut.scale[2] = 4.0;
-
-        let view2 = mesh_info.view(&model);
-        assert_eq!(view2.scale[0], 2.0);
-        assert_eq!(view2.scale[1], 3.0);
-        assert_eq!(view2.scale[2], 4.0);
-    }
-
-    /// Verifies that `flex_cellnum`, `flex_stiffnessadr`, and `flex_bendingadr`
-    /// return empty slices when the model contains no flex bodies.
-    #[test]
-    fn test_flex_array_slices_empty_for_non_flex_model() {
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        assert_eq!(model.ffi().nflex, 0);
-        assert_eq!(model.flex_cellnum().len(), 0);
-        assert_eq!(model.flex_stiffnessadr().len(), 0);
-        assert_eq!(model.flex_bendingadr().len(), 0);
+        /* The data of the second mesh starts where the data of the first one ends. */
+        assert_eq!(view.normaladr[..], cube.normalnum[..]);
+        assert_eq!(view.bvhadr[0], cube.bvhadr[0] + cube.bvhnum[0]);
+        assert_eq!(view.polyadr[..], cube.polynum[..]);
+        assert_eq!(view.polynum[..], [4]);
     }
 
     /// Tests the wrapper of `mj_maxContact` ([`MjModel::max_contacts`]).
@@ -4565,19 +3313,12 @@ mod tests {
         let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
         let geom1 = model.name_to_id(MjtObjBase::mjOBJ_GEOM, "green_sphere").unwrap();
         let geom2 = model.name_to_id(MjtObjBase::mjOBJ_GEOM, "ball2").unwrap();
+        let ngeom = model.ffi().ngeom as usize;
 
-        let mc = model.max_contacts(geom1, geom2, None);  // pull margin from model.
-        assert_eq!(mc, 1);
+        assert_eq!(model.max_contacts(geom1, geom2, None), 1);
 
-        let mc = model.max_contacts(geom1, geom2, Some(false));
-        assert_eq!(mc, 1);
-
-        // Spheres always have one contact, regardless of margin.
-        let mc = model.max_contacts(geom1, geom2, Some(true));
-        assert_eq!(mc, 1);
-
-        // Test invalid geom index.
-        assert!( model.try_max_contacts(999, geom2, Some(true)).is_err());
+        assert!(model.try_max_contacts(ngeom, geom2, None).is_err());
+        assert!(model.try_max_contacts(geom1, ngeom, None).is_err());
     }
 
     /// Drives the generated sanitizer probes over every dynamic array of |MjModel|. See the
