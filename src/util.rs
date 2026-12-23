@@ -179,6 +179,17 @@ macro_rules! mj_model_dyn_range {
     ($model:expr, $id:expr, nJten) => {
         $crate::util::optional_sparse_addr_range($model.ten_j_rowadr(), $id, $model.n_jten() as usize).unwrap_or((0, 0))
     };
+    ($model:expr, $id:expr, nJtenslip) => {
+        $crate::util::optional_sparse_addr_range($model.tendon_slipadr(), $id, $model.n_jtenslip() as usize).unwrap_or((0, 0))
+    };
+    ($model:expr, $id:expr, ncap) => {
+        $crate::util::optional_sparse_addr_range($model.tendon_capadr(), $id, $model.ncap() as usize).unwrap_or((0, 0))
+    };
+    // `nplastic` also counts joints and flexes, thus it cannot end the range of the last tendon.
+    // For this purpose, we fix it to two here, as CURRENTLY the C code does the same for TENDONDS.
+    ($model:expr, $id:expr, nplastic) => {
+        usize::try_from($model.tendon_plasticadr()[$id]).map_or((0, 0), |start| (start, 2))
+    };
 }
 
 /// Provides a more direct view to a C array.

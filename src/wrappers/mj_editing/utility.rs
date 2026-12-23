@@ -788,9 +788,25 @@ macro_rules! userdata_method {
 }
 
 /// Implements vector of strings methods for given attribute $name.
-macro_rules! vec_string_set_append {
+macro_rules! vec_string_get_set_append {
     ($($name:ident; $comment:expr);* $(;)?) => {paste::paste!{
         $(
+            #[doc = concat!(
+                "Returns the entries of ", $comment, " Wraps [`mjs_getInStringVec`].",
+                "\n",
+                "# Panics\n",
+                "The iterator panics if a stored string is not valid UTF-8."
+            )]
+            pub fn $name(&self) -> impl Iterator<Item = &str> {
+                (0..).map_while(|i| {
+                    // SAFETY: self.$name is a valid mjStringVec pointer for the lifetime of self,
+                    // and a write to its entries requires a mutable borrow of self.
+                    let entry = unsafe { mjs_getInStringVec(self.ffi().$name, i) };
+                    // SAFETY: a non-null entry points to a NUL-terminated std::string buffer.
+                    (!entry.is_null()).then(|| unsafe { CStr::from_ptr(entry) }.to_str().unwrap())
+                })
+            }
+
             #[doc = concat!(
                 "Splits the `", stringify!($name), "` and put the split text as ", $comment,
                 "\n",

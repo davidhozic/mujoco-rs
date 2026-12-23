@@ -125,7 +125,8 @@ writable_tables! {
     cam_mode,              cam_projection,        cam_output,            light_mode,
     light_type,            light_castshadow,      light_active,          flex_contype,
     flex_conaffinity,      flex_priority,         flex_selfcollide,      flex_activelayers,
-    flex_passive,          flex_group,            flex_edgeequality,     flexedge_rigid,
+    flex_adhesionside,     flex_ipc,              flex_cellempty,        geom_castshadow,
+    tendon_tensionref,     flex_group,            flex_edgeequality,     flexedge_rigid,
     flex_flatskin,         skin_group,            tex_colorspace,        tex_data,
     mat_texuniform,        pair_signature,        exclude_signature,     eq_active0,
     tendon_group,          tendon_limited,        tendon_actfrclimited,  actuator_actlimited,
@@ -143,6 +144,7 @@ fn is_left_out_field(field: &str) -> bool {
         || matches!(field, "bvh_child" | "bvh_nodeid" | "oct_child" | "noct" | "mesh_octadr" | "mesh_octnum")
         || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple" | "flex_centered")
         || matches!(field, "mesh_face" | "mesh_facenormal" | "mesh_facetexcoord" | "mesh_graph")
+        || matches!(field, "nmeshhullvert" | "nmeshhullblk" | "mesh_hullvertadr" | "mesh_hullblk" | "mesh_hulledge_id")
 }
 
 /// Returns the base model XML with the mesh vertices moved, so the compiler builds another hull and tree.
@@ -169,7 +171,7 @@ fn header_fields() -> (BTreeSet<String>, BTreeSet<String>) {
             .collect()
     };
 
-    let sizes = entries(section("#define MJMODEL_SIZES", "\n\n")).into_iter()
+    let sizes = entries(section("#define MJMODEL_SIZES_LAYOUT", "/* nbuffer needs")).into_iter()
         .map(|entry| entry[0].clone()).collect();
     let tables = entries(section("#define MJMODEL_POINTERS_BODY", "#define MJSETCONST_ARRAYS")).into_iter()
         .filter(|entry| !matches!(entry[0].as_str(), "mjtNum" | "float"))

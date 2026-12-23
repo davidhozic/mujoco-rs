@@ -16,7 +16,7 @@ use super::MODEL_SYNC_MESSAGE_TIMEOUT;
 
 const MODEL_OPT_SYNC_WARNING: &str = "[WARNING] Physics options not synced!";
 
-/// Maps integrator modes to their string representations
+/// Maps integrator modes to their string representations.
 const INTEGRATOR_MAP: [&str; 5] = [
     "Euler",
     "RK4",
@@ -25,27 +25,40 @@ const INTEGRATOR_MAP: [&str; 5] = [
     "discrete"
 ];
 
-/// Maps friction cone types to their string representations
+/// Maps friction cone types to their string representations.
 const CONE_MAP: [&str; 2] = [
     "Pyramidal",
     "Elliptic"
 ];
 
-/// Maps Jacobian types to their string representations
+/// Maps Jacobian types to their string representations.
 const JACOBIAN_MAP: [&str; 3] = [
     "Dense",
     "Sparse",
     "Auto"
 ];
 
-/// Maps solver algorithms to their string representations
+/// Maps solver algorithms to their string representations.
 const SOLVER_MAP: [&str; 3] = [
     "PGS",
     "CG",
     "Newton"
 ];
 
-/// Maps MuJoCo disable flag bits to their string representations
+/// Maps friction mixing rules to their string representations.
+const FRICMIX_MAP: [&str; 3] = [
+    "Max",
+    "Geometric",
+    "Min"
+];
+
+/// Maps solver parameter mixing rules to their string representations.
+const SOLMIX_MAP: [&str; 2] = [
+    "Average",
+    "Series"
+];
+
+/// Maps MuJoCo disable flag bits to their string representations.
 const DISABLE_FLAGS: &[(&str, MjtDisableBit)] = &[
     ("Constraint", MjtDisableBit::mjDSBL_CONSTRAINT),
     ("Equality", MjtDisableBit::mjDSBL_EQUALITY),
@@ -70,7 +83,7 @@ const DISABLE_FLAGS: &[(&str, MjtDisableBit)] = &[
 ];
 const _: () = assert!(DISABLE_FLAGS.len() == crate::mujoco_c::mjtDisableBit::mjNDISABLE as usize);
 
-/// Maps MuJoCo enable flag bits to their string representations
+/// Maps MuJoCo enable flag bits to their string representations.
 const ENABLE_FLAGS: &[(&str, MjtEnableBit)] = &[
     ("Override", MjtEnableBit::mjENBL_OVERRIDE),
     ("Energy", MjtEnableBit::mjENBL_ENERGY),
@@ -78,7 +91,9 @@ const ENABLE_FLAGS: &[(&str, MjtEnableBit)] = &[
     ("Inverse Discrete", MjtEnableBit::mjENBL_INVDISCRETE),
     ("Sleep", MjtEnableBit::mjENBL_SLEEP),
     ("DiagExact", MjtEnableBit::mjENBL_DIAGEXACT),
-    ("IPC", MjtEnableBit::mjENBL_IPC)
+    ("IPC", MjtEnableBit::mjENBL_IPC),
+    ("Speculative", MjtEnableBit::mjENBL_SPECULATIVE),
+    ("Primal Noslip", MjtEnableBit::mjENBL_PRIMALNOSLIP)
 ];
 const _: () = assert!(ENABLE_FLAGS.len() == crate::mujoco_c::mjtEnableBit::mjNENABLE as usize);
 
@@ -156,6 +171,34 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
                     }
                 });
             options.solver = solver_idx as i32;
+            ui.end_row();
+
+            ui.label(RichText::new("Friction mix").font(MAIN_FONT));
+            let current_fricmix = FRICMIX_MAP.get(options.fricmix as usize).copied().unwrap_or("Unknown");
+            let mut fricmix_idx = options.fricmix as usize;
+            egui::ComboBox::from_id_salt("fricmix_combo")
+                .selected_text(current_fricmix)
+                .width(combo_width)
+                .show_ui(ui, |ui| {
+                    for (i, fricmix_name) in FRICMIX_MAP.iter().enumerate() {
+                        ui.selectable_value(&mut fricmix_idx, i, *fricmix_name);
+                    }
+                });
+            options.fricmix = fricmix_idx as i32;
+            ui.end_row();
+
+            ui.label(RichText::new("Solver mix").font(MAIN_FONT));
+            let current_solmix = SOLMIX_MAP.get(options.solmix as usize).copied().unwrap_or("Unknown");
+            let mut solmix_idx = options.solmix as usize;
+            egui::ComboBox::from_id_salt("solmix_combo")
+                .selected_text(current_solmix)
+                .width(combo_width)
+                .show_ui(ui, |ui| {
+                    for (i, solmix_name) in SOLMIX_MAP.iter().enumerate() {
+                        ui.selectable_value(&mut solmix_idx, i, *solmix_name);
+                    }
+                });
+            options.solmix = solmix_idx as i32;
             ui.end_row();
         });
 

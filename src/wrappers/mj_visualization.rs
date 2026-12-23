@@ -149,21 +149,7 @@ impl MjvPerturb {
     /// [`MjtMouse::mjMOUSE_ZOOM`], and when the cameras of `scene` were never filled by
     /// [`MjvScene::update`], which leaves `frustum_near` at zero.
     ///
-    /// # Panics
-    /// Panics if `self.select` is out of range for the model in `data` (i.e. negative or
-    /// `>= nbody`).
     pub fn move_<M: ModelType>(&mut self, data: &MjData<M>, action: MjtMouse, dx: MjtNum, dy: MjtNum, scene: &MjvScene) {
-        // mjv_movePerturb dereferences d->xmat + 9*select (move-relative actions) and
-        // d->xquat + 4*select / m->body_iquat + 4*select (rotate actions) *before* its own
-        // sel range check, so an out-of-range id is an out-of-bounds read. Unlike the
-        // mjv_updateScene path, the C function has no `select <= 0` early-out either, so the
-        // negative case must be rejected here too.
-        let nbody = data.model().nbody();
-        assert!(
-            self.select >= 0 && (self.select as MjtSize) < nbody,
-            "selected perturbation body id {} is out of range for a model with {} bodies",
-            self.select, nbody
-        );
         unsafe { mjv_movePerturb(data.model().ffi(), data.ffi(), action as i32, dx, dy, scene.ffi(), self); }
     }
 
@@ -940,45 +926,22 @@ impl MjvScene {
     /// # Note
     /// MuJoCo reports an error and stops the process when `cam` is a tracking camera
     /// ([`MjtCamera::mjCAMERA_TRACKING`]) whose `trackbodyid` is negative or not below the number
-    /// of bodies.
+    /// of bodies, or a fixed camera ([`MjtCamera::mjCAMERA_FIXED`]) whose `fixedcamid` is out of
+    /// range for the model in `data`.
     ///
     /// # Panics
     /// - Panics if `data` was created from a model that is not compatible with this scene
     ///   (see [`MjvScene::is_compatible_with_model`]).
-    /// - Panics if `cam` is a fixed camera ([`MjtCamera::mjCAMERA_FIXED`]) whose `fixedcamid` is
-    ///   out of range for the model in `data`.
     /// - Panics if `perturb.select` is out of range (greater than or equal to the number of
     ///   bodies) for the model in `data`.
-    /// - Panics if `vis.quality.numslices` of the model in `data` is negative or [`i32::MAX`].
     pub fn update_with_catmask<M: ModelType>(
         &mut self, data: &mut MjData<M>, opt: &MjvOption, perturb: &MjvPerturb,
         cam: &mut MjvCamera, catmask: i32,
     ) {
         self.assert_compatible(data.model());
 
-        // mjv_updateScene -> mjv_updateCamera calls mjv_cameraFrame, whose mjCAMERA_FIXED branch
-        // reads d->cam_xmat + 9*fixedcamid / d->cam_xpos + 3*fixedcamid *before* C performs its own
-        // range check, so an out-of-range id is an out-of-bounds read. Guard it here, matching the
-        // check already in MjvCamera::frame(). (The free/tracking branches derive the frame from
-        // azimuth/elevation, and the tracking body id is range-checked by C before use.)
-        if cam.type_ == MjtCamera::mjCAMERA_FIXED as i32 {
-            let ncam = data.model().ncam();
-            assert!(
-                cam.fixedcamid >= 0 && (cam.fixedcamid as i64) < ncam,
-                "fixed camera id {} is out of range for a model with {} cameras",
-                cam.fixedcamid, ncam
-            );
-        }
-
         // MuJoCo does no bound checking for pert->select, thus invalid IDs leads to out-of-bound reads.
         assert!((perturb.select as MjtSize) < data.model().nbody(), "selected perturbated body ID is outside the valid range");
-
-        // TODO: MuJoCo upstream bug. A negative numslices, or numslices + 1 overflowing int, makes
-        // mjv_catenary write outside its stack array. Remove once fixed upstream.
-        assert!(
-            (0..i32::MAX).contains(&data.model().vis().quality.numslices),
-            "vis.quality.numslices must be in 0..i32::MAX"
-        );
 
         unsafe {
             mjv_updateScene(
@@ -999,8 +962,7 @@ impl MjvScene {
     ///
     /// # Panics
     /// Panics under the same conditions as [`update_with_catmask`](Self::update_with_catmask):
-    /// an incompatible model, an out-of-range fixed-camera id, an out-of-range
-    /// `perturb.select`, or a negative or [`i32::MAX`] `vis.quality.numslices`.
+    /// an incompatible model or an out-of-range `perturb.select`.
     pub fn update<M: ModelType>(&mut self, data: &mut MjData<M>, opt: &MjvOption, perturb: &MjvPerturb, cam: &mut MjvCamera) {
         self.update_with_catmask(data, opt, perturb, cam, MjtCatBit::mjCAT_ALL as i32);
     }
@@ -1014,7 +976,8 @@ impl MjvScene {
     /// and `texid` also accept `-1` for none). The renderer reads all three as unchecked indices
     /// into the context and the scene arrays, so a larger value makes [`MjvScene::render`] read
     /// out of bounds. A flex or a skin geom needs its own `objid`: the geom starts at `-1`, which
-    /// indexes neither array.
+    /// indexes neither array. A flex geom with a non-negative `dataid` must also keep
+    /// `size[1]..size[1] + size[2]` inside the face range of its flex.
     ///
     /// # Panics
     /// Panics when `ngeom >= maxgeom` (the scene's geom buffer is full).
@@ -1374,34 +1337,6 @@ mod tests {
         let data = model.make_data();
         let camera = MjvCamera::new_tracking(9999);
         let _ = camera.frame(&data);
-    }
-
-    /// `MjvScene::update` must apply the same fixed-camera range check as `frame`. Otherwise a fixed
-    /// camera with an out-of-range id reaches MuJoCo's `mjv_cameraFrame` (which reads
-    /// `cam_xmat`/`cam_xpos` indexed by `fixedcamid`) *before* C runs its own range check.
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_scene_update_fixed_camera_out_of_range_panics() {
-        let model = load_model();          // no <camera>, so ncam == 0
-        let mut scene = MjvScene::new(&model, 1000);
-        let mut data = model.make_data();
-        let (opt, pert) = (MjvOption::default(), MjvPerturb::default());
-        let mut camera = MjvCamera::new_fixed(9999);
-        scene.update(&mut data, &opt, &pert, &mut camera);
-    }
-
-    /// A perturbation whose `select` is out of range for the model must panic in `move_` instead of
-    /// triggering an out-of-bounds read in MuJoCo's `mjv_movePerturb`, which dereferences
-    /// `d->xmat + 9*select` (move-relative) before any range check and has no `select <= 0`
-    /// early-out (unlike the `mjv_updateScene` path).
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_perturb_move_select_out_of_range_panics() {
-        let model = load_model();          // nbody == 2 (world + "ball")
-        let data = model.make_data();
-        let scene = MjvScene::new(&model, 100);
-        let mut pert = MjvPerturb { select: 1_000_000, ..Default::default() };  // far beyond nbody
-        pert.move_(&data, MjtMouse::mjMOUSE_MOVE_H_REL, 0.1, 0.1, &scene);
     }
 
     /// `mjv_initPerturb` scales `localmass` by `flex_edgenum[flexselect]` after testing only that

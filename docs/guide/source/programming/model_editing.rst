@@ -699,7 +699,7 @@ returns the created |mjs_flex|, which can be tweaked further (for example its se
             .with_count([5, 5, 1])
             .with_spacing([0.1, 0.1, 0.1])
             .with_mass(1.0)
-            .with_equality(1);  // 0 none, 1 edge, 2 vertex, 3 strain
+            .with_equality(1);  // 0 none, 1 edge, 3 strain
 
         spec.world_body_mut().add_flexcomp("cloth", &config);
         spec.compile().expect("failed to compile");

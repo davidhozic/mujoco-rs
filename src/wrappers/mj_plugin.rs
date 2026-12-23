@@ -47,9 +47,8 @@ pub fn load_plugin_library<P: AsRef<Path>>(path: P) -> Result<(), MjPluginError>
 /// Pass `None` for `callback` to omit per-library notification.
 ///
 /// # Note
-/// A library in `directory` that the loader refuses is not reported here: on Unix MuJoCo calls
-/// `mju_error`, whose default handler prints the message and ends the process; on Windows MuJoCo
-/// discards the result.
+/// MuJoCo skips a library in `directory` that the loader refuses.
+/// A warning is issued.
 ///
 /// # Errors
 /// Returns [`MjPluginError`] if `directory` is not valid UTF-8 or contains a null byte.

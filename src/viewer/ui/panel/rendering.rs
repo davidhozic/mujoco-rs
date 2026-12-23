@@ -14,7 +14,7 @@ use crate::util::LockUnpoison;
 use crate::cast_mut_info;
 
 /// Maps [`MjtRndFlag`](crate::wrappers::mj_visualization::MjtRndFlag) to their string
-const GL_EFFECT_MAP: [&str; 11] = [
+const GL_EFFECT_MAP: [&str; 12] = [
     "Shadow",
     "Wireframe",
     "Reflection",
@@ -25,7 +25,8 @@ const GL_EFFECT_MAP: [&str; 11] = [
     "Depth",
     "Segment",
     "ID color",
-    "Cull face"
+    "Cull face",
+    "Post processing"
 ];
 const _: () = assert!(GL_EFFECT_MAP.len() == crate::mujoco_c::mjtRndFlag_::mjNRNDFLAG as usize);
 

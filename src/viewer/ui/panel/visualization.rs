@@ -9,6 +9,7 @@ use crate::viewer::ui::widget_extras::{
     name_scalar_row, name_array_row, name_rgba_row, name_rgb_row
 };
 use crate::viewer::ui::{UiEvent, HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH};
+use crate::wrappers::mj_visualization::MjvCamera;
 use crate::viewer::ViewerSharedState;
 use crate::util::LockUnpoison;
 
@@ -22,7 +23,7 @@ const MODEL_STAT_SYNC_WARNING: &str = "[WARNING] Statistics not synced!";
 
 /// Shows the visualization section of the side panel.
 pub fn show(
-    ui: &mut egui::Ui, events: &mut VecDeque<UiEvent>,
+    ui: &mut egui::Ui, events: &mut VecDeque<UiEvent>, camera: &mut MjvCamera,
     shared_viewer_state: &Arc<Mutex<ViewerSharedState>>,
 )
 {
@@ -69,9 +70,10 @@ pub fn show(
             egui::Grid::new("camera_grid").num_columns(2).show(ui, |ui| {
                 ui.label("Orthographic");
                 ui.horizontal_top(|ui| {
-                    let mut ortho_bool = vis.global.orthographic != 0;
+                    let mut ortho_bool = camera.orthographic != 0;
                     if ui.checkbox(&mut ortho_bool, "").changed() {
-                        vis.global.orthographic = if ortho_bool { 1 } else { 0 };
+                        camera.orthographic = i32::from(ortho_bool);
+                        vis.global.orthographic = camera.orthographic;
                     }
                 });
                 ui.end_row();
