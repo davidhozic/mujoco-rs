@@ -43,7 +43,7 @@ impl<T> ::std::cmp::PartialEq for __BindgenUnionField<T> {
     }
 }
 impl<T> ::std::cmp::Eq for __BindgenUnionField<T> {}
-pub const mjVERSION_HEADER: u32 = 3017000;
+pub const mjVERSION_HEADER: u32 = 4002000;
 pub const mjMINVAL: f64 = 0.000000000000001;
 pub const mjMAXVAL: f64 = 10000000000.0;
 pub const mjPI: f64 = 3.141592653589793;
@@ -53,6 +53,7 @@ pub const mjMAXIMP: f64 = 0.9999;
 pub const mjMAXCONPAIR: u32 = 50;
 pub const mjMAXTREEDEPTH: u32 = 50;
 pub const mjMAXFLEXNODES: u32 = 27;
+pub const mjMAXCAPBEND: u32 = 8;
 pub const mjMINAWAKE: u32 = 10;
 pub const mjNEQDATA: u32 = 12;
 pub const mjNDYN: u32 = 10;
@@ -63,6 +64,7 @@ pub const mjNREF: u32 = 2;
 pub const mjNIMP: u32 = 5;
 pub const mjNPOLY: u32 = 2;
 pub const mjNSENS: u32 = 3;
+pub const mjNDISTCOEF: u32 = 8;
 pub const mjNSOLVER: u32 = 200;
 pub const mjNISLAND: u32 = 20;
 pub const mjNGROUP: u32 = 6;
@@ -153,7 +155,9 @@ pub enum mjtEnableBit {
     mjENBL_SLEEP = 16,
     mjENBL_DIAGEXACT = 32,
     mjENBL_IPC = 64,
-    mjNENABLE = 7,
+    mjENBL_SPECULATIVE = 128,
+    mjENBL_PRIMALNOSLIP = 256,
+    mjNENABLE = 9,
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
@@ -185,6 +189,7 @@ pub enum mjtGeom {
     mjGEOM_SKIN = 106,
     mjGEOM_LABEL = 107,
     mjGEOM_TRIANGLE = 108,
+    mjGEOM_DISC = 109,
     mjGEOM_NONE = 1001,
 }
 #[repr(u32)]
@@ -192,6 +197,7 @@ pub enum mjtGeom {
 pub enum mjtProjection {
     mjPROJ_PERSPECTIVE = 0,
     mjPROJ_ORTHOGRAPHIC = 1,
+    mjPROJ_FISHEYE = 2,
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
@@ -282,6 +288,19 @@ pub enum mjtEq {
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
+pub enum mjtTendon {
+    mjTENDON_FIXED = 0,
+    mjTENDON_SPATIAL = 1,
+}
+#[repr(u32)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
+pub enum mjtTendonRef {
+    mjTENREF_MEAN = 0,
+    mjTENREF_FIRST = 1,
+    mjTENREF_LAST = 2,
+}
+#[repr(u32)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
 pub enum mjtWrap {
     mjWRAP_NONE = 0,
     mjWRAP_JOINT = 1,
@@ -289,6 +308,7 @@ pub enum mjtWrap {
     mjWRAP_SITE = 3,
     mjWRAP_SPHERE = 4,
     mjWRAP_CYLINDER = 5,
+    mjWRAP_SPOOL = 6,
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
@@ -527,6 +547,19 @@ pub enum mjtFlexSelf {
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
+pub enum mjtFricMix {
+    mjFRICMIX_MAX = 0,
+    mjFRICMIX_GEOMETRIC = 1,
+    mjFRICMIX_MIN = 2,
+}
+#[repr(u32)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
+pub enum mjtSolMix {
+    mjSOLMIX_AVERAGE = 0,
+    mjSOLMIX_SERIES = 1,
+}
+#[repr(u32)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
 pub enum mjtSDFType {
     mjSDFTYPE_SINGLE = 0,
     mjSDFTYPE_INTERSECTION = 1,
@@ -550,11 +583,12 @@ pub enum mjtState {
     mjSTATE_MOCAP_QUAT = 2048,
     mjSTATE_USERDATA = 4096,
     mjSTATE_PLUGIN = 8192,
-    mjNSTATE = 14,
-    mjSTATE_PHYSICS = 30,
-    mjSTATE_FULLPHYSICS = 8223,
+    mjSTATE_PLASTIC = 16384,
+    mjNSTATE = 15,
+    mjSTATE_PHYSICS = 16414,
+    mjSTATE_FULLPHYSICS = 24607,
     mjSTATE_USER = 8128,
-    mjSTATE_INTEGRATION = 16383,
+    mjSTATE_INTEGRATION = 32767,
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
@@ -567,6 +601,7 @@ pub enum mjtConstraint {
     mjCNSTR_CONTACT_FRICTIONLESS = 5,
     mjCNSTR_CONTACT_PYRAMIDAL = 6,
     mjCNSTR_CONTACT_ELLIPTIC = 7,
+    mjCNSTR_FRICTION_CAPSTAN = 8,
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq,  Copy)]
@@ -718,6 +753,8 @@ pub struct mjOption_ {
     pub disableactuator: ::std::os::raw::c_int,
     pub sdf_initpoints: ::std::os::raw::c_int,
     pub sdf_iterations: ::std::os::raw::c_int,
+    pub fricmix: ::std::os::raw::c_int,
+    pub solmix: ::std::os::raw::c_int,
 }
 pub type mjOption = mjOption_;
 #[repr(C)]
@@ -882,20 +919,21 @@ pub struct mjModel_ {
     pub nflexelemdata: mjtSize,
     pub nflexstiffness: mjtSize,
     pub nflexbending: mjtSize,
-    pub nefm0dof: mjtSize,
-    pub nefm0L: mjtSize,
     pub nefmCvert: mjtSize,
     pub nflexelemedge: mjtSize,
     pub nflexshelldata: mjtSize,
+    pub nflexcell: mjtSize,
+    pub nflexcagevert: mjtSize,
     pub nflextexcoord: mjtSize,
     pub nJfe: mjtSize,
-    pub nJfv: mjtSize,
     pub nmesh: mjtSize,
     pub nmeshvert: mjtSize,
     pub nmeshnormal: mjtSize,
     pub nmeshtexcoord: mjtSize,
     pub nmeshface: mjtSize,
     pub nmeshgraph: mjtSize,
+    pub nmeshhullvert: mjtSize,
+    pub nmeshhullblk: mjtSize,
     pub nmeshpoly: mjtSize,
     pub nmeshpolyvert: mjtSize,
     pub nmeshpolymap: mjtSize,
@@ -916,6 +954,8 @@ pub struct mjModel_ {
     pub ntendon: mjtSize,
     pub nJten: mjtSize,
     pub nwrap: mjtSize,
+    pub ncap: mjtSize,
+    pub nJtenslip: mjtSize,
     pub nsensor: mjtSize,
     pub nnumeric: mjtSize,
     pub nnumericdata: mjtSize,
@@ -937,6 +977,7 @@ pub struct mjModel_ {
     pub nuser_sensor: mjtSize,
     pub nnames: mjtSize,
     pub npaths: mjtSize,
+    pub nplastic: mjtSize,
     pub nnames_map: mjtSize,
     pub nJmom: mjtSize,
     pub ngravcomp: mjtSize,
@@ -1003,6 +1044,7 @@ pub struct mjModel_ {
     pub jnt_bodyid: *mut ::std::os::raw::c_int,
     pub jnt_actuatorid: *mut ::std::os::raw::c_int,
     pub jnt_group: *mut ::std::os::raw::c_int,
+    pub jnt_plasticadr: *mut ::std::os::raw::c_int,
     pub jnt_limited: *mut mjtBool,
     pub jnt_actfrclimited: *mut mjtBool,
     pub jnt_actgravcomp: *mut mjtBool,
@@ -1012,6 +1054,7 @@ pub struct mjModel_ {
     pub jnt_axis: *mut mjtNum,
     pub jnt_stiffness: *mut mjtNum,
     pub jnt_stiffnesspoly: *mut mjtNum,
+    pub jnt_springyield: *mut mjtNum,
     pub jnt_range: *mut mjtNum,
     pub jnt_actfrcrange: *mut mjtNum,
     pub jnt_margin: *mut mjtNum,
@@ -1047,7 +1090,7 @@ pub struct mjModel_ {
     pub geom_priority: *mut ::std::os::raw::c_int,
     pub geom_plugin: *mut ::std::os::raw::c_int,
     pub geom_sameframe: *mut mjtByte,
-    pub geom_solmix: *mut mjtNum,
+    pub geom_castshadow: *mut mjtBool,
     pub geom_solref: *mut mjtNum,
     pub geom_solimp: *mut mjtNum,
     pub geom_size: *mut mjtNum,
@@ -1089,6 +1132,7 @@ pub struct mjModel_ {
     pub cam_output: *mut ::std::os::raw::c_int,
     pub cam_sensorsize: *mut f32,
     pub cam_intrinsic: *mut f32,
+    pub cam_distortion: *mut f32,
     pub cam_user: *mut mjtNum,
     pub light_mode: *mut ::std::os::raw::c_int,
     pub light_bodyid: *mut ::std::os::raw::c_int,
@@ -1116,7 +1160,6 @@ pub struct mjModel_ {
     pub flex_conaffinity: *mut ::std::os::raw::c_int,
     pub flex_condim: *mut ::std::os::raw::c_int,
     pub flex_priority: *mut ::std::os::raw::c_int,
-    pub flex_solmix: *mut mjtNum,
     pub flex_solref: *mut mjtNum,
     pub flex_solimp: *mut mjtNum,
     pub flex_friction: *mut mjtNum,
@@ -1124,12 +1167,16 @@ pub struct mjModel_ {
     pub flex_gap: *mut mjtNum,
     pub flex_selfcollide: *mut ::std::os::raw::c_int,
     pub flex_activelayers: *mut ::std::os::raw::c_int,
-    pub flex_passive: *mut ::std::os::raw::c_int,
+    pub flex_adhesion: *mut mjtNum,
+    pub flex_adhesionside: *mut ::std::os::raw::c_int,
+    pub flex_ipc: *mut mjtBool,
     pub flex_dim: *mut ::std::os::raw::c_int,
     pub flex_matid: *mut ::std::os::raw::c_int,
     pub flex_group: *mut ::std::os::raw::c_int,
     pub flex_interp: *mut ::std::os::raw::c_int,
     pub flex_cellnum: *mut ::std::os::raw::c_int,
+    pub flex_celladr: *mut ::std::os::raw::c_int,
+    pub flex_cagevertadr: *mut ::std::os::raw::c_int,
     pub flex_nodeadr: *mut ::std::os::raw::c_int,
     pub flex_nodenum: *mut ::std::os::raw::c_int,
     pub flex_vertadr: *mut ::std::os::raw::c_int,
@@ -1142,14 +1189,18 @@ pub struct mjModel_ {
     pub flex_stiffnessadr: *mut ::std::os::raw::c_int,
     pub flex_elemedgeadr: *mut ::std::os::raw::c_int,
     pub flex_bendingadr: *mut ::std::os::raw::c_int,
+    pub flex_plasticadr: *mut ::std::os::raw::c_int,
+    pub flex_plasticmode: *mut ::std::os::raw::c_int,
     pub flex_shellnum: *mut ::std::os::raw::c_int,
     pub flex_shelldataadr: *mut ::std::os::raw::c_int,
     pub flex_texcoordadr: *mut ::std::os::raw::c_int,
     pub flex_nodebodyid: *mut ::std::os::raw::c_int,
     pub flex_vertbodyid: *mut ::std::os::raw::c_int,
-    pub flex_vertedgeadr: *mut ::std::os::raw::c_int,
-    pub flex_vertedgenum: *mut ::std::os::raw::c_int,
-    pub flex_vertedge: *mut ::std::os::raw::c_int,
+    pub flex_vertcell: *mut ::std::os::raw::c_int,
+    pub flex_cellempty: *mut mjtBool,
+    pub flex_cagediag: *mut mjtBool,
+    pub flex_vertnode: *mut ::std::os::raw::c_int,
+    pub flex_vertweight: *mut mjtNum,
     pub flex_edge: *mut ::std::os::raw::c_int,
     pub flex_edgeflap: *mut ::std::os::raw::c_int,
     pub flex_elem: *mut ::std::os::raw::c_int,
@@ -1159,22 +1210,19 @@ pub struct mjModel_ {
     pub flex_shell: *mut ::std::os::raw::c_int,
     pub flex_vert: *mut mjtNum,
     pub flex_vert0: *mut mjtNum,
-    pub flex_vertmetric: *mut mjtNum,
     pub flex_node: *mut mjtNum,
     pub flex_node0: *mut mjtNum,
     pub flexedge_length0: *mut mjtNum,
     pub flexedge_invweight0: *mut mjtNum,
+    pub flexvert_weight0: *mut mjtNum,
+    pub flexelem_weight0: *mut mjtNum,
     pub flex_radius: *mut mjtNum,
     pub flex_size: *mut mjtNum,
     pub flex_stiffness: *mut mjtNum,
     pub flex_bending: *mut mjtNum,
-    pub efm0_dofid: *mut ::std::os::raw::c_int,
-    pub efm0_L_rownnz: *mut ::std::os::raw::c_int,
-    pub efm0_L_rowadr: *mut ::std::os::raw::c_int,
-    pub efm0_L_colind: *mut ::std::os::raw::c_int,
-    pub efm0_L: *mut mjtNum,
     pub efmC_perm: *mut ::std::os::raw::c_int,
     pub flex_damping: *mut mjtNum,
+    pub flex_yield: *mut mjtNum,
     pub flex_edgestiffness: *mut mjtNum,
     pub flex_edgedamping: *mut mjtNum,
     pub flex_edgeequality: *mut ::std::os::raw::c_int,
@@ -1187,9 +1235,6 @@ pub struct mjModel_ {
     pub flexedge_J_rownnz: *mut ::std::os::raw::c_int,
     pub flexedge_J_rowadr: *mut ::std::os::raw::c_int,
     pub flexedge_J_colind: *mut ::std::os::raw::c_int,
-    pub flexvert_J_rownnz: *mut ::std::os::raw::c_int,
-    pub flexvert_J_rowadr: *mut ::std::os::raw::c_int,
-    pub flexvert_J_colind: *mut ::std::os::raw::c_int,
     pub flex_rgba: *mut f32,
     pub flex_texcoord: *mut f32,
     pub mesh_vertadr: *mut ::std::os::raw::c_int,
@@ -1205,6 +1250,7 @@ pub struct mjModel_ {
     pub mesh_texcoordadr: *mut ::std::os::raw::c_int,
     pub mesh_texcoordnum: *mut ::std::os::raw::c_int,
     pub mesh_graphadr: *mut ::std::os::raw::c_int,
+    pub mesh_hullvertadr: *mut ::std::os::raw::c_int,
     pub mesh_extrema: *mut ::std::os::raw::c_int,
     pub mesh_vert: *mut f32,
     pub mesh_normal: *mut f32,
@@ -1213,6 +1259,9 @@ pub struct mjModel_ {
     pub mesh_facenormal: *mut ::std::os::raw::c_int,
     pub mesh_facetexcoord: *mut ::std::os::raw::c_int,
     pub mesh_graph: *mut ::std::os::raw::c_int,
+    pub mesh_hullblk: *mut ::std::os::raw::c_int,
+    pub mesh_hulledge_vert: *mut f32,
+    pub mesh_hulledge_id: *mut ::std::os::raw::c_int,
     pub mesh_scale: *mut mjtNum,
     pub mesh_pos: *mut mjtNum,
     pub mesh_quat: *mut mjtNum,
@@ -1293,11 +1342,17 @@ pub struct mjModel_ {
     pub eq_solref: *mut mjtNum,
     pub eq_solimp: *mut mjtNum,
     pub eq_data: *mut mjtNum,
+    pub tendon_type: *mut ::std::os::raw::c_int,
+    pub tendon_tensionref: *mut ::std::os::raw::c_int,
     pub tendon_adr: *mut ::std::os::raw::c_int,
     pub tendon_num: *mut ::std::os::raw::c_int,
+    pub tendon_capadr: *mut ::std::os::raw::c_int,
+    pub tendon_capnum: *mut ::std::os::raw::c_int,
+    pub tendon_slipadr: *mut ::std::os::raw::c_int,
     pub tendon_matid: *mut ::std::os::raw::c_int,
     pub tendon_actuatorid: *mut ::std::os::raw::c_int,
     pub tendon_group: *mut ::std::os::raw::c_int,
+    pub tendon_plasticadr: *mut ::std::os::raw::c_int,
     pub tendon_treenum: *mut ::std::os::raw::c_int,
     pub tendon_treeid: *mut ::std::os::raw::c_int,
     pub ten_J_rownnz: *mut ::std::os::raw::c_int,
@@ -1320,6 +1375,7 @@ pub struct mjModel_ {
     pub tendon_armature: *mut mjtNum,
     pub tendon_frictionloss: *mut mjtNum,
     pub tendon_lengthspring: *mut mjtNum,
+    pub tendon_springyield: *mut mjtNum,
     pub tendon_length0: *mut mjtNum,
     pub tendon_invweight0: *mut mjtNum,
     pub tendon_user: *mut mjtNum,
@@ -1327,6 +1383,8 @@ pub struct mjModel_ {
     pub wrap_type: *mut ::std::os::raw::c_int,
     pub wrap_objid: *mut ::std::os::raw::c_int,
     pub wrap_prm: *mut mjtNum,
+    pub wrap_capstan: *mut mjtNum,
+    pub cap_tendonid: *mut ::std::os::raw::c_int,
     pub actuator_trntype: *mut ::std::os::raw::c_int,
     pub actuator_dyntype: *mut ::std::os::raw::c_int,
     pub actuator_gaintype: *mut ::std::os::raw::c_int,
@@ -1404,6 +1462,7 @@ pub struct mjModel_ {
     pub key_mpos: *mut mjtNum,
     pub key_mquat: *mut mjtNum,
     pub key_ctrl: *mut mjtNum,
+    pub key_plastic: *mut mjtNum,
     pub name_bodyadr: *mut ::std::os::raw::c_int,
     pub name_jntadr: *mut ::std::os::raw::c_int,
     pub name_geomadr: *mut ::std::os::raw::c_int,
@@ -1467,8 +1526,8 @@ pub struct mjContact_ {
     pub solreffriction: [mjtNum; 2usize],
     pub solimp: [mjtNum; 5usize],
     pub adhesion: mjtNum,
+    pub surfacevel: [mjtNum; 3usize],
     pub mu: mjtNum,
-    pub H: [mjtNum; 36usize],
     pub dim: ::std::os::raw::c_int,
     pub geom1: ::std::os::raw::c_int,
     pub geom2: ::std::os::raw::c_int,
@@ -1536,6 +1595,7 @@ pub struct mjData_ {
     pub efm_active: ::std::os::raw::c_int,
     pub nefmK: ::std::os::raw::c_int,
     pub nefmcon: ::std::os::raw::c_int,
+    pub nefmconK: ::std::os::raw::c_int,
     pub nefmT: ::std::os::raw::c_int,
     pub nefmA: ::std::os::raw::c_int,
     pub nefmdof: ::std::os::raw::c_int,
@@ -1560,6 +1620,7 @@ pub struct mjData_ {
     pub qvel: *mut mjtNum,
     pub act: *mut mjtNum,
     pub history: *mut mjtNum,
+    pub plastic: *mut mjtNum,
     pub qacc_warmstart: *mut mjtNum,
     pub plugin_state: *mut mjtNum,
     pub ctrl: *mut mjtNum,
@@ -1579,12 +1640,15 @@ pub struct mjData_ {
     pub xquat: *mut mjtNum,
     pub xmat: *mut mjtNum,
     pub xipos: *mut mjtNum,
+    pub xiquat: *mut mjtNum,
     pub ximat: *mut mjtNum,
     pub xanchor: *mut mjtNum,
     pub xaxis: *mut mjtNum,
     pub geom_xpos: *mut mjtNum,
+    pub geom_xquat: *mut mjtNum,
     pub geom_xmat: *mut mjtNum,
     pub site_xpos: *mut mjtNum,
+    pub site_xquat: *mut mjtNum,
     pub site_xmat: *mut mjtNum,
     pub cam_xpos: *mut mjtNum,
     pub cam_xmat: *mut mjtNum,
@@ -1601,17 +1665,18 @@ pub struct mjData_ {
     pub flexedge_hessian: *mut mjtNum,
     pub flexedge_J: *mut mjtNum,
     pub flexedge_length: *mut mjtNum,
-    pub flexvert_J: *mut mjtNum,
-    pub flexvert_length: *mut mjtNum,
     pub bvh_aabb_dyn: *mut mjtNum,
     pub flexvert_lambda: *mut mjtNum,
     pub flexvert_conage: *mut ::std::os::raw::c_int,
     pub ten_wrapadr: *mut ::std::os::raw::c_int,
     pub ten_wrapnum: *mut ::std::os::raw::c_int,
     pub ten_J: *mut mjtNum,
+    pub ten_Jslip: *mut mjtNum,
     pub ten_length: *mut mjtNum,
     pub wrap_obj: *mut ::std::os::raw::c_int,
     pub wrap_xpos: *mut mjtNum,
+    pub cap_beta: *mut mjtNum,
+    pub cap_weight: *mut mjtNum,
     pub actuator_length: *mut mjtNum,
     pub moment_rownnz: *mut ::std::os::raw::c_int,
     pub moment_rowadr: *mut ::std::os::raw::c_int,
@@ -1649,6 +1714,7 @@ pub struct mjData_ {
     pub qfrc_actuator: *mut mjtNum,
     pub qfrc_smooth: *mut mjtNum,
     pub qacc_smooth: *mut mjtNum,
+    pub ten_tref: *mut mjtNum,
     pub qfrc_constraint: *mut mjtNum,
     pub qfrc_inverse: *mut mjtNum,
     pub cacc: *mut mjtNum,
@@ -1724,6 +1790,7 @@ pub struct mjData_ {
     pub efm_dofid: *mut ::std::os::raw::c_int,
     pub efm_con_ind: *mut ::std::os::raw::c_int,
     pub efm_con_val: *mut mjtNum,
+    pub efm_conK: *mut mjtNum,
     pub efm_L: *mut mjtNum,
     pub efc_b: *mut mjtNum,
     pub iefc_aref: *mut mjtNum,
@@ -2061,6 +2128,7 @@ pub struct mjsJoint_ {
     pub(crate) align: mjtAlignFree,
     pub(crate) stiffness: [f64; 3usize],
     pub(crate) springref: f64,
+    pub(crate) springyield: f64,
     pub(crate) springdamper: [f64; 2usize],
     pub(crate) limited: mjtLimited,
     pub(crate) range: [f64; 2usize],
@@ -2095,7 +2163,6 @@ pub struct mjsGeom_ {
     pub(crate) condim: ::std::os::raw::c_int,
     pub(crate) priority: ::std::os::raw::c_int,
     pub(crate) friction: [f64; 3usize],
-    pub(crate) solmix: f64,
     pub(crate) solref: [mjtNum; 2usize],
     pub(crate) solimp: [mjtNum; 5usize],
     pub(crate) margin: f64,
@@ -2110,6 +2177,7 @@ pub struct mjsGeom_ {
     pub(crate) material: *mut mjString,
     pub(crate) rgba: [f32; 4usize],
     pub(crate) group: ::std::os::raw::c_int,
+    pub(crate) castshadow: mjtBool,
     pub(crate) hfieldname: *mut mjString,
     pub(crate) meshname: *mut mjString,
     pub(crate) fitscale: f64,
@@ -2156,6 +2224,7 @@ pub struct mjsCamera_ {
     pub(crate) focal_pixel: [f32; 2usize],
     pub(crate) principal_length: [f32; 2usize],
     pub(crate) principal_pixel: [f32; 2usize],
+    pub(crate) distortion: [f32; 8usize],
     pub(crate) userdata: *mut mjDoubleVec,
     pub(crate) info: *mut mjString,
 }
@@ -2194,27 +2263,30 @@ pub struct mjsFlex_ {
     pub(crate) condim: ::std::os::raw::c_int,
     pub(crate) priority: ::std::os::raw::c_int,
     pub(crate) friction: [f64; 3usize],
-    pub(crate) solmix: f64,
     pub(crate) solref: [mjtNum; 2usize],
     pub(crate) solimp: [mjtNum; 5usize],
     pub(crate) margin: f64,
     pub(crate) gap: f64,
+    pub(crate) adhesion: f64,
+    pub(crate) adhesionside: ::std::os::raw::c_int,
+    pub(crate) ipc: mjtBool,
     pub(crate) dim: ::std::os::raw::c_int,
     pub(crate) radius: f64,
     pub(crate) size: [f64; 3usize],
     pub(crate) flatskin: mjtBool,
     pub(crate) selfcollide: mjtFlexSelf,
-    pub(crate) passive: ::std::os::raw::c_int,
     pub(crate) activelayers: ::std::os::raw::c_int,
     pub(crate) group: ::std::os::raw::c_int,
     pub(crate) edgestiffness: f64,
     pub(crate) edgedamping: f64,
     pub(crate) rgba: [f32; 4usize],
-    pub(crate) material: *mut mjString,
+    pub(crate) material: *mut mjStringVec,
     pub(crate) young: f64,
     pub(crate) poisson: f64,
+    pub(crate) shear: f64,
     pub(crate) damping: f64,
     pub(crate) thickness: f64,
+    pub(crate) stressyield: [f64; 2usize],
     pub(crate) elastic2d: ::std::os::raw::c_int,
     pub(crate) elastic3d: ::std::os::raw::c_int,
     pub(crate) section: mjtFlexSection,
@@ -2243,6 +2315,7 @@ pub struct mjsMesh_ {
     pub(crate) inertia: mjtMeshInertia,
     pub(crate) smoothnormal: mjtBool,
     pub(crate) needsdf: mjtBool,
+    pub(crate) needhull: mjtBool,
     pub(crate) maxhullvert: ::std::os::raw::c_int,
     pub(crate) uservert: *mut mjFloatVec,
     pub(crate) usernormal: *mut mjFloatVec,
@@ -2382,8 +2455,10 @@ pub struct mjsTendon_ {
     pub(crate) element: *mut mjsElement,
     pub(crate) stiffness: [f64; 3usize],
     pub(crate) springlength: [f64; 2usize],
+    pub(crate) springyield: f64,
     pub(crate) damping: [f64; 3usize],
     pub(crate) frictionloss: f64,
+    pub(crate) tensionref: mjtTendonRef,
     pub(crate) solref_friction: [mjtNum; 2usize],
     pub(crate) solimp_friction: [mjtNum; 5usize],
     pub(crate) armature: f64,
@@ -2407,6 +2482,8 @@ pub type mjsTendon = mjsTendon_;
 pub struct mjsWrap_ {
     pub(crate) element: *mut mjsElement,
     pub(crate) type_: mjtWrap,
+    pub(crate) turns: f64,
+    pub(crate) capstan: f64,
     pub(crate) info: *mut mjString,
 }
 pub type mjsWrap = mjsWrap_;
@@ -2513,6 +2590,7 @@ pub struct mjsKey_ {
     pub(crate) mpos: *mut mjDoubleVec,
     pub(crate) mquat: *mut mjDoubleVec,
     pub(crate) ctrl: *mut mjDoubleVec,
+    pub(crate) plastic: *mut mjDoubleVec,
     pub(crate) info: *mut mjString,
 }
 pub type mjsKey = mjsKey_;
@@ -2663,7 +2741,8 @@ pub enum mjtRndFlag_ {
     mjRND_SEGMENT = 8,
     mjRND_IDCOLOR = 9,
     mjRND_CULL_FACE = 10,
-    mjNRNDFLAG = 11,
+    mjRND_POST_PROCESSING = 11,
+    mjNRNDFLAG = 12,
 }
 pub use self::mjtRndFlag_ as mjtRndFlag;
 #[repr(u32)]
@@ -2716,6 +2795,8 @@ pub struct mjvGLCamera_ {
     pub frustum_near: f32,
     pub frustum_far: f32,
     pub orthographic: ::std::os::raw::c_int,
+    pub projection: ::std::os::raw::c_int,
+    pub distortion: [f32; 8usize],
 }
 pub type mjvGLCamera = mjvGLCamera_;
 #[repr(C)]
@@ -2740,6 +2821,7 @@ pub struct mjvGeom_ {
     pub shininess: f32,
     pub reflectance: f32,
     pub texrepeat: [f32; 2usize],
+    pub castshadow: mjtByte,
     pub label: [::std::os::raw::c_char; 100usize],
     pub camdist: f32,
     pub modelrbound: f32,
@@ -2783,6 +2865,7 @@ pub struct mjvOption_ {
     pub flags: [mjtByte; 31usize],
     pub bvh_depth: ::std::os::raw::c_int,
     pub flex_layer: ::std::os::raw::c_int,
+    pub offset: [f32; 3usize],
 }
 pub type mjvOption = mjvOption_;
 #[repr(C)]
@@ -2823,7 +2906,7 @@ pub struct mjvScene_ {
     pub rotate: [f32; 4usize],
     pub scale: f32,
     pub stereo: ::std::os::raw::c_int,
-    pub flags: [mjtByte; 11usize],
+    pub flags: [mjtByte; 12usize],
     pub framewidth: ::std::os::raw::c_int,
     pub framergb: [f32; 3usize],
     pub status: ::std::os::raw::c_int,
@@ -3550,7 +3633,7 @@ unsafe extern "C" {
     pub static mut mjDISABLESTRING: [*const ::std::os::raw::c_char; 20usize];
 }
 unsafe extern "C" {
-    pub static mut mjENABLESTRING: [*const ::std::os::raw::c_char; 7usize];
+    pub static mut mjENABLESTRING: [*const ::std::os::raw::c_char; 9usize];
 }
 unsafe extern "C" {
     pub static mut mjTIMERSTRING: [*const ::std::os::raw::c_char; 15usize];
@@ -3565,7 +3648,7 @@ unsafe extern "C" {
     pub static mut mjVISSTRING: [[*const ::std::os::raw::c_char; 3usize]; 31usize];
 }
 unsafe extern "C" {
-    pub static mut mjRNDSTRING: [[*const ::std::os::raw::c_char; 3usize]; 11usize];
+    pub static mut mjRNDSTRING: [[*const ::std::os::raw::c_char; 3usize]; 12usize];
 }
 unsafe extern "C" {
     pub static mut mjTOPICSTRING: [*const ::std::os::raw::c_char; 3usize];
@@ -4117,7 +4200,6 @@ unsafe extern "C" {
         d: *mut mjData,
         jar: *const mjtNum,
         cost: *mut mjtNum,
-        flg_coneHessian: ::std::os::raw::c_int,
     );
 }
 unsafe extern "C" {
@@ -5499,6 +5581,25 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
+    pub fn mju_QP(
+        res: *mut mjtNum,
+        dual: *mut mjtNum,
+        active: *mut ::std::os::raw::c_int,
+        work: *mut mjtNum,
+        H: *const mjtNum,
+        g: *const mjtNum,
+        n: ::std::os::raw::c_int,
+        lower: *const mjtNum,
+        upper: *const mjtNum,
+        A: *const mjtNum,
+        alower: *const mjtNum,
+        aupper: *const mjtNum,
+        m: ::std::os::raw::c_int,
+        threshold: *const mjtNum,
+        compliance: *const mjtNum,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     pub fn mju_muscleGain(
         len: mjtNum,
         vel: mjtNum,
@@ -5845,6 +5946,9 @@ unsafe extern "C" {
     pub fn mjs_addFlex(s: *mut mjSpec) -> *mut mjsFlex;
 }
 unsafe extern "C" {
+    pub fn mjs_addFlexDefault(s: *mut mjSpec, def: *const mjsDefault) -> *mut mjsFlex;
+}
+unsafe extern "C" {
     pub fn mjs_makeFlex(
         body: *mut mjsBody,
         name: *const ::std::os::raw::c_char,
@@ -5867,6 +5971,32 @@ unsafe extern "C" {
         origin: *const [f64; 3usize],
         file: *const ::std::os::raw::c_char,
         vfs: *const mjVFS,
+    ) -> *mut mjsFlex;
+}
+unsafe extern "C" {
+    pub fn mjs_makeFlexDefault(
+        body: *mut mjsBody,
+        name: *const ::std::os::raw::c_char,
+        type_: *const ::std::os::raw::c_char,
+        dim: ::std::os::raw::c_int,
+        dof: *const ::std::os::raw::c_char,
+        count: *const [::std::os::raw::c_int; 3usize],
+        cellcount: *const [::std::os::raw::c_int; 3usize],
+        spacing: *const [f64; 3usize],
+        scale: *const [f64; 3usize],
+        radius: f64,
+        mass: f64,
+        inertiabox: f64,
+        equality: ::std::os::raw::c_int,
+        rigid: ::std::os::raw::c_int,
+        flatskin: ::std::os::raw::c_int,
+        elastic2d: ::std::os::raw::c_int,
+        pos: *const [f64; 3usize],
+        quat: *const [f64; 4usize],
+        origin: *const [f64; 3usize],
+        file: *const ::std::os::raw::c_char,
+        vfs: *const mjVFS,
+        def: *const mjsDefault,
     ) -> *mut mjsFlex;
 }
 unsafe extern "C" {
@@ -6191,6 +6321,12 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn mjs_getString(source: *const mjString) -> *const ::std::os::raw::c_char;
+}
+unsafe extern "C" {
+    pub fn mjs_getInStringVec(
+        source: *const mjStringVec,
+        i: ::std::os::raw::c_int,
+    ) -> *const ::std::os::raw::c_char;
 }
 unsafe extern "C" {
     pub fn mjs_getDouble(

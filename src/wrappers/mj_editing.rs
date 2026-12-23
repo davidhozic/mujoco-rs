@@ -21,7 +21,8 @@ use super::mj_model::{
     MjtLightType, MjtSensor, MjtDataType, MjtGain,
     MjtBias, MjtDyn, MjtEq, MjtTexture, MjtColorSpace,
     MjtTrn, MjtStage, MjtFlexSelf, MjtProjection,
-    MjtSleepPolicy, MjtWrap, MjtTextureRole, MjtTextureRoleBase, MjtCubeFace
+    MjtSleepPolicy, MjtWrap, MjtTextureRole, MjtTextureRoleBase, MjtCubeFace,
+    MjtTendonRef
 };
 use super::mj_auxiliary::{MjVfs, MjVisual, MjStatistic, MjLROpt};
 use super::mj_option::MjOption;
@@ -738,8 +739,7 @@ impl MjSpec {
     /// - [`MjEditError::InvalidUtf8Path`] if the path contains invalid UTF-8.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message if encoding fails.
     /// # Panics
-    /// When `filepath` is empty, or when `filepath` or `content_type` contain interior `\0`
-    /// characters.
+    /// When `filepath` or `content_type` contain interior `\0` characters.
     pub fn encode(&self, filepath: impl AsRef<Path>, content_type: &str) -> Result<(), MjEditError> {
         self.encode_impl(filepath, content_type, None)
     }
@@ -769,8 +769,7 @@ impl MjSpec {
 /// Encodes `spec` or `model` (at least one) to `filepath` with the encoder registered for
 /// `content_type`, taking assets from `vfs` when given. Wraps [`mj_encode`].
 /// # Panics
-/// When `filepath` is empty, or when `filepath` or `content_type` contain interior `\0`
-/// characters.
+/// When `filepath` or `content_type` contain interior `\0` characters.
 /// 
 /// # Errors
 /// A [`String`] carrying MuJoCo-set error is returned on failure.
@@ -778,8 +777,6 @@ pub(crate) fn encode(
     spec: Option<&MjSpec>, model: Option<&MjModel>,
     filepath: &str, content_type: &str, vfs: Option<&MjVfs>
 ) -> Result<(), String> {
-    // An empty name makes the C encoders abort in `file_size("")`.
-    assert!(!filepath.is_empty(), "encode: filepath is empty");
     let mut error_buff = [0; ERROR_BUF_LEN];
 
     let c_filepath = CString::new(filepath).unwrap();
@@ -1168,6 +1165,7 @@ impl<Capability> MjsJoint<Capability> {
         [ffi, ffi_mut] type_ + _: MjtJoint;           "joint type.";
         [ffi, ffi_mut] group: i32;                    "joint group.";
         [ffi, ffi_mut] springref: f64;               "spring reference value: qpos_spring.";
+        [ffi, ffi_mut] springyield: f64;             "plastic yield threshold (0: elastic).";
         [ffi, ffi_mut] margin: f64;                  "margin value for joint limit detection.";
         [ffi, ffi_mut] armature: f64;                "armature inertia (mass for slider).";
         [ffi, ffi_mut] frictionloss: f64;            "friction loss.";
@@ -1220,7 +1218,6 @@ impl<Capability> MjsGeom<Capability> {
         [ffi, ffi_mut] conaffinity: i32;              "contact affinity.";
         [ffi, ffi_mut] condim: i32;                   "contact dimensionality.";
         [ffi, ffi_mut] priority: i32;                 "contact priority.";
-        [ffi, ffi_mut] solmix: f64;                   "solver mixing for contact pairs.";
         [ffi, ffi_mut] margin: f64;                   "margin for contact detection.";
         [ffi, ffi_mut] gap: f64;                      "additional contact detection buffer.";
         [ffi, ffi_mut] adhesion: f64;                 "adhesive force of contacts.";
@@ -1230,6 +1227,12 @@ impl<Capability> MjsGeom<Capability> {
         [ffi, ffi_mut] fluid_ellipsoid: MjtNum;       "whether ellipsoid-fluid model is active.";
         [ffi, ffi_mut] fitscale: f64;                 "scale mesh uniformly.";
     ]);
+
+    getter_setter! {
+        [&] with, get, set, [
+            [ffi, ffi_mut] castshadow: bool;          "whether the geom casts shadows.";
+        ]
+    }
 
     userdata_method!(f64);
 
@@ -1257,6 +1260,7 @@ impl<Capability> MjsCamera<Capability> {
             [ffi, ffi_mut] focal_pixel: &[f32; 2];       "focal length (pixel).";
             [ffi, ffi_mut] principal_length: &[f32; 2];  "principal point (length).";
             [ffi, ffi_mut] principal_pixel: &[f32; 2];   "principal point (pixel).";
+            [ffi, ffi_mut] distortion: &[f32; mjNDISTCOEF as usize]; "lens distortion coefficients.";
         ]
     }
 
@@ -1295,7 +1299,7 @@ impl<Capability> MjsLight<Capability> {
         [ffi, ffi_mut] mode: MjtCamLight;             "tracking mode.";
         [ffi, ffi_mut] type_ + _: MjtLightType;       "light type.";
         [ffi, ffi_mut] bulbradius: f32;               "bulb radius, for soft shadows.";
-        [ffi, ffi_mut] intensity: f32;                "intensity, in candelas.";
+        [ffi, ffi_mut] intensity: f32;                "intensity, in candela.";
         [ffi, ffi_mut] range: f32;                    "range of effectiveness.";
         [ffi, ffi_mut] cutoff: f32;                   "OpenGL cutoff.";
         [ffi, ffi_mut] softness: f32;                 "spotlight edge softness.";
@@ -1802,7 +1806,7 @@ impl MjsSensor {
     getter_setter! {
         [&] with, get, [
             [ffi, ffi_mut] intprm: &[i32; mjNSENS as usize];            "integer parameters.";
-            [ffi, ffi_mut] interval: &[f64; 2];                         "[period, time_prev] in seconds.";
+            [ffi, ffi_mut] interval: &[f64; 2];                         "[period, phase] in seconds.";
         ]
     }
 
@@ -1843,6 +1847,7 @@ impl<Capability> MjsFlex<Capability> {
             [ffi, ffi_mut] solimp: &[MjtNum; mjNIMP as usize];             "solver impedance.";
             [ffi, ffi_mut] size: &[f64; 3];                                "vertex bounding box half sizes in qpos0.";
             [ffi, ffi_mut] sectionsize: &[f64; 2];                         "1D box cross-section half-sizes.";
+            [ffi, ffi_mut] stressyield: &[f64; 2];                         "yield strain thresholds (stretch, bend); 0: elastic.";
             [ffi, ffi_mut] cellcount: &[i32; 3];                           "grid cell count for finite cell method.";
         ]
     }
@@ -1855,9 +1860,10 @@ impl<Capability> MjsFlex<Capability> {
             [ffi, ffi_mut] conaffinity: i32;              "contact affinity.";
             [ffi, ffi_mut] condim: i32;                   "contact dimensionality.";
             [ffi, ffi_mut] priority: i32;                 "contact priority.";
-            [ffi, ffi_mut] solmix: f64;                   "solver mixing for contact pairs.";
             [ffi, ffi_mut] margin: f64;                   "margin for contact detection.";
             [ffi, ffi_mut] gap: f64;                      "additional contact detection buffer.";
+            [ffi, ffi_mut] adhesion: f64;                 "peak adhesive stress (N/m^2).";
+            [ffi, ffi_mut] adhesionside: i32;             "adhesive side; 0: both, 1: +n, 2: -n.";
 
             [ffi, ffi_mut] dim: i32;                "element dimensionality.";
             [ffi, ffi_mut] radius: f64;             "radius around primitive element.";
@@ -1865,6 +1871,7 @@ impl<Capability> MjsFlex<Capability> {
             [ffi, ffi_mut] edgestiffness: f64;      "edge stiffness.";
             [ffi, ffi_mut] edgedamping: f64;        "edge damping.";
             [ffi, ffi_mut] poisson: f64;            "Poisson's ratio.";
+            [ffi, ffi_mut] shear: f64;              "shear modulus (1D torsion, 2D in-plane); 0: isotropic.";
             [ffi, ffi_mut] damping: f64;            "Rayleigh's damping.";
             [ffi, ffi_mut] thickness: f64;          "thickness (2D only).";
             [ffi, ffi_mut] elastic2d: i32;          "2D passive forces; 0: none, 1: bending, 2: stretching, 3: both.";
@@ -1876,7 +1883,7 @@ impl<Capability> MjsFlex<Capability> {
     getter_setter! {
         [&] with, get, set, [
             [ffi, ffi_mut] flatskin: bool;       "render flex skin with flat shading.";
-            [ffi, ffi_mut] passive: bool;        "mode for passive collisions.";
+            [ffi, ffi_mut] ipc: bool;            "whether IPC is enabled for this flex.";
         ]        
     }
 
@@ -1887,11 +1894,8 @@ impl<Capability> MjsFlex<Capability> {
         ]
     }
 
-    string_set_get_with! {[&]
-        material; "name of material used for rendering.";
-    }
-
-    vec_string_set_append! {
+    vec_string_get_set_append! {
+        material; "names of the materials used for rendering (none, one for the flex, or one per element).";
         nodebody; "node body names.";
         vertbody; "vertex body names.";
     }
@@ -2004,6 +2008,8 @@ impl<Capability> MjsTendon<Capability> {
     getter_setter! {[&] with, get, set, [
         [ffi, ffi_mut] group: i32;         "group.";
         [ffi, ffi_mut] frictionloss: f64;  "friction loss.";
+        [ffi, ffi_mut] springyield: f64;   "plastic yield threshold (0: elastic).";
+        [ffi, ffi_mut] tensionref: MjtTendonRef; "tension reference rule for capstan friction.";
         [ffi, ffi_mut] armature: f64;      "inertia associated with tendon velocity.";
         [ffi, ffi_mut] margin: f64;        "margin value for tendon limit detection.";
         [ffi, ffi_mut] width: f64;         "width for rendering.";
@@ -2201,6 +2207,8 @@ impl MjsWrap {
     getter_setter! {
         [&] with, get, set, [
             [ffi, ffi_mut] type_ + _: MjtWrap; "wrap type.";
+            [ffi, ffi_mut] turns: f64;         "turns wound on a cylinder in qpos0; NaN: ordinary wrap.";
+            [ffi, ffi_mut] capstan: f64;       "capstan friction coefficient at an interior site or a wrapping geom.";
         ]
     }
 
@@ -2263,7 +2271,7 @@ impl MjsTuple {
         objtype: MjtObjBase => i32; "object types.";
     }
 
-    vec_string_set_append! {
+    vec_string_get_set_append! {
         objname; "object names.";
     }
 
@@ -2287,6 +2295,7 @@ impl MjsKey {
         qpos: f64; "qpos.";
         qvel: f64; "qvel.";
         act: f64; "act.";
+        plastic: f64; "plastic state.";
         mpos: f64; "mocap pos.";
         mquat: f64; "mocap quat.";
         ctrl: f64; "ctrl.";
@@ -2360,6 +2369,7 @@ impl<Capability> MjsMesh<Capability> {
         [&] with, get,set, [
             [ffi, ffi_mut] smoothnormal: bool;           "do not exclude large-angle faces from normals.";
             [ffi, ffi_mut] needsdf: bool;                "compute sdf from mesh.";
+            [ffi, ffi_mut] needhull: bool;               "compute convex hull from mesh.";
         ]
     }
 
@@ -2442,7 +2452,7 @@ impl MjsSkin {
         file;                   "skin file.";
     }
 
-    vec_string_set_append! {
+    vec_string_get_set_append! {
         bodyname;               "body names.";
     }
 
@@ -2510,7 +2520,7 @@ impl<Capability> MjsTexture<Capability> {
         ]
     }
 
-    vec_string_set_append! {
+    vec_string_get_set_append! {
         cubefiles[MjtCubeFace; MjtCubeFace::Back as usize + 1] => cubefile; "different file for each side of the cube.";
     }
 
@@ -2568,7 +2578,7 @@ impl<Capability> MjsMaterial<Capability> {
         ]
     }
 
-    vec_string_set_append! {
+    vec_string_get_set_append! {
         textures[MjtTextureRoleBase; MjtTextureRole::mjNTEXROLE as usize] => texture; "names of textures (empty: none).";
     }
 }
@@ -2711,9 +2721,9 @@ impl MjsBody {
 
 /// Configuration for [`MjsBody::add_flexcomp`], mirroring the `flexcomp` element.
 ///
-/// An unset array, string or VFS field reaches MuJoCo as null, so the compiler applies its own
-/// default. `dim` is 2 and `radius` is 0.005; every other scalar is zero, which MuJoCo also
-/// reads as its own default.
+/// An unset array, string or VFS field takes MuJoCo's own default. An unset `radius`, `flatskin` or
+/// `elastic2d` takes the value of the default class. `dim` is 2 and every other scalar is zero,
+/// which MuJoCo also reads as its own default.
 ///
 /// # Example
 /// ```
@@ -2751,24 +2761,25 @@ pub struct MjFlexcompConfig<'a> {
     pub cellcount: Option<[u16; 3]>,
     /// Spacing between generated points in each dimension.
     pub spacing: Option<[f64; 3]>,
-    /// Scaling of all point coordinates (applied after the pose transformation).
+    /// Scaling of all point coordinates (applied before the pose transformation).
     pub scale: Option<[f64; 3]>,
-    /// Radius of the flex elements. Defaults to MuJoCo's default (0.005).
-    pub radius: f64,
+    /// Radius of the flex elements. `None` uses the value of the default class.
+    pub radius: Option<f64>,
     /// Total mass, divided evenly over the generated points. A value of 0 keeps MuJoCo's default.
     pub mass: f64,
     /// Equivalent-inertia box size used to set each body's rotational inertia. A value of 0 keeps
     /// MuJoCo's default.
     pub inertiabox: f64,
-    /// Edge equality constraint: 0 none, 1 edge, 2 vertex, 3 strain.
+    /// Edge equality constraint: 0 none, 1 edge, 3 strain.
     pub equality: u8,
     /// Whether all points are vertices in the parent body (no new bodies created).
     pub rigid: bool,
-    /// Whether to render the flex skin with flat shading. MuJoCo forces this on for the "box" and
-    /// "cylinder" types and for a 3D "grid".
-    pub flatskin: bool,
-    /// 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both.
-    pub elastic2d: u8,
+    /// Whether to render the flex skin with flat shading. `None` uses the value of the default
+    /// class, or `true` for the "box" and "cylinder" types and for a 3D "grid".
+    pub flatskin: Option<bool>,
+    /// 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both. `None` uses the value of
+    /// the default class.
+    pub elastic2d: Option<u8>,
     /// Translation of all points relative to the parent body frame.
     pub pos: Option<[f64; 3]>,
     /// Quaternion rotation of all points around the position offset.
@@ -2782,8 +2793,8 @@ pub struct MjFlexcompConfig<'a> {
     pub vfs: Option<&'a MjVfs>,
 }
 
-// `mjs_makeFlex` applies `dim` and `radius` unconditionally, so both must carry MuJoCo's own
-// defaults (2 and 0.005) rather than zero.
+// `mjs_makeFlex` applies `dim` unconditionally, so it must carry MuJoCo's own default (2) rather
+// than zero.
 impl Default for MjFlexcompConfig<'_> {
     fn default() -> Self {
         Self {
@@ -2794,13 +2805,13 @@ impl Default for MjFlexcompConfig<'_> {
             cellcount: None,
             spacing: None,
             scale: None,
-            radius: 0.005,
+            radius: None,
             mass: 0.0,
             inertiabox: 0.0,
             equality: 0,
             rigid: false,
-            flatskin: false,
-            elastic2d: 0,
+            flatskin: None,
+            elastic2d: None,
             pos: None,
             quat: None,
             origin: None,
@@ -2819,11 +2830,11 @@ impl<'a> MjFlexcompConfig<'a> {
             count: [u16; 3];      "the number of generated points in each dimension (grid/box/cylinder/ellipsoid).";
             cellcount: [u16; 3];  "the number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).";
             spacing: [f64; 3];    "the spacing between generated points in each dimension.";
-            scale: [f64; 3];      "the scaling of all point coordinates (applied after the pose transformation).";
+            scale: [f64; 3];      "the scaling of all point coordinates (applied before the pose transformation).";
             radius: f64;          "the radius of the flex elements.";
             mass: f64;            "the total mass, divided evenly over the generated points.";
             inertiabox: f64;      "the equivalent-inertia box size used to set each body's rotational inertia.";
-            equality: u8;         "the edge equality constraint: 0 none, 1 edge, 2 vertex, 3 strain.";
+            equality: u8;         "the edge equality constraint: 0 none, 1 edge, 3 strain.";
             rigid: bool;          "whether all points are vertices in the parent body (no new bodies created).";
             flatskin: bool;       "render flex skin with flat shading.";
             elastic2d: u8;        "the 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both.";
@@ -2857,14 +2868,10 @@ impl MjsBody {
     /// Fallible version of [`Self::add_flexcomp`]. Wraps [`mjs_makeFlex`].
     ///
     /// # Errors
-    /// Returns [`MjEditError::InvalidParameter`] when `config.count` has more than [`i32::MAX`]
-    /// points for a type other than "mesh", "gmsh" or "direct" (`count[0]` alone for a grid or
-    /// circle with `config.dim` 1), when `config.cellcount` is invalid for a trilinear or
-    /// quadratic `config.dof`, or with MuJoCo's error message when MuJoCo fails to create the
-    /// flex. A valid `cellcount` has no zero entry and at most [`i32::MAX`] / 3 nodes. Unless
-    /// `config.r#type` is "mesh", "gmsh" or "direct", it is `[1, 1, 1]`, or for a grid, has at
-    /// most as many nodes as the grid points. A `None` type counts as a grid here, so pass
-    /// `Some("mesh")` for a mesh asset.
+    /// Returns [`MjEditError::InvalidParameter`] when `config.count` has more than
+    /// [`i32::MAX`] / 3 points, when `config.cellcount` has more than [`i32::MAX`] / 3 nodes for a
+    /// trilinear or quadratic `config.dof`, or with MuJoCo's error message when MuJoCo fails to
+    /// create the flex.
     ///
     /// # Panics
     /// Panics if `name` or any string in `config` contains an interior NUL byte.
@@ -2875,19 +2882,12 @@ impl MjsBody {
     pub fn try_add_flexcomp(&mut self, name: &str, config: &MjFlexcompConfig)
         -> Result<&mut MjsFlex, MjEditError>
     {
-        // TODO: MuJoCo upstream bug. mjCFlexcomp::Make sizes the point and node indices in int, and
-        // sizes its pinned array from cellcount only for mesh, gmsh and direct. Remove once fixed.
-        // MuJoCo's mesh-asset lookup for a `None` type reads a name map that only a compile
-        // updates, so `None` keeps the grid limits.
-        let multi_cell = matches!(config.r#type, Some("mesh" | "gmsh" | "direct"));
-        // Mesh, gmsh and direct take their points from data, and a line uses count[0] only.
-        let line = config.dim == 1 && matches!(config.r#type, None | Some("grid" | "circle"));
-        if let Some(count) = config.count && !multi_cell
-            && count.iter().take(if line { 1 } else { 3 }).map(|&n| u64::from(n)).product::<u64>()
-                > i32::MAX as u64
-        {
+        // TODO: MuJoCo upstream bug. mjCFlexcomp::Make indexes 3 coordinates per point and per node
+        // in int, but limits only the number of points and nodes to an int. Remove once fixed.
+        let exceeds_limit = |sizes: [u64; 3]| sizes.iter().product::<u64>() > i32::MAX as u64 / 3;
+        if let Some(count) = config.count && exceeds_limit(count.map(u64::from)) {
             return Err(MjEditError::InvalidParameter(
-                format!("flexcomp count {count:?} exceeds i32::MAX points"),
+                format!("flexcomp count {count:?} exceeds i32::MAX / 3 points"),
             ));
         }
         let order = match config.dof {
@@ -2895,23 +2895,15 @@ impl MjsBody {
             Some("quadratic") => 2,
             _ => 0,
         };
-        if order > 0 && let Some(cellcount) = config.cellcount {
-            let nnode = cellcount.iter().map(|&c| u64::from(c) * order + 1).product::<u64>();
-            // The pinned array holds one cell, or at least the points of a grid.
-            let mut capacity = (order + 1).pow(3);
-            if matches!(config.r#type, None | Some("grid")) {
-                let count = config.count.unwrap_or([10; 3]);
-                let npnt = count.iter().take(usize::from(config.dim)).map(|&n| u64::from(n));
-                capacity = capacity.max(npnt.product());
-            }
-            // MuJoCo stores 3 coordinates per node in an int-sized vector.
-            if cellcount.contains(&0) || nnode > i32::MAX as u64 / 3
-                || (!multi_cell && nnode > capacity)
-            {
-                return Err(MjEditError::InvalidParameter(format!(
-                    "flexcomp cellcount {cellcount:?} is invalid for this type and dof"
-                )));
-            }
+        // TODO: MuJoCo upstream bug. mjCFlexcomp::Make sizes its pin array for one cell when cellcount
+        // is null, but then reads the cellcount of the default class. Remove once fixed.
+        let cellcount = config.cellcount.or((order > 0).then_some([1; 3]));
+        if let Some(cellcount) = cellcount
+            && exceeds_limit(cellcount.map(|c| u64::from(c) * order + 1))
+        {
+            return Err(MjEditError::InvalidParameter(
+                format!("flexcomp cellcount {cellcount:?} exceeds i32::MAX / 3 nodes"),
+            ));
         }
 
         // Owned C strings must outlive the FFI call below.
@@ -2922,7 +2914,7 @@ impl MjsBody {
 
         // Widen the small count types to C ints; the locals must outlive the FFI call.
         let count = config.count.map(|c| c.map(|v| v as c_int));
-        let cellcount = config.cellcount.map(|c| c.map(|v| v as c_int));
+        let cellcount = cellcount.map(|c| c.map(|v| v as c_int));
         let count_ptr = count.as_ref().map_or(ptr::null(), |a| a as *const [c_int; 3]);
         let cellcount_ptr = cellcount.as_ref().map_or(ptr::null(), |a| a as *const [c_int; 3]);
         let spacing_ptr = config.spacing.as_ref().map_or(ptr::null(), |a| a as *const [f64; 3]);
@@ -2944,13 +2936,13 @@ impl MjsBody {
                 cellcount_ptr,
                 spacing_ptr,
                 scale_ptr,
-                config.radius,
+                config.radius.unwrap_or(-1.0),
                 config.mass,
                 config.inertiabox,
                 config.equality as c_int,
                 config.rigid as c_int,
-                config.flatskin as c_int,
-                config.elastic2d as c_int,
+                config.flatskin.map_or(-1, c_int::from),
+                config.elastic2d.map_or(-1, c_int::from),
                 pos_ptr,
                 quat_ptr,
                 origin_ptr,
@@ -4564,6 +4556,26 @@ mod tests {
         spec.compile().expect("spec with defaulted flex failed to compile");
     }
 
+    /// A flex takes one material per element, in the order of the appended names.
+    #[test]
+    fn test_flex_material_per_element() {
+        let mut spec = MjSpec::new();
+        spec.add_material().with_name("first");
+        spec.add_material().with_name("second");
+        // A 3x3 grid has 8 triangles.
+        let names = ["first", "second", "second", "first", "second", "first", "first", "second"];
+        let config = MjFlexcompConfig::default().with_count([3, 3, 1]).with_spacing([0.1; 3]);
+        let flex = spec.world_body_mut().add_flexcomp("cloth", &config);
+        for name in names {
+            flex.append_material(name);
+        }
+        assert!(flex.material().eq(names));
+
+        let model = spec.compile().unwrap();
+        let ids = names.map(|name| model.name_to_id(MjtObjBase::mjOBJ_MATERIAL, name).unwrap() as i32);
+        assert_eq!(model.flex_matid(), ids);
+    }
+
     /// Verifies the numeric size setter rejects a negative size (which would undersize the
     /// `numeric_data` allocation in the model compiler) and accepts a non-negative one.
     #[test]
@@ -5001,28 +5013,14 @@ mod tests {
     }
 
     #[test]
-    fn test_flexcomp_count_overflow_and_invalid_cellcount_rejected() {
+    fn test_flexcomp_size_limits() {
         let mut spec = MjSpec::new();
-        let config = MjFlexcompConfig::default().with_count([2049, 2048, 1024]);
+        let config = MjFlexcompConfig::default().with_count([1024, 1024, 1024]);
         let err = spec.world_body_mut().try_add_flexcomp("big", &config).unwrap_err();
         assert!(
             matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("exceeds")), "{err:?}"
         );
-        // A line reads count[0] only.
-        let config = config.with_dim(1).with_count([10, 50000, 50000]);
-        spec.world_body_mut().try_add_flexcomp("line", &config).unwrap();
 
-        // MuJoCo sizes the pinned array of a grid for its points or one cell.
-        let grid = MjFlexcompConfig::default()
-            .with_type("grid").with_dim(3).with_dof("trilinear").with_count([2, 2, 2]);
-        for (name, cellcount) in [("multi", [4, 4, 4]), ("zero", [1, 0, 1])] {
-            let config = grid.clone().with_cellcount(cellcount);
-            let err = spec.world_body_mut().try_add_flexcomp(name, &config).unwrap_err();
-            assert!(
-                matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("cellcount")),
-                "{err:?}"
-            );
-        }
         // 3 * 1001^3 coordinates overflow an int.
         let config = MjFlexcompConfig::default()
             .with_type("mesh").with_dof("trilinear").with_cellcount([1000, 1000, 1000]);
@@ -5031,29 +5029,10 @@ mod tests {
             matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("cellcount")), "{err:?}"
         );
 
-        // MuJoCo builds a grid for a mesh asset that the last compile did not name. The compiled
-        // mesh fills the name map; with an empty map MuJoCo searches linearly instead.
-        spec.add_mesh().with_name("early")
-            .set_uservert(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-        spec.compile().unwrap();
-        spec.add_mesh().with_name("late");
-        let config = MjFlexcompConfig::default().with_dof("trilinear").with_count([3, 3, 1])
-            .with_cellcount([10, 10, 10]).with_file("late");
-        let err = spec.world_body_mut().try_add_flexcomp("late", &config).unwrap_err();
-        assert!(
-            matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("cellcount")), "{err:?}"
-        );
-
-        // MuJoCo reads cellcount only for an interpolated dof, and a single cell is valid.
+        // MuJoCo reads cellcount only for an interpolated dof.
         let config = MjFlexcompConfig::default()
             .with_count([3, 3, 1]).with_spacing([0.1; 3]).with_cellcount([0, 0, 0]);
         spec.world_body_mut().try_add_flexcomp("unused", &config).unwrap();
-        let config = grid.clone().with_spacing([0.1; 3]).with_cellcount([1, 1, 1]);
-        spec.world_body_mut().try_add_flexcomp("single", &config).unwrap();
-        // MuJoCo's hollow_vs_solid.xml: 98 nodes for 192 points.
-        let config = grid.with_count([8, 2, 12]).with_spacing([0.025, 0.05, 0.025])
-            .with_cellcount([6, 1, 6]);
-        spec.world_body_mut().try_add_flexcomp("hollow", &config).unwrap();
     }
 
     #[test]

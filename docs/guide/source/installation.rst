@@ -4,9 +4,9 @@
 Installation
 =============================
 
-.. _mj_download: https://github.com/google-deepmind/mujoco/releases/tag/3.17.0
+.. _mj_download: https://github.com/google-deepmind/mujoco/releases/tag/4.2.0
 
-.. _mj_fork: https://github.com/davidhozic/mujoco-fork/tree/release/3.17.0-static
+.. _mj_fork: https://github.com/davidhozic/mujoco-fork/tree/release/4.2.0-static
 
 
 MuJoCo-rs
@@ -298,7 +298,7 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
 
         While Google Deepmind's MuJoCo team maintains the official dynamically linked release binaries,
         we (MuJoCo-rs authors) maintain unofficial statically linkable builds, uploaded at the
-        `releases page <https://github.com/davidhozic/mujoco-fork/releases/tag/unofficial-3.17.0-static>`__
+        `releases page <https://github.com/davidhozic/mujoco-fork/releases/tag/unofficial-4.2.0-static>`__
         of our `unofficial MuJoCo fork <mj_fork_>`__. Specifically, we build for the following platforms:
 
         .. list-table::
@@ -432,7 +432,7 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
 
         .. seealso::
 
-           See this `Dockerfile <https://github.com/davidhozic/mujoco-rs/blob/v7.2.x/Dockerfile.ubuntu>`_
+           See this `Dockerfile <https://github.com/davidhozic/mujoco-rs/blob/v8.0.x/Dockerfile.ubuntu>`_
            for a reproducible build environment which, to our knowledge, matches MuJoCo's official
            build environment.
            The Dockerfile includes commented-out commands for installing the Rust toolchain and

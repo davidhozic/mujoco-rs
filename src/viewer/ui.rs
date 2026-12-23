@@ -256,7 +256,7 @@ impl ViewerUI {
                     );
 
                     /* Visualization */
-                    panel::visualization::show(ui, &mut self.events, shared_viewer_state);
+                    panel::visualization::show(ui, &mut self.events, camera, shared_viewer_state);
 
                     // Make the scroll bars span to the edges of the sidebar.
                     ui.take_available_space();

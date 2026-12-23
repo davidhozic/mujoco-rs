@@ -31,6 +31,7 @@ const STATE_NAMES: [&str; MjtState::mjNSTATE as usize] = [
     "Mocap orientation (mocap_quat)",
     "User data (userdata)",
     "Plugin",
+    "Plastic",
 ];
 
 /// Number of columns that the state window has for its checkboxes section.

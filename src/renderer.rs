@@ -597,9 +597,9 @@ impl MjRenderer {
     ///   (only when the [`MjModel`] in `data` is incompatible with the internal [`MjvScene`] or
     ///   [`MjrContext`]).
     ///
-    /// # Panics
-    /// Panics if the renderer's camera is a fixed camera whose `fixedcamid` is out of range for
-    /// `data`'s model.
+    /// # Note
+    /// MuJoCo reports an error and stops the process when the renderer's camera is a fixed camera
+    /// whose `fixedcamid` is out of range for `data`'s model.
     pub fn sync_data<M: ModelType>(&mut self, data: &mut MjData<M>) -> Result<(), RendererError> {
         if !(
             self.scene.is_compatible_with_model(data.model()) &&
