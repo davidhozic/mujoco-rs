@@ -42,3 +42,10 @@
 *Viewer*
 
 - The physics panel can now select the friction mixing rule and the solver parameter mixing rule.
+
+.. rubric:: Bug fixes
+
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
+  refuses a model with equal assets but different bodies or geoms.
+- :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables,
+  the flex shell cage diagonals and the text content, making a model with differing text now compatible.

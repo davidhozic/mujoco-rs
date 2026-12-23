@@ -425,7 +425,9 @@ impl MjBatch {
         let (source, destination) = (unsafe { &*mjb_model(self.handle.as_ptr()) }, model.ffi());
         // The layout does not include these extra size fields. However, MuJoCo's batching API does
         // compare them and stops the process when they are not equal in value.
-        let sizes = |m: &mjModel| [m.nnames, m.npaths, m.noct, m.ngravcomp, m.nbuffer];
+        let sizes = |m: &mjModel| [
+            m.nnames, m.npaths, m.noct, m.ngravcomp, m.nbuffer, m.npolygonmax, m.nmeshdegmax,
+        ];
         if self.layout != *model.layout() || sizes(source) != sizes(destination) {
             return Err(MjBatchError::IncompatibleModel {
                 source: Arc::clone(&self.layout),
