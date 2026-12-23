@@ -27,6 +27,33 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>elastic2d`
   are now optional, because MuJoCo now separates an unset value from an explicit one.
   Passing ``None`` results in an inherited default value.
+- Removed deprecated methods (see :ref:`migrate_8_0_0` for the replacements):
+
+  - ``try_add_*`` of :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody`, except
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_add_default` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp`;
+  - ``add_*``, ``add_*_with_class``, ``try_add_*``, ``childclass``, ``set_childclass`` and ``with_childclass`` of
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFrame`;
+  - ``try_wrap_site``, ``try_wrap_geom``, ``try_wrap_joint`` and ``try_wrap_pulley`` of
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTendon`;
+  - ``try_new`` and ``delete_element`` of ``MjSpec``;
+  - ``try_clone`` of :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData`.
+
+- Removed unreachable error variants that MuJoCo-rs no longer ever returned:
+
+  - ``LoadFailed`` and ``Unknown`` of :docs-rs:`~~mujoco_rs::error::<enum>MjVfsError`;
+  - ``AllocationFailed`` of :docs-rs:`~~mujoco_rs::error::<enum>MjModelError` and
+    :docs-rs:`~~mujoco_rs::error::<enum>MjEditError`.
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_clone` now returns
+    :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>OperationFailed`;
+  - ``SurfaceAttributes`` of :docs-rs:`~~mujoco_rs::error::<enum>GlInitError`.
+
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>try_extract_state` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>try_extract_state_into` now return
+  :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>LengthMismatch` for a source of the wrong length.
+  The variant ``StateSliceLengthMismatch`` has been removed.
 
 .. rubric:: New features and improvements
 

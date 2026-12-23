@@ -2299,30 +2299,10 @@ impl<M: ModelType> Drop for MjData<M> {
 impl<M: ModelType + Clone> Clone for MjData<M> {
     /// # Note
     /// MuJoCo aborts the process through `mjERROR` when an allocation fails, so this never fails.
-    #[expect(deprecated, reason = "try_clone keeps the implementation until it is removed")]
     fn clone(&self) -> Self {
-        self.try_clone().expect("not enough space to clone data")
-    }
-}
-
-impl<M: ModelType + Clone> MjData<M> {
-    /// Fallible version of [`Clone::clone`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjDataError::AllocationFailed`] if MuJoCo fails to allocate
-    /// the copy.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `clone`"
-    )]
-    pub fn try_clone(&self) -> Result<Self, MjDataError> {
-        let raw = unsafe { mj_copyData(ptr::null_mut(), self.model.ffi(), self.ffi()) };
-        NonNull::new(raw)
-            .map(|data| Self { data, model: self.model.clone() })
-            .ok_or(MjDataError::AllocationFailed)
+        // SAFETY: data's creator MjModel is always compatible with its copies.
+        let ptr = unsafe { mj_copyData(ptr::null_mut(), self.model.ffi(), self.ffi()) };
+        Self { data: NonNull::new(ptr).expect("mj_copyData must be non-null"), model: self.model.clone() }
     }
 }
 

@@ -59,3 +59,49 @@ are now an ``Option``. Using ``None`` will result in default values.
     let config = MjFlexcompConfig {
         radius: Some(0.01), flatskin: Some(true), elastic2d: Some(3), ..Default::default()
     };
+
+
+Removed deprecated methods and error variants
+---------------------------------------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Before
+     - After
+   * - ``MjSpec::try_new()``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>new`
+   * - ``MjSpec::delete_element(element)``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecObject::<method>delete` on the element
+   * - ``try_add_*`` of ``MjSpec`` and ``MjsBody``
+     - ``add_*``, for example :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>add_geom`
+   * - ``MjsFrame::add_*``, ``MjsFrame::try_add_*``
+     - ``add_*`` of the parent body, then
+       :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>FrameChild::<method>with_frame`
+   * - ``MjsFrame::add_*_with_class``
+     - ``add_*_with_class`` of the parent body, then ``with_frame``
+   * - ``MjsFrame::childclass``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>default`
+   * - ``MjsFrame::set_childclass``, ``with_childclass``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>set_default`
+   * - ``MjsTendon::try_wrap_*``
+     - ``wrap_*``, for example :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTendon::<method>wrap_site`
+   * - ``MjModel::try_clone``, ``MjData::try_clone``
+     - ``clone``
+   * - ``MjModelError::StateSliceLengthMismatch``
+     - :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>LengthMismatch`
+   * - ``GlInitError::SurfaceAttributes``
+     - :docs-rs:`~~mujoco_rs::error::<enum>GlInitError::<variant>WindowHandle`
+   * - ``MjEditError::AllocationFailed``
+     - :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>OperationFailed`
+   * - ``MjVfsError::LoadFailed``, ``MjVfsError::Unknown``, ``MjModelError::AllocationFailed``
+     - Remove the match arm.
+
+.. code-block:: rust
+
+    // Before
+    body.add_frame().with_name("frame").add_geom().with_size([0.1; 3]);
+
+    // After
+    body.add_frame().with_name("frame");
+    body.add_geom().with_size([0.1; 3]).with_frame("frame").unwrap();

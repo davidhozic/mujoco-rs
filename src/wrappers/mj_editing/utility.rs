@@ -1,8 +1,8 @@
 //! Utilities for model editing purposes.
 use std::ffi::{CStr, CString};
 
-use super::{MjSpec, MjsBody, MjsFrame, SpecElement};
 use crate::util::{checked_c_len, string_from_c};
+use super::{MjSpec, MjsBody, SpecElement};
 use crate::error::MjEditError;
 use crate::mujoco_c::*;
 
@@ -299,20 +299,12 @@ impl OwningSpec for MjsBody {
     }
 }
 
-impl OwningSpec for MjsFrame {
-    fn owning_spec(&self) -> *const mjSpec {
-        // SAFETY: the element belongs to a live specification, which outlives it.
-        unsafe { mjs_getSpec(self.element_pointer()) }
-    }
-}
-
 
 /***************************
 ** Helper macros
 ***************************/
 /// Generates adder methods for spec elements that can inherit defaults.
-/// Specifically, this adds: add_X, (deprecated, because it always returns Ok) try_add_X,
-/// add_X_with_class.
+/// Specifically, this adds: add_X, add_X_with_class.
 macro_rules! add_x_method {
     ($($name:ident),*) => {paste::paste! {
         $(
@@ -321,32 +313,12 @@ macro_rules! add_x_method {
                 "# Note\n",
                 "MuJoCo ends the process when the allocation fails."
             )]
-            #[expect(deprecated, reason = "try_add_* keeps the implementation until it is removed")]
             pub fn [<add_ $name>](&mut self) -> &mut [<Mjs $name:camel>] {
-                self.[<try_add_ $name>]()
-                    .expect(concat!("mjs_add", stringify!([<$name:camel>]), " returned null; allocation failed"))
-            }
-
-            #[doc = concat!(
-                "Fallible version of [`Self::add_", stringify!($name), "`].\n\n",
-                "# Note\n\n",
-                "<div class=\"warning\">\n\n",
-                "`mjs_add", stringify!([<$name:camel>]), "` allocates with C++ `new`, which ends ",
-                "the process instead of returning null, so this never returns `Err`. Prefer ",
-                "[`Self::add_", stringify!($name), "`].\n\n",
-                "</div>\n\n",
-                "# Errors\n",
-                "Returns [`MjEditError::AllocationFailed`] when MuJoCo fails to allocate the element."
-            )]
-            #[deprecated(
-                since = "6.0.0",
-                note = "always returns Ok; use the panicking variant"
-            )]
-            pub fn [<try_add_ $name>](&mut self) -> Result<&mut [<Mjs $name:camel>], MjEditError> {
                 // SAFETY: the element is freshly allocated by C++ operator new, so it is aligned,
                 // initialized and unaliased. A null pointer becomes `None`.
                 let ptr = unsafe { [<mjs_add $name:camel>](self.ffi_mut(), ptr::null()) };
-                unsafe { [<Mjs $name:camel>]::from_ffi_ptr_mut(ptr) }.ok_or(MjEditError::AllocationFailed)
+                unsafe { [<Mjs $name:camel>]::from_ffi_ptr_mut(ptr) }
+                    .expect(concat!("mjs_add", stringify!([<$name:camel>]), " must be non-null (allocation failed?)"))
             }
 
             #[doc = concat!(
@@ -382,108 +354,7 @@ macro_rules! add_x_method {
     }};
 }
 
-/// Generates adder methods for elements parented by a frame, which can inherit defaults.
-/// Specifically, this adds: add_X, (deprecated, because it always returns Ok) try_add_X,
-/// add_X_with_class.
-macro_rules! add_x_method_by_frame {
-    ($($name:ident),*) => {paste::paste! {
-        $(
-            #[doc = concat!(
-                "Add and return a child [`", stringify!([<Mjs $name:camel>]), "`].\n\n",
-                "MuJoCo creates the element on the parent body of the frame and moves it into the ",
-                "frame afterwards, thus the element takes the default class of that body, not the ",
-                "one of the frame.\n\n",
-                "# Note\n",
-                "MuJoCo ends the process when the allocation fails."
-            )]
-            #[deprecated(
-                since = "7.0.0",
-                note = "add the element to the body and call `FrameChild::with_frame`"
-            )]
-            #[expect(deprecated, reason = "try_add_* keeps the implementation until it is removed")]
-            pub fn [<add_ $name>](&mut self) -> &mut [<Mjs $name:camel>] {
-                self.[<try_add_ $name>]()
-                    .expect(concat!("mjs_add", stringify!([<$name:camel>]), " returned null; allocation failed"))
-            }
-
-            #[doc = concat!(
-                "Fallible version of [`Self::add_", stringify!($name), "`].\n\n",
-                "# Note\n\n",
-                "<div class=\"warning\">\n\n",
-                "`mjs_add", stringify!([<$name:camel>]), "` allocates with C++ `new`, which ends ",
-                "the process instead of returning null, so this never returns `Err`. Prefer ",
-                "[`Self::add_", stringify!($name), "`].\n\n",
-                "</div>\n\n",
-                "# Errors\n",
-                "Returns [`MjEditError::AllocationFailed`] when MuJoCo fails to allocate the element."
-            )]
-            #[deprecated(
-                since = "6.0.0",
-                note = "always returns Ok; use the panicking variant"
-            )]
-            pub fn [<try_add_ $name>](&mut self) -> Result<&mut [<Mjs $name:camel>], MjEditError> {
-                // SAFETY: mjs_addFrame always calls SetParent(body), so the parent is non-null,
-                // and the element that mjs_addXxx returns is fresh, so nothing aliases it.
-                unsafe {
-                    let ep = self.element_mut_pointer();
-                    let body_ptr = mjs_getParent(ep);
-                    debug_assert!(!body_ptr.is_null(), "mjs_getParent returned null; frame has no parent body");
-                    let ptr = [<mjs_add $name:camel>](body_ptr, ptr::null());
-                    if ptr.is_null() {
-                        return Err(MjEditError::AllocationFailed);
-                    }
-                    let set_result = mjs_setFrame((*ptr).element, self.ffi_mut());
-                    debug_assert_eq!(set_result, 0, "mjs_setFrame failed; element or frame is invalid");
-                    Ok([<Mjs $name:camel>]::from_ffi_ptr_mut(ptr).unwrap())
-                }
-            }
-
-            #[doc = concat!(
-                "Add and return a child [`", stringify!([<Mjs $name:camel>]), "`] that inherits the ",
-                "`class_name` default class. MuJoCo copies the values of the class into the element ",
-                "at creation, so a class that\n",
-                "[`set_default`](crate::wrappers::mj_editing::SpecItem::set_default) assigns later ",
-                "leaves them unchanged.\n\n",
-                "# Note\n",
-                "MuJoCo ends the process when the allocation fails.\n\n",
-                "# Errors\n",
-                "Returns [`MjEditError::NotFound`] when the specification holds no `class_name` ",
-                "default class.\n\n",
-                "# Panics\n",
-                "When the `class_name` contains '\\0' characters, a panic occurs."
-            )]
-            #[deprecated(
-                since = "7.0.0",
-                note = "add the element to the body and call `FrameChild::with_frame`"
-            )]
-            pub fn [<add_ $name _with_class>](&mut self, class_name: &str)
-                -> Result<&mut [<Mjs $name:camel>], MjEditError>
-            {
-                let c_class_name = CString::new(class_name).unwrap();
-                // SAFETY: see above.
-                unsafe {
-                    let default = mjs_findDefault(self.owning_spec(), c_class_name.as_ptr());
-                    if default.is_null() {
-                        return Err(MjEditError::NotFound);
-                    }
-
-                    let body_ptr = mjs_getParent(self.element_mut_pointer());
-                    debug_assert!(!body_ptr.is_null(), "mjs_getParent returned null; frame has no parent body");
-                    let ptr = [<mjs_add $name:camel>](body_ptr, default);
-                    assert!(!ptr.is_null(),
-                        concat!("mjs_add", stringify!([<$name:camel>]), " returned null; allocation failed"));
-
-                    let set_result = mjs_setFrame((*ptr).element, self.ffi_mut());
-                    debug_assert_eq!(set_result, 0, "mjs_setFrame failed; element or frame is invalid");
-                    Ok([<Mjs $name:camel>]::from_ffi_ptr_mut(ptr).unwrap())
-                }
-            }
-        )*
-    }};
-}
-
-/// Generates both `add_$name` (panics, delegates to `try_`) and `try_add_$name` (returns
-/// `Result`) for elements whose `mjs_addXxx` function takes no default argument.
+/// Generates `add_$name` for elements whose `mjs_addXxx` function takes no default argument.
 macro_rules! add_x_method_no_default {
     ($($name:ident),*) => {paste::paste! {
         $(
@@ -492,30 +363,10 @@ macro_rules! add_x_method_no_default {
                 "# Note\n",
                 "MuJoCo ends the process when the allocation fails."
             )]
-            #[expect(deprecated, reason = "try_add_* keeps the implementation until it is removed")]
             pub fn [<add_ $name>](&mut self) -> &mut [<Mjs $name:camel>] {
-                self.[<try_add_ $name>]()
-                    .expect(concat!("mjs_add", stringify!([<$name:camel>]), " returned null; allocation failed"))
-            }
-
-            #[doc = concat!(
-                "Fallible version of [`Self::add_", stringify!($name), "`].\n\n",
-                "# Note\n\n",
-                "<div class=\"warning\">\n\n",
-                "`mjs_add", stringify!([<$name:camel>]), "` allocates with C++ `new`, which ends ",
-                "the process instead of returning null, so this never returns `Err`. Prefer ",
-                "[`Self::add_", stringify!($name), "`].\n\n",
-                "</div>\n\n",
-                "# Errors\n",
-                "Returns [`MjEditError::AllocationFailed`] when MuJoCo fails to allocate the element."
-            )]
-            #[deprecated(
-                since = "6.0.0",
-                note = "always returns Ok; use the panicking variant"
-            )]
-            pub fn [<try_add_ $name>](&mut self) -> Result<&mut [<Mjs $name:camel>], MjEditError> {
                 let ptr = unsafe { [<mjs_add $name:camel>](self.ffi.as_ptr()) };
-                unsafe { [<Mjs $name:camel>]::from_ffi_ptr_mut(ptr) }.ok_or(MjEditError::AllocationFailed)
+                unsafe { [<Mjs $name:camel>]::from_ffi_ptr_mut(ptr) }
+                    .expect(concat!("mjs_add", stringify!([<$name:camel>]), " must be non-null (allocation failed?)"))
             }
         )*
     }};

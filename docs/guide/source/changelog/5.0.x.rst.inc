@@ -161,7 +161,7 @@
 - Deprecated ``SpecItem::delete``
   due to it relying on **undefined behavior**.
   Users are expected to use
-  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>delete_element`
+  ``MjSpec::delete_element``
   instead.
 - Deprecated |mjs_tendon|'s ``try_wrap_site``, ``try_wrap_geom``, ``try_wrap_joint``, and
   ``try_wrap_pulley`` --- their ``MjEditError::AllocationFailed`` arm is unreachable and an
@@ -273,7 +273,7 @@ runtime.
     for named child lookup.
   - :docs-rs:`~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>id`
     for retrieving optional element IDs.
-  - :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>delete_element`
+  - ``delete_element``
     for deleting a spec element by its FFI pointer --- the sound replacement for the deprecated
     ``SpecItem::delete``.
 

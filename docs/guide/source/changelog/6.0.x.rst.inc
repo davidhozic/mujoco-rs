@@ -269,23 +269,23 @@
 .. rubric:: Deprecations
 
 - Deprecated |mj_spec|'s
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>delete_element`. Call
+  ``delete_element``. Call
   ``SpecObject::delete`` on the element handle instead.
 - Deprecated |mj_model|'s
-  :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>try_clone` --- its
-  :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>AllocationFailed` arm is
+  ``try_clone`` --- its
+  ``MjModelError::AllocationFailed`` arm is
   unreachable. Use ``clone`` instead.
 
-- Deprecated |mj_data|'s :docs-rs:`~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_clone`
+- Deprecated |mj_data|'s ``try_clone``
   --- its :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>AllocationFailed` arm is
   unreachable. Use ``clone`` instead.
 
 - Deprecated |mj_spec|'s
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_new`,
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_frame` on |mjs_body|
+  ``try_new``,
+  ``try_add_frame`` on |mjs_body|
   and |mjs_frame|, and every
   macro-generated ``try_add_*`` element constructor on |mj_spec|, |mjs_body| and |mjs_frame| ---
-  their :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>AllocationFailed` arm is
+  their ``MjEditError::AllocationFailed`` arm is
   unreachable. Use ``new`` and the
   panicking ``add_*`` methods instead.
   :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_add_default` and

@@ -303,8 +303,6 @@ impl std::error::Error for MjrContextError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjEditError {
-    /// MuJoCo failed to allocate the requested spec or model element.
-    AllocationFailed,
     /// A filesystem path argument contains invalid UTF-8.
     InvalidUtf8Path,
     /// MuJoCo failed to parse the XML (or other format) input.
@@ -354,7 +352,6 @@ pub enum MjEditError {
 impl fmt::Display for MjEditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AllocationFailed => write!(f, "MuJoCo failed to allocate the spec or model element"),
             Self::InvalidUtf8Path => write!(f, "path contains invalid UTF-8"),
             Self::ParseFailed(msg) => write!(f, "parse failed: {msg}"),
             Self::CompileFailed(msg) => write!(f, "compilation failed: {msg}"),
@@ -395,16 +392,7 @@ pub enum MjModelError {
     AssetLoadFailed(String),
     /// MuJoCo failed to save the model XML.
     SaveFailed(String),
-    /// MuJoCo failed to allocate the requested structure.
-    AllocationFailed,
-    /// The state source slice has the wrong length for the given spec.
-    StateSliceLengthMismatch {
-        /// Expected length.
-        expected: usize,
-        /// Actual length.
-        got: usize,
-    },
-    /// A vector has the wrong length for the model layout.
+    /// A slice or vector has the wrong length.
     LengthMismatch {
         /// Descriptive name of the parameter.
         name: &'static str,
@@ -454,10 +442,6 @@ impl fmt::Display for MjModelError {
             Self::LoadFailed(msg) => write!(f, "model load failed: {msg}"),
             Self::SaveFailed(msg) => write!(f, "model save failed: {msg}"),
             Self::AssetLoadFailed(msg) => write!(f, "asset load failed: {msg}"),
-            Self::AllocationFailed => write!(f, "MuJoCo failed to allocate the requested structure"),
-            Self::StateSliceLengthMismatch { expected, got } => {
-                write!(f, "state slice length mismatch: expected {expected}, got {got}")
-            }
             Self::LengthMismatch { name, expected, got } => {
                 write!(f, "{name} has wrong length: expected {expected}, got {got}")
             }
@@ -506,27 +490,21 @@ impl From<MjVfsError> for MjModelError {
 pub enum MjVfsError {
     /// A file with the same name already exists in the VFS.
     AlreadyExists,
-    /// MuJoCo failed to load the file or register the buffer.
-    LoadFailed,
     /// The specified file was not found in the VFS.
     NotFound,
     /// The provided path contains invalid UTF-8.
     InvalidUtf8Path,
     /// The buffer length exceeds `i32::MAX` bytes.
     BufferTooLarge,
-    /// An unrecognized MuJoCo return code.
-    Unknown(i32),
 }
 
 impl fmt::Display for MjVfsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AlreadyExists => write!(f, "file already exists in VFS"),
-            Self::LoadFailed => write!(f, "failed to load file into VFS"),
             Self::NotFound => write!(f, "file not found in VFS"),
             Self::InvalidUtf8Path => write!(f, "path contains invalid UTF-8"),
             Self::BufferTooLarge => write!(f, "buffer length exceeds i32::MAX bytes"),
-            Self::Unknown(code) => write!(f, "unknown VFS error (code {code})"),
         }
     }
 }
@@ -619,8 +597,6 @@ pub enum GlInitError {
     WindowHandle(String),
     /// OpenGL context creation failed. Wraps [`glutin::error::Error`].
     ContextCreation(glutin::error::Error),
-    /// Window surface attributes could not be constructed.
-    SurfaceAttributes(String),
     /// Rendering surface creation failed. Wraps [`glutin::error::Error`].
     SurfaceCreation(glutin::error::Error),
     /// Making the GL context current on the surface failed. Wraps [`glutin::error::Error`].
@@ -635,7 +611,6 @@ impl fmt::Display for GlInitError {
             Self::NoWindow => write!(f, "display builder did not create a window"),
             Self::WindowHandle(e) => write!(f, "failed to obtain window handle: {e}"),
             Self::ContextCreation(_) => write!(f, "GL context creation failed"),
-            Self::SurfaceAttributes(e) => write!(f, "failed to build surface attributes: {e}"),
             Self::SurfaceCreation(_) => write!(f, "window surface creation failed"),
             Self::MakeCurrent(_) => write!(f, "failed to make GL context current"),
         }

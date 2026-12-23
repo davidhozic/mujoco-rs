@@ -144,7 +144,7 @@ impl ApplicationHandler for RenderBase {
             // Build surface attributes
             let attrs = window
                 .build_surface_attributes(SurfaceAttributesBuilder::<WindowSurface>::new())
-                .map_err(|e| GlInitError::SurfaceAttributes(e.to_string()))?;
+                .map_err(|e| GlInitError::WindowHandle(e.to_string()))?;
 
             let gl_surface = unsafe {
                 gl_display

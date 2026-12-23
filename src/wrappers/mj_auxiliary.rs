@@ -96,14 +96,12 @@ impl MjVfs {
         }
     }
 
-    /// Adds a file from disk to the virtual file system, searching in `directory`.
+    /// Adds a file from disk to the virtual file system, searching in `directory`. 
     /// # Returns
     /// `Ok(())` on success.
     /// # Errors
     /// - [`MjVfsError::InvalidUtf8Path`] if `directory` or `filename` contains invalid UTF-8.
     /// - [`MjVfsError::AlreadyExists`] if a file with the same name already exists in the VFS.
-    /// - [`MjVfsError::LoadFailed`] if the file could not be loaded.
-    /// - [`MjVfsError::Unknown`] for unrecognized MuJoCo return codes.
     /// # Panics
     /// When `directory` or `filename` contain interior `\0` characters.
     pub fn add_file_from<T: AsRef<Path>, U: AsRef<Path>>(&mut self, directory: T, filename: U) -> Result<(), MjVfsError> {
@@ -129,8 +127,6 @@ impl MjVfs {
     /// # Errors
     /// - [`MjVfsError::InvalidUtf8Path`] if `filename` contains invalid UTF-8.
     /// - [`MjVfsError::AlreadyExists`] if a file with the same name already exists in the VFS.
-    /// - [`MjVfsError::LoadFailed`] if the file could not be loaded.
-    /// - [`MjVfsError::Unknown`] for unrecognized MuJoCo return codes.
     /// # Panics
     /// When `filename` contains interior `\0` characters.
     pub fn add_file<T: AsRef<Path>>(&mut self, filename: T) -> Result<(), MjVfsError> {
@@ -152,9 +148,7 @@ impl MjVfs {
     /// # Errors
     /// - [`MjVfsError::InvalidUtf8Path`] if `filename` contains invalid UTF-8.
     /// - [`MjVfsError::AlreadyExists`] if a file with the same name already exists in the VFS.
-    /// - [`MjVfsError::LoadFailed`] if MuJoCo fails to register the buffer.
     /// - [`MjVfsError::BufferTooLarge`] if `buffer` exceeds `i32::MAX` bytes.
-    /// - [`MjVfsError::Unknown`] for unrecognized MuJoCo return codes.
     /// # Panics
     /// When the `filename` contains interior `\0` characters.
     pub fn add_from_buffer<T: AsRef<Path>>(&mut self, filename: T, buffer: &[u8]) -> Result<(), MjVfsError> {
@@ -176,7 +170,6 @@ impl MjVfs {
     /// # Errors
     /// - [`MjVfsError::InvalidUtf8Path`] if `filename` contains invalid UTF-8.
     /// - [`MjVfsError::NotFound`] if the file doesn't exist.
-    /// - [`MjVfsError::Unknown`] for unrecognized MuJoCo return codes.
     /// # Panics
     /// When the `filename` contains interior `\0` characters.
     pub fn delete_file<T: AsRef<Path>>(&mut self, filename: T) -> Result<(), MjVfsError> {
@@ -294,8 +287,7 @@ impl MjVfs {
         match result {
             0 => Ok(()),
             2 => Err(MjVfsError::AlreadyExists),
-            -1 => Err(MjVfsError::LoadFailed),
-            code => Err(MjVfsError::Unknown(code))
+            code => unreachable!("MuJoCo returned the unexpected code {code}")
         }
     }
 
@@ -303,7 +295,7 @@ impl MjVfs {
         match result {
             0 => Ok(()),
             -1 => Err(MjVfsError::NotFound),
-            code => Err(MjVfsError::Unknown(code))
+            code => unreachable!("MuJoCo returned the unexpected code {code}")
         }
     }
 
