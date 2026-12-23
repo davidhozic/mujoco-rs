@@ -125,22 +125,24 @@ writable_tables! {
     cam_mode,              cam_projection,        cam_output,            light_mode,
     light_type,            light_castshadow,      light_active,          flex_contype,
     flex_conaffinity,      flex_priority,         flex_selfcollide,      flex_activelayers,
-    flex_adhesionside,     flex_ipc,              flex_cellempty,        geom_castshadow,
-    tendon_tensionref,     flex_group,            flex_edgeequality,     flexedge_rigid,
-    flex_flatskin,         skin_group,            tex_colorspace,        tex_data,
-    mat_texuniform,        pair_signature,        exclude_signature,     eq_active0,
-    tendon_group,          tendon_limited,        tendon_actfrclimited,  actuator_actlimited,
-    actuator_actearly,     actuator_group,        actuator_forcelimited, actuator_ctrllimited,
-    sensor_datatype,       sensor_needstage,      bvh_depth,             oct_depth
+    flex_adhesionside,     flex_ipc,              flex_cellempty,        flex_cagediag,
+    geom_castshadow,       tendon_tensionref,     flex_group,            flex_edgeequality,
+    flexedge_rigid,        flex_flatskin,         skin_group,            tex_colorspace,
+    tex_data,              mat_texuniform,        pair_signature,        exclude_signature,
+    eq_active0,            tendon_group,          tendon_limited,        tendon_actfrclimited,
+    actuator_actlimited,   actuator_actearly,     actuator_group,        actuator_forcelimited,
+    actuator_ctrllimited,  sensor_datatype,       sensor_needstage,      bvh_depth,
+    oct_depth
 }
 
-/// Reports whether `field` is a name field, a path field, the buffer size, a hull or tree
-/// table, or a value that `set_const` derives from floats, which the layout leaves out.
+/// Reports whether `field` is a name field, a path field, the text content, the buffer size, a polygon table, a hull or
+/// tree field, or a value that `set_const` derives from floats, which the layout leaves out.
 fn is_left_out_field(field: &str) -> bool {
     field.starts_with("name_") || field.ends_with("_pathadr")
-        || matches!(field, "names" | "names_map" | "nnames" | "paths" | "npaths" | "nbuffer")
+        || matches!(field, "names" | "names_map" | "text_data" | "nnames" | "paths" | "npaths" | "nbuffer")
         || field == "tex_contenttypeadr"
-        || matches!(field, "mesh_extrema" | "mesh_polyvert" | "mesh_polymap")
+        || field == "mesh_extrema" || field.starts_with("mesh_poly")
+        || matches!(field, "npolygonmax" | "nmeshdegmax")
         || matches!(field, "bvh_child" | "bvh_nodeid" | "oct_child" | "noct" | "mesh_octadr" | "mesh_octnum")
         || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple" | "flex_centered")
         || matches!(field, "mesh_face" | "mesh_facenormal" | "mesh_facetexcoord" | "mesh_graph")
@@ -182,7 +184,7 @@ fn header_fields() -> (BTreeSet<String>, BTreeSet<String>) {
 /* Tests. */
 
 /// The layout names every size of the header, and every non-float table that no safe accessor
-/// writes, apart from the name, path, buffer size, hull and tree fields and the values that
+/// writes, apart from the name, path, text, buffer size, hull and tree fields and the values that
 /// `set_const` derives from floats.
 #[test]
 fn test_the_layout_covers_the_header() {
@@ -199,12 +201,13 @@ fn test_the_layout_covers_the_header() {
     assert_eq!(&compared | &writable, tables);
 }
 
-/// A model that differs from the base only in floats, names, the mesh hull and tree, and safely
+/// A model that differs from the base only in floats, names, text, the mesh hull and tree, and safely
 /// written tables passes every gate.
 #[test]
 fn test_every_gate_accepts_a_safe_write() {
     let base = base();
-    let mut edited = MjModel::from_xml_string(&moved_mesh_xml().replace("trunk", "a_longer_trunk")).unwrap();
+    let mut edited = MjModel::from_xml_string(&moved_mesh_xml().replace("trunk", "a_longer_trunk")
+        .replace("hello", "world")).unwrap();
     assert_ne!(base.ffi().nbuffer, edited.ffi().nbuffer, "the rename must change the buffer size");
     reverse_writable_tables(&mut edited);
     edited.geom_size_mut().iter_mut().flatten().for_each(|size| *size *= 2.0);
@@ -304,7 +307,18 @@ fn test_the_asset_gate_refuses_a_mesh() {
     assert!(!base.is_compatible_with_model(&other));
 }
 
-/// A moved mesh vertex changes the face and hull content only, which every gate accepts.
+/// An extra geom changes the tree of its body, which the asset gate does not compare.
+#[test]
+fn test_the_asset_gate_accepts_an_extra_geom() {
+    let base = base();
+    let other = MjModel::from_xml_string(
+        &BASE_XML.replace("<site name='s_trunk'/>", "<site name='s_trunk'/><geom size='.1'/>")
+    ).unwrap();
+    assert!(base.is_asset_compatible_with_model(&other));
+    assert!(!base.is_compatible_with_model(&other));
+}
+
+/// A moved mesh vertex changes the face, polygon table and hull content only, which every gate accepts.
 #[test]
 fn test_every_gate_accepts_a_moved_vertex() {
     let xml = |vertex: &str| format!("<mujoco><asset><mesh name='m' vertex='0 0 0  1 0 0  0 1 0  0 0 1  \
