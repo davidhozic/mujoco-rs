@@ -220,8 +220,7 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
                     ui, "Sleep Tol", &mut options.sleep_tolerance, 1e-8,
                     0.0..=f64::INFINITY
                 );
-                name_scalar_row(ui, "SDF Iter", &mut options.sdf_iterations, 1.0, 1..=i32::MAX);
-                name_scalar_row(ui, "SDF Init", &mut options.sdf_initpoints, 1.0, 0..=i32::MAX);
+                name_scalar_row(ui, "SDF Iter", &mut options.sdf_iterations, 1.0, 0..=3);
             });
         });
 

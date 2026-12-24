@@ -15,6 +15,7 @@ use std::fmt;
 use std::io;
 
 use crate::wrappers::mj_model::{MjModelLayout, MjtGeomBase, MjtObjBase};
+use crate::mujoco_c::mjMINVAL;
 
 /// Errors that can occur in [`MjData`](crate::wrappers::mj_data::MjData) physics data
 /// and Jacobian operations.
@@ -213,6 +214,8 @@ pub enum MjSceneError {
     NonAsciiLabel,
     /// An integer value does not correspond to any known camera type variant.
     InvalidCameraType(i32),
+    /// The model scaling of a scene is below `mjMINVAL`.
+    ScaleTooSmall,
 }
 
 impl fmt::Display for MjSceneError {
@@ -257,6 +260,7 @@ impl fmt::Display for MjSceneError {
             Self::InvalidCameraType(raw) => {
                 write!(f, "unknown camera type {raw}")
             }
+            Self::ScaleTooSmall => write!(f, "scene scale is below {mjMINVAL:e}"),
         }
     }
 }

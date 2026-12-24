@@ -1191,6 +1191,14 @@ impl MjvScene {
     }
 }
 
+/// Rejects a scene scale that MuJoCo refuses when it converts from room to model space.
+fn check_scale(scale: f32) -> Result<(), MjSceneError> {
+    // NaN passes, because MuJoCo accepts it.
+    if f64::from(scale) < mjMINVAL {
+        return Err(MjSceneError::ScaleTooSmall);
+    }
+    Ok(())
+}
 
 /// Public API getters / setters / builders.
 impl MjvScene {
@@ -1215,7 +1223,7 @@ impl MjvScene {
     ]}
 
     getter_setter! {with, get, set, [
-        [ffi, ffi_mut] scale: f32; "model scaling.";
+        [ffi, ffi_mut] scale: f32 { check_scale, "[`MjSceneError::ScaleTooSmall`] when the scale is below `mjMINVAL`" } => MjSceneError; "model scaling.";
         [ffi, ffi_mut] framewidth: i32; "frame pixel width; 0: disable framing.";
     ]}
 

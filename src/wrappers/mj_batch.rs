@@ -439,6 +439,7 @@ impl MjBatch {
         // compare them and stops the process when they are not equal in value.
         let sizes = |m: &mjModel| [
             m.nnames, m.npaths, m.noct, m.ngravcomp, m.nbuffer, m.npolygonmax, m.nmeshdegmax,
+            m.nmeshhullvert, m.nmeshhullblk,
         ];
         if self.layout != *model.layout() || sizes(source) != sizes(destination) {
             return Err(MjBatchError::IncompatibleModel {

@@ -73,7 +73,7 @@ Removed deprecated methods and error variants
      - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>new`
    * - ``MjSpec::delete_element(element)``
      - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecObject::<method>delete` on the element
-   * - ``try_add_*`` of ``MjSpec`` and ``MjsBody``
+   * - ``try_add_*`` of ``MjSpec`` and ``MjsBody``, except ``try_add_default`` and ``try_add_flexcomp``
      - ``add_*``, for example :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>add_geom`
    * - ``MjsFrame::add_*``, ``MjsFrame::try_add_*``
      - ``add_*`` of the parent body, then
@@ -119,6 +119,23 @@ instead of panicking when any of the input texts are non-ASCII or contain DEL.
 
     // After
     context.overlay(font, gridpos, viewport, "text", None)?;
+
+
+.. _migrate_8_0_scene_scale:
+
+Scene scale errors
+------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>set_scale` now returns a ``Result``.
+It returns an error for a scale below ``1e-15``.
+
+.. code-block:: rust
+
+    // Before
+    scene.set_scale(2.0);
+
+    // After
+    scene.set_scale(2.0)?;
 
 
 .. _migrate_8_0_prelude:

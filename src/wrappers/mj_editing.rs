@@ -2973,7 +2973,7 @@ mod tests {
     #[test]
     fn test_activate_plugin() {
         use crate::wrappers::mj_plugin::load_all_plugin_libraries;
-        const PLUGIN: &str = "mujoco.elasticity.cable";
+        const PLUGIN: &str = "mujoco.pid";
 
         let mut spec = MjSpec::new();
         assert_eq!(spec.activate_plugin("not.a.plugin"), Err(MjEditError::NotFound));

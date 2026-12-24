@@ -61,6 +61,8 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>overlay` now returns a ``Result``.
   For a text that is not ASCII or that contains DEL, it returns
   :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NonAsciiText` :sup:`new` instead of a panic.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>set_scale` now returns a ``Result``.
+  See :ref:`the migration guide <migrate_8_0_scene_scale>`.
 
 .. rubric:: Deprecations
 
@@ -108,6 +110,12 @@
   - :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>set_aux` returns
     :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NoAuxBuffer` :sup:`new` when the buffer
     with given index does not exist.
+  - ``MjvScene::set_scale`` returns
+    :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>ScaleTooSmall` :sup:`new` for a scale
+    below ``1e-15``.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>copy_model_into` returns
+    :docs-rs:`~~mujoco_rs::error::<enum>MjBatchError::<variant>IncompatibleModel` also for a model with
+    different convex hull sizes.
 
 - The following functions now panic on invalid input instead of letting MuJoCo stop the process (i.e., explicit checks were added):
 
@@ -150,6 +158,7 @@
 *Viewer*
 
 - The physics panel can now select the friction mixing rule and the solver parameter mixing rule.
+- The physics panel now accepts ``0`` to ``3`` for "SDF Iter" and no longer shows "SDF Init", which MuJoCo ignores.
 
 .. rubric:: Bug fixes
 
