@@ -424,6 +424,10 @@ impl MjBatch {
     /// Copies the model of `index`-th simulation, with its per-simulation fields, into `model`.
     /// Wraps [`mjb_getModel`].
     ///
+    /// # Note
+    /// Assets (meshes, height fields, textures and skins), `vis` and `stat` are not copied.
+    /// Pass a clone of the model that created the batch to get a complete model.
+    ///
     /// # Errors
     /// Returns [`MjBatchError::IncompatibleModel`] if `model` is not compatible with the batch's
     /// model.
@@ -448,10 +452,7 @@ impl MjBatch {
             });
         }
 
-        // SAFETY: handle is always valid while MjBatch is alive, `index < num_sim` and `num_sim`
-        //         fits in an `int` (checked at construction), and `model` has the batch's layout,
-        //         which the copy keeps. `mjb_getModel` only reads the batch, under its internal
-        //         mutex.
+        // SAFETY: handle is always valid while MjBatch is alive. `index` is checked above.
         unsafe {
             mjb_getModel(self.handle.as_ptr(), index as i32, model.ffi_mut());
         }
