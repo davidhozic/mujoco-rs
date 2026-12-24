@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use mujoco_rs::viewer::MjViewer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 

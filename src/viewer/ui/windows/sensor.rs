@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex};
 use egui_winit::egui;
 use egui::RichText;
 
+use crate::wrappers::mj_model::{
+    MjModel, MjtObjBase, MjtJoint, MjtBias, MjtWrap, MjtConDataField, MjtRayDataField, MjtSensor,
+};
 use crate::viewer::ui::widget_extras::{DEFAULT_WIDGETS_PER_ELEMENT, SearchBar, WidgetPage};
-use crate::wrappers::mj_model::{MjModel, MjtObjBase, MjtJoint, MjtBias, MjtWrap};
-use crate::wrappers::{MjtConDataField, MjtRayDataField, MjtSensor};
 use crate::viewer::ui::{MAIN_FONT, SECONDARY_FONT};
 use crate::wrappers::mj_primitive::MjtNum;
 use crate::viewer::ViewerSharedState;

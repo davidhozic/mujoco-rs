@@ -121,6 +121,7 @@ generated view still support mutation, but only through
 
 .. code-block:: rust
 
+    use mujoco_rs::wrappers::mj_model::MjtDyn;
     use mujoco_rs::prelude::*;
 
     fn main() {

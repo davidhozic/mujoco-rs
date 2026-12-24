@@ -15,8 +15,11 @@
 //! calling [`MjRenderer::render`].  The output PNGs are written to `./output_renderer_asset_reupload/`.
 use std::fs;
 
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase, MjtTexture, MjtTextureRoleBase};
+use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse};
 use mujoco_rs::renderer::MjRenderer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 /// Width and height of the 2-D texture in pixels.

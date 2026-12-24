@@ -336,9 +336,10 @@ impl Drop for MjVfs {
 
 #[cfg(test)]
 mod tests {
-    use crate::wrappers::MjModel;
-    use super::*;
     use std::fs;
+
+    use crate::wrappers::mj_model::MjModel;
+    use super::*;
 
     const RAW_FILE_DATA: &str = "
 <mujoco>

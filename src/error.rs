@@ -7,7 +7,7 @@
 //! - [`MjModelError`] - model loading, saving, and state operations (`MjModel`).
 //! - [`MjVfsError`] - virtual file system operations (`MjVfs`).
 //! - [`MjPluginError`] - plugin library loading operations.
-//! - [`MjBatchError`] - batched simulation operations ([`MjBatch`](crate::wrappers::MjBatch)).
+//! - [`MjBatchError`] - batched simulation operations ([`MjBatch`](crate::wrappers::mj_batch::MjBatch)).
 //! - [`GlInitError`] - OpenGL / window initialization (feature-gated).
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::io;
 
 use crate::wrappers::mj_model::{MjModelLayout, MjtGeomBase, MjtObjBase};
 
-/// Errors that can occur in [`MjData`](crate::wrappers::MjData) physics data
+/// Errors that can occur in [`MjData`](crate::wrappers::mj_data::MjData) physics data
 /// and Jacobian operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -85,7 +85,7 @@ pub enum MjDataError {
     },
     /// A history buffer cursor in the written state is outside its valid range.
     ///
-    /// [`MjData::set_state`](crate::wrappers::MjData::set_state) rejects the write and leaves
+    /// [`MjData::set_state`](crate::wrappers::mj_data::MjData::set_state) rejects the write and leaves
     /// the history buffer unchanged.
     InvalidHistoryCursor {
         /// `"actuator"` or `"sensor"`.
@@ -163,19 +163,20 @@ impl std::error::Error for MjDataError {}
 
 
 /// Errors that can occur in 3-D scene and visualization operations
-/// ([`MjvScene`](crate::wrappers::MjvScene)).
+/// ([`MjvScene`](crate::wrappers::mj_visualization::MjvScene)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjSceneError {
     /// No more space is available for new geoms in the scene.
     ///
     /// Increase the `max_geom` capacity passed to
-    /// [`MjvScene::new`](crate::wrappers::MjvScene::new).
+    /// [`MjvScene::new`](crate::wrappers::mj_visualization::MjvScene::new).
     SceneFull {
         /// The current maximum geom capacity of the scene.
         capacity: i32,
     },
-    /// A string label exceeds the fixed-size label buffer of an [`MjvGeom`](crate::wrappers::MjvGeom).
+    /// A string label exceeds the fixed-size label buffer of an
+    /// [`MjvGeom`](crate::wrappers::mj_visualization::MjvGeom).
     LabelTooLong {
         /// Length of the label in bytes.
         len: usize,
@@ -263,7 +264,7 @@ impl fmt::Display for MjSceneError {
 impl std::error::Error for MjSceneError {}
 
 
-/// Errors that can occur in GPU rendering-context ([`MjrContext`](crate::wrappers::MjrContext)) operations.
+/// Errors that can occur in GPU rendering-context ([`MjrContext`](crate::wrappers::mj_rendering::MjrContext)) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjrContextError {
@@ -409,7 +410,7 @@ impl fmt::Display for MjEditError {
 impl std::error::Error for MjEditError {}
 
 
-/// Errors that can occur in [`MjModel`](crate::wrappers::MjModel) operations.
+/// Errors that can occur in [`MjModel`](crate::wrappers::mj_model::MjModel) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjModelError {
@@ -417,7 +418,7 @@ pub enum MjModelError {
     InvalidUtf8Path,
     /// MuJoCo failed to load the model from a file, string, or buffer.
     LoadFailed(String),
-    /// MuJoCo failed to load an asset of an already constructed [`MjModel`](crate::wrappers::MjModel).
+    /// MuJoCo failed to load an asset of an already constructed [`MjModel`](crate::wrappers::mj_model::MjModel).
     AssetLoadFailed(String),
     /// MuJoCo failed to save the model XML.
     SaveFailed(String),
@@ -513,7 +514,7 @@ impl From<MjVfsError> for MjModelError {
 }
 
 
-/// Errors that can occur in virtual file system ([`MjVfs`](crate::wrappers::MjVfs)) operations.
+/// Errors that can occur in virtual file system ([`MjVfs`](crate::wrappers::mj_auxiliary::MjVfs)) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjVfsError {
@@ -562,7 +563,7 @@ impl fmt::Display for MjPluginError {
 
 impl std::error::Error for MjPluginError {}
 
-/// Errors that can occur in batched simulation ([`MjBatch`](crate::wrappers::MjBatch)) operations.
+/// Errors that can occur in batched simulation ([`MjBatch`](crate::wrappers::mj_batch::MjBatch)) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjBatchError {
@@ -575,13 +576,13 @@ pub enum MjBatchError {
         /// Layout of the data's model.
         destination: Arc<MjModelLayout>,
     },
-    /// The name is not an [`MjData`](crate::wrappers::MjData) field that the batch can output.
+    /// The name is not an [`MjData`](crate::wrappers::mj_data::MjData) field that the batch can output.
     /// Carries the name.
     InvalidOutput(String),
-    /// The name is not an [`MjModel`](crate::wrappers::MjModel) field that the batch can expand.
+    /// The name is not an [`MjModel`](crate::wrappers::mj_model::MjModel) field that the batch can expand.
     /// Carries the name.
     InvalidExpand(String),
-    /// The name is not an expanded [`MjModel`](crate::wrappers::MjModel) field of the batch.
+    /// The name is not an expanded [`MjModel`](crate::wrappers::mj_model::MjModel) field of the batch.
     /// Carries the name.
     NotExpanded(String),
     /// The requested element type does not match the elements of the field.

@@ -55,8 +55,9 @@ still ends the process to adhere to MuJoCo's error assumptions, thus avoiding po
 An example (using the `env_logger <https://docs.rs/env_logger/0.11.11/env_logger/>`__ backend):
 
 .. code-block:: rust
-    :emphasize-lines: 5-6
+    :emphasize-lines: 6-7
 
+    use mujoco_rs::wrappers::mj_logging::log_warning;
     use mujoco_rs::prelude::*;
 
     fn main() {
@@ -127,9 +128,10 @@ because the :docs-rs:`~mujoco_rs::logging::<fn>set_log_handler` does it automati
 All ``log_`` function calls (and internal MuJoCo calls) will now be redirected to the handler:
 
 .. code-block:: rust
-    :emphasize-lines: 8-9
+    :emphasize-lines: 9-10
 
-    use mujoco_rs::prelude::*;
+    use mujoco_rs::wrappers::mj_logging::{MjLogMessage, log_warning};
+    use mujoco_rs::logging::set_log_handler;
 
     fn handler(message: &MjLogMessage) {
         println!("{:?}: {}", message.level(), message.subject());

@@ -864,6 +864,7 @@ impl MjViewer {
     ///
     /// # Example
     /// ```no_run
+    /// # use mujoco_rs::wrappers::mj_model::MjtGeom;
     /// # use mujoco_rs::viewer::MjViewer;
     /// # use mujoco_rs::prelude::*;
     /// # let model = MjModel::from_xml_string("<mujoco/>").unwrap();
@@ -2170,7 +2171,7 @@ bitflags! {
 
 #[cfg(test)]
 mod tests {
-    use crate::wrappers::{MjSpec, SpecItem, mj_editing::MjtEmbed};
+    use crate::wrappers::mj_editing::{MjSpec, SpecItem, MjtEmbed};
 
     use super::*;
 

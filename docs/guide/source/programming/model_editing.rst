@@ -91,8 +91,9 @@ To mutably access the specification's world body, we can use the
 We can now add our ball's body, geom and joint like so:
 
 .. code-block:: rust
-    :emphasize-lines: 7-17
+    :emphasize-lines: 8-18
 
+    use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
     use mujoco_rs::prelude::*;
 
     fn main() {
@@ -134,8 +135,9 @@ We can now add our ball's body, geom and joint like so:
 Finally, we can now add the base plane, like so:
 
 .. code-block:: rust
-    :emphasize-lines: 19-22
+    :emphasize-lines: 20-23
 
+    use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
     use mujoco_rs::prelude::*;
 
     fn main() {
@@ -170,8 +172,9 @@ The specification can also be saved to an MJCF (XML) file. By default (compiler 
 model was not compiled (``compile()``):
 
 .. code-block:: rust
-    :emphasize-lines: 24-28
+    :emphasize-lines: 25-29
 
+    use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
     use mujoco_rs::prelude::*;
 
     fn main() {
@@ -258,9 +261,9 @@ Sending a |mj_spec| to another thread does not compile:
 .. code-block:: text
 
     error[E0277]: `NonNull<mjSpec_>` cannot be sent between threads safely
-    note: required because it appears within the type `mujoco_rs::wrappers::MjSpec`
+    note: required because it appears within the type `mujoco_rs::prelude::MjSpec`
 
-When the conditions above hold, wrap the specification via
+When none of situations above apply, wrap the specification via
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>into_sendable`:
 
 .. code-block:: rust
@@ -560,7 +563,7 @@ Existing elements can be looked up by name. |mj_spec| exposes a finder method (a
 a body of its subtree is found with
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>child` /
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>child_mut`.
-The search is recursive, and it returns the body itself when its own name matches.
+The search is recursive. It does not match the body itself, except for the world body.
 Every finder returns an ``Option`` that is ``None`` when no element with that name exists.
 
 After compilation, an element's numeric id in the resulting |mj_model| can be retrieved with
@@ -644,8 +647,9 @@ chainable ``with_*`` builder methods (which take the inner value and wrap option
 
 .. code-block:: rust
 
-    use mujoco_rs::prelude::*;
     use mujoco_rs::wrappers::mj_editing::DcMotorConfig;
+    use mujoco_rs::wrappers::mj_model::MjtTrn;
+    use mujoco_rs::prelude::*;
 
     fn main() {
         let mut spec = MjSpec::new();
@@ -687,6 +691,7 @@ returns the created |mjs_flex|, which can be tweaked further (for example its se
 
 .. code-block:: rust
 
+    use mujoco_rs::wrappers::mj_editing::MjFlexcompConfig;
     use mujoco_rs::prelude::*;
 
     fn main() {

@@ -1,7 +1,10 @@
 //! Comprehensive Miri test for `mujoco-rs`.
-use mujoco_rs::wrappers::{MjModel, MjData, MjtObjBase, MjtGeomBase, MjtJoint, MjtTrn, MjtSensor};
-use mujoco_rs::wrappers::mj_editing::MjtLimited;
+use mujoco_rs::wrappers::mj_model::{
+    MjModel, MjtObjBase, MjtGeomBase, MjtJoint, MjtTrn, MjtSensor,
+};
 use mujoco_rs::prelude::{MjSpec, SpecElement, SpecItem};
+use mujoco_rs::wrappers::mj_editing::MjtLimited;
+use mujoco_rs::wrappers::mj_data::MjData;
 use mujoco_rs::mujoco_c::mjtState;
 use mujoco_rs::wrappers::fun::*;
 
@@ -150,7 +153,7 @@ fn test_inverse_dynamics_and_state<'a>(model: &'a MjModel, data: &mut MjData<&'a
 
 fn test_vfs_raycasting<'a>(_model: &'a MjModel, data: &mut MjData<&'a MjModel>) {
     log::info!("Testing VFS and raycasting...");
-    use mujoco_rs::wrappers::MjVfs;
+    use mujoco_rs::wrappers::mj_auxiliary::MjVfs;
     let mut vfs = MjVfs::new();
     let xml_content = "<mujoco><worldbody/></mujoco>";
     vfs.add_from_buffer("dummy.xml", xml_content.as_bytes()).expect("Failed to add file to VFS");
@@ -164,9 +167,10 @@ fn test_vfs_raycasting<'a>(_model: &'a MjModel, data: &mut MjData<&'a MjModel>) 
 
 fn test_renderer<'a>(model: &'a MjModel, data: &mut MjData<&'a MjModel>) {
     log::info!("Testing Renderer...");
-    use mujoco_rs::renderer::MjRenderer;
-    use mujoco_rs::wrappers::MjtFontScale;
     use std::panic::AssertUnwindSafe;
+
+    use mujoco_rs::wrappers::mj_rendering::MjtFontScale;
+    use mujoco_rs::renderer::MjRenderer;
 
     // Use catch_unwind because glutin's EGL query can panic in Miri environment
     let res = std::panic::catch_unwind(AssertUnwindSafe(|| {

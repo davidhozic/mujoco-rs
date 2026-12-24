@@ -2394,8 +2394,8 @@ info_with_view!(Data, tendon,
 // The loop indices are needed for FFI pointer arithmetic (e.g. `ptr.add(i * stride + j)`).
 #[allow(clippy::needless_range_loop)]
 mod test {
+    use crate::wrappers::mj_editing::MjSpec;
     use crate::assert_relative_eq;
-    use crate::prelude::*;
     use super::*;
 
     const MODEL: &str = "

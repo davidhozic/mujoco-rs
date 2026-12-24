@@ -119,3 +119,77 @@ instead of panicking when any of the input texts are non-ASCII or contain DEL.
 
     // After
     context.overlay(font, gridpos, viewport, "text", None)?;
+
+
+.. _migrate_8_0_prelude:
+
+Smaller prelude and ``wrappers`` exports
+----------------------------------------
+:docs-rs:`mujoco_rs::prelude` now only includes the more commonly used items, while the rest are deprecated
+and will not be available for from-prelude imports in a future version of MuJoCo-rs.
+You should import these directly from their respective modules.
+
+Additionally, all re-exports inside :docs-rs:`mujoco_rs::wrappers` are now also deprecated.
+In future MuJoCo-rs versions, nothing will be directly re-exported inside :docs-rs:`mujoco_rs::wrappers`, thus
+you should update your code to import either from the prelude or directly from respective wrapper modules.
+
+.. code-block:: rust
+
+    // Before
+    use mujoco_rs::wrappers::{MjModel, MjData};
+
+    // After
+    use mujoco_rs::prelude::{MjModel, MjData};
+
+.. code-block:: rust
+
+    // Before
+    use mujoco_rs::prelude::*;
+    fn print_qpos(view: &MjJointDataView) { println!("{:?}", &view.qpos[..]); }
+
+    // After
+    use mujoco_rs::wrappers::mj_data::MjJointDataView;
+    use mujoco_rs::prelude::*;
+    fn print_qpos(view: &MjJointDataView) { println!("{:?}", &view.qpos[..]); }
+
+
+Due to Rust's limits, we can't deprecate imports without causing breaking changes.
+Specifically, the following circumstances will now result in a compiler error:
+
+- Using a deprecated name while its owning module is also glob-imported. The name is then ambiguous.
+
+  .. code-block:: rust
+
+      // Before
+      use mujoco_rs::wrappers::mj_data::*;
+      use mujoco_rs::prelude::*;
+      let kind = MjtConstraint::mjCNSTR_EQUALITY;  // error: `MjtConstraint` is ambiguous
+
+      // After
+      use mujoco_rs::wrappers::mj_data::MjtConstraint;
+      use mujoco_rs::prelude::*;
+      let kind = MjtConstraint::mjCNSTR_EQUALITY;
+
+- Using ``MjModel``, ``MjData`` or ``MjSpec`` while both :docs-rs:`mujoco_rs::wrappers` and the prelude are
+  glob-imported. Remove the glob import of :docs-rs:`mujoco_rs::wrappers`:
+
+  .. code-block:: rust
+
+      // Before
+      use mujoco_rs::wrappers::*;
+      use mujoco_rs::prelude::*;
+      let model = MjModel::from_xml("model.xml").unwrap();  // error: `MjModel` is ambiguous
+
+      // After
+      use mujoco_rs::prelude::*;
+      let model = MjModel::from_xml("model.xml").unwrap();
+
+- Importing the variants of an enum through its deprecated path. Use the path of the owning module:
+
+  .. code-block:: rust
+
+      // Before
+      use mujoco_rs::prelude::MjVfsError::*;  // error: unresolved import
+
+      // After
+      use mujoco_rs::error::MjVfsError::*;

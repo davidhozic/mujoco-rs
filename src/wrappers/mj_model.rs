@@ -2416,10 +2416,11 @@ info_with_view!(Model, key,
 
 #[cfg(test)]
 mod tests {
-    use crate::{assert_relative_eq, wrappers::{MjSpec, SpecItem, mj_editing::MjtEmbed}};
-
-    use super::*;
     use std::fs;
+
+    use crate::wrappers::mj_editing::{MjSpec, SpecItem, MjtEmbed};
+    use crate::assert_relative_eq;
+    use super::*;
 
     const EXAMPLE_MODEL: &str = stringify!(
     <mujoco>

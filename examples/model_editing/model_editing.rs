@@ -4,7 +4,7 @@
 //! This example uses the viewer in single-threaded fashion.
 use std::time::Duration;
 
-use mujoco_rs::wrappers::mj_editing::MjsBody;
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
 use mujoco_rs::viewer::MjViewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;

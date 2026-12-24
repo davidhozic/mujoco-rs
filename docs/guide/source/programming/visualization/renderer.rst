@@ -19,6 +19,10 @@ By default, RGB rendering is enabled, while depth rendering is disabled.
 
 .. code-block:: rust
 
+    use mujoco_rs::wrappers::mj_visualization::MjvCamera;
+    use mujoco_rs::wrappers::mj_rendering::MjtFontScale;
+    use mujoco_rs::prelude::*;
+
     /* Build the renderer */
     let mut renderer = MjRenderer::builder()
         .width(0).height(0)  // set to width(0) and height(0) to set automatically based on <global offwidth="1920" offheight="1080"/>
@@ -122,8 +126,9 @@ and saves both an RGB and a depth image:
 
 .. code-block:: rust
 
-    use mujoco_rs::prelude::*;
+    use mujoco_rs::wrappers::mj_visualization::MjvCamera;
     use mujoco_rs::renderer::MjRenderer;
+    use mujoco_rs::prelude::*;
 
     const MODEL: &str = r#"
     <mujoco>

@@ -4,9 +4,12 @@
 //! https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/mjspec.ipynb#scrollTo=P2F0ObC2T8w8&line=40&uniqifier=1
 //! 
 //! This example uses the viewer in single-threaded fashion.
+use std::time::Instant;
+
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
 use mujoco_rs::viewer::MjViewer;
 use mujoco_rs::prelude::*;
-use std::time::Instant;
+
 use env_logger::Env;
 
 

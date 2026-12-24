@@ -1,14 +1,15 @@
 //! Module related to implementation of the [`MjRenderer`].
+use crate::wrappers::mj_visualization::{MjvCamera, MjvOption, MjvPerturb, MjvScene};
+use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFontScale};
 use crate::wrappers::mj_model::traits::ModelType;
-use crate::wrappers::mj_visualization::MjvScene;
-use crate::wrappers::mj_rendering::MjrContext;
+use crate::wrappers::mj_model::MjModel;
+use crate::wrappers::mj_data::MjData;
 
 #[cfg(target_os = "linux")]
 use crate::renderer::egl::GlStateEgl;
 
 use crate::vis_common::{sync_geoms, flip_image_vertically, write_png};
 use crate::builder_setters;
-use crate::prelude::*;
 
 use bitflags::bitflags;
 #[cfg(all(feature = "renderer-winit-fallback", target_os = "linux"))]
@@ -931,7 +932,7 @@ impl From<png::EncodingError> for RendererError {
     }
 }
 
-/// Converts an [`MjSceneError`] into [`RendererError::SceneError`].
+/// Converts an [`MjSceneError`](crate::error::MjSceneError) into [`RendererError::SceneError`].
 impl From<crate::error::MjSceneError> for RendererError {
     fn from(e: crate::error::MjSceneError) -> Self {
         Self::SceneError(e)
@@ -945,7 +946,7 @@ impl From<crate::error::MjrContextError> for RendererError {
     }
 }
 
-/// Converts a [`GlInitError`] into [`RendererError::GlInitFailed`].
+/// Converts a [`GlInitError`](crate::error::GlInitError) into [`RendererError::GlInitFailed`].
 #[cfg(feature = "renderer-winit-fallback")]
 impl From<crate::error::GlInitError> for RendererError {
     fn from(e: crate::error::GlInitError) -> Self {
@@ -980,6 +981,8 @@ impl Drop for MjRenderer {
 
 #[cfg(test)]
 mod test {
+    use crate::wrappers::mj_rendering::{MjtFont, MjtGridPos};
+    use crate::wrappers::mj_model::MjtObjBase;
     use crate::error::MjrContextError;
     use crate::assert_relative_eq;
 

@@ -10,7 +10,7 @@
 //! (e.g., [`MjData::joint`](wrappers::mj_data::MjData::joint) and then
 //! [`wrappers::mj_data::MjJointDataInfo::view_mut`]).
 //! To access the wrapped attributes directly, call the corresponding `ffi()` methods
-//! (e.g., [`MjData::ffi`](wrappers::MjData::ffi)).
+//! (e.g., [`MjData::ffi`](wrappers::mj_data::MjData::ffi)).
 //!
 //! ## MuJoCo version
 //!
@@ -34,7 +34,7 @@
 //! or downloaded with the `download-static-mujoco` feature, like described [here](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#static-linking).
 //!
 //! ## Model editing
-//! [`MjModel`](wrappers::MjModel) can be procedurally generated through the model editing module.
+//! [`MjModel`](wrappers::mj_model::MjModel) can be procedurally generated through the model editing module.
 //! The specification representing the model is [`wrappers::mj_editing::MjSpec`].
 //!
 //! ## Functions
@@ -43,7 +43,7 @@
 //!
 //! If a certain function can't be found, you can use the raw FFI bindings, available under
 //! the [`mujoco_c`] module. Note that to access the lower-level ffi structs inside wrappers,
-//! `ffi()` or `ffi_mut()` must be called (e.g., [`MjData::ffi`](wrappers::MjData::ffi) and [`MjModel::ffi`](wrappers::MjModel::ffi)).
+//! `ffi()` or `ffi_mut()` must be called (e.g., [`MjData::ffi`](wrappers::mj_data::MjData::ffi) and [`MjModel::ffi`](wrappers::mj_model::MjModel::ffi)).
 //!
 //! ## Logging
 //! MuJoCo-rs sends its own events to the [`log`] crate, with the
@@ -139,9 +139,10 @@ pub fn mujoco_version() -> &'static str {
 mod tests {
     #[allow(unused)]
     pub(crate) fn test_leaks() {
-        use super::*;
-        use wrappers::*;
         use std::hint::black_box;
+
+        use wrappers::mj_model::MjModel;
+        use super::*;
 
         const N_ITEMS: usize = 10000;
         const N_REPEATS: usize = 1000;

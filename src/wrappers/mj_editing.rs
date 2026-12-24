@@ -2551,6 +2551,7 @@ impl MjsBody {
 ///
 /// # Example
 /// ```
+/// # use mujoco_rs::wrappers::mj_editing::MjFlexcompConfig;
 /// # use mujoco_rs::prelude::*;
 /// let mut spec = MjSpec::new();
 ///

@@ -8,6 +8,9 @@
   See MuJoCo's changelog for this release:
   https://mujoco.readthedocs.io/en/4.2.0/changelog.html
 
+- Some imports of names that are now deprecated in :docs-rs:`mujoco_rs::prelude` and
+  :docs-rs:`mujoco_rs::wrappers` no longer compile. This is for example a glob import of both modules.
+  See :ref:`the migration guide <migrate_8_0_prelude>`.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>constraint_update` no longer has the
   ``flg_cone_hessian`` parameter.
 - A flex can have one material per element. Consequently, on
@@ -59,6 +62,35 @@
   For a text that is not ASCII or that contains DEL, it returns
   :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NonAsciiText` :sup:`new` instead of a panic.
 
+.. rubric:: Deprecations
+
+- The :docs-rs:`mujoco_rs::prelude` module now exports only commonly used items, with the goal of
+  keeping the common namespace small. Other items can still be imported through the same paths, however,
+  they are now deprecated and will cause deprecation warnings.
+- All items re-exported directly to the :docs-rs:`mujoco_rs::wrappers` module are also deprecated, as
+  different modules have no semantic similarities.
+
+- The following are also deprecated, however due to Rust's limits, we cannot force a compiler deprecation warning:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Item
+       - Deprecated in
+       - Import from
+     * - ``AttachTo``
+       - ``mujoco_rs::prelude``
+       - :docs-rs:`mujoco_rs::wrappers::mj_editing::<trait>AttachTo`
+     * - ``traits``
+       - ``mujoco_rs::prelude``, ``mujoco_rs::wrappers``
+       - :docs-rs:`mujoco_rs::wrappers::mj_model::traits`
+     * - ``SpecElement``
+       - ``mujoco_rs::wrappers``
+       - :docs-rs:`mujoco_rs::wrappers::mj_editing::<trait>SpecElement` (also in the prelude)
+     * - ``SpecItem``
+       - ``mujoco_rs::wrappers``
+       - :docs-rs:`mujoco_rs::wrappers::mj_editing::<trait>SpecItem` (also in the prelude)
+
 .. rubric:: Error handling
 
 - The following methods now return an error instead of letting MuJoCo stop the process (i.e., explicit checks were added):
@@ -108,6 +140,12 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp` now accepts a
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>cellcount` with more
   nodes than the flex has points.
+
+*Prelude*
+
+- The prelude now exports :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsBody`, and also
+  :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` and
+  :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` when their Cargo features are enabled.
 
 *Viewer*
 

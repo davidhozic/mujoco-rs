@@ -109,9 +109,10 @@ Memory growth for complex models
 =================================
 
 The Emscripten WASM heap defaults to 16 MB.  Complex models (e.g. many geoms,
-tendons, or connected bodies) can exceed this limit during ``mj_compile()``.  MuJoCo's
-allocator then reports ``"Could not allocate memory"``, and its default error handler exits
-the process; this is not a Rust panic, so it cannot be caught.  Add
+tendons, or connected bodies) can exceed this limit during ``mj_compile()``.
+The compilation thus fails, with the error message ``"Could not allocate memory"``, which
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>compile` returns as
+:docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>CompileFailed`.  Add
 ``-sALLOW_MEMORY_GROWTH=1`` as a linker argument via ``RUSTFLAGS``:
 
 ::
@@ -127,7 +128,7 @@ the process; this is not a Rust panic, so it cannot be caught.  Add
 Running
 =============================
 
-Use the Node.js binary bundled with emsdk, or any compatible Node.js >= 16:
+Use the Node.js binary bundled with emsdk, or any compatible Node.js >= 17:
 
 ::
 
@@ -155,4 +156,4 @@ the compiled artifacts as ``index.html``, then serve that directory:
         --directory target/wasm32-unknown-emscripten/debug/examples
 
 Open http://127.0.0.1:8080/ and start the ``basic`` example from the page. Reload the page
-between two runs, because the Emscripten globals keep the state of the previous run.
+between two runs, because the button stays disabled after the program ends.

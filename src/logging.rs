@@ -10,6 +10,8 @@
 //!
 //! # Example
 //! ```
+//! use mujoco_rs::wrappers::mj_logging::{MjLogMessage, log_warning};
+//! use mujoco_rs::logging::set_log_handler;
 //! use mujoco_rs::prelude::*;
 //!
 //! fn handler(message: &MjLogMessage) {

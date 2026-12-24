@@ -1,13 +1,14 @@
 //! Example of the native C++ viewer wrapper.
 //! This can only be run in passive mode, which means the user program is the one
 //! controlling everything.
+use std::time::Duration;
+
 use mujoco_rs::cpp_viewer::MjViewerCpp;
+use mujoco_rs::wrappers::mj_data::*;
 use mujoco_rs::util::LockUnpoison;
 use mujoco_rs::prelude::*;
 
 use env_logger::Env;
-
-use std::time::Duration;
 
 
 const EXAMPLE_MODEL: &str = "

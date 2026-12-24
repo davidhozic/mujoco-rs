@@ -48,10 +48,11 @@ use crate::mujoco_c::{
 };
 use crate::wrappers::mj_model::{MjModel, MjModelLayout, MjtStage};
 use crate::util::{ERROR_BUF_LEN, checked_c_len, string_from_c};
-use crate::wrappers::{MjData, MjWarningStat, MjtState};
+use crate::wrappers::mj_statistic::MjWarningStat;
+use crate::wrappers::mj_data::{MjData, MjtState};
+use crate::wrappers::mj_model::traits::ModelType;
 use crate::mujoco_c::mjtWarning::mjNWARNING;
 use crate::wrappers::mj_primitive::MjtNum;
-use crate::wrappers::traits::ModelType;
 use crate::error::MjBatchError;
 
 /// The threading configuration of a batch.
