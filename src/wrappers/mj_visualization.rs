@@ -1095,7 +1095,7 @@ impl MjvScene {
     /// - Panics if `context` was created from a model whose [`MjModelLayout`] differs from that of
     ///   the scene.
     /// - Panics if the scene has no valid cameras when geoms are present and the viewport is
-    /// non-zero-sized  (see [`MjvScene::update`]).
+    ///   non-zero-sized  (see [`MjvScene::update`]).
     pub fn render(&mut self, viewport: &MjrRectangle, context: &MjrContext){
         // mjr_render indexes fixed and per-model context arrays (materials, textures, skin VBOs)
         // with ids taken from the scene's model.
