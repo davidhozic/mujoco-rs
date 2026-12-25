@@ -10,9 +10,14 @@
 
 use std::f64::consts::TAU;
 use std::time::Duration;
-use mujoco_rs::prelude::*;
-use mujoco_rs::wrappers::mj_editing::{MjsBody, MjtBuiltin};
+
+use mujoco_rs::wrappers::mj_model::{
+    MjtJoint, MjtGeomBase, MjtTrn, MjtGain, MjtBias, MjtTexture, MjtTextureRoleBase,
+};
+use mujoco_rs::wrappers::mj_editing::MjtBuiltin;
 use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 const TORSO_R: f64   = 0.1;

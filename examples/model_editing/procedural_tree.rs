@@ -8,10 +8,12 @@
 //! https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/mjspec.ipynb
 
 use std::time::Duration;
-use mujoco_rs::prelude::*;
-use mujoco_rs::wrappers::mj_editing::MjsBody;
+
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
 use mujoco_rs::mujoco_c::mjtDisableBit;
 use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 const MAX_DEPTH:    usize = 4;

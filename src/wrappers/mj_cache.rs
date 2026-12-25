@@ -78,7 +78,8 @@ impl fmt::Debug for MjCache {
 
 #[cfg(test)]
 mod tests {
-    use crate::wrappers::{MjModel, MjVfs};
+    use crate::wrappers::mj_auxiliary::MjVfs;
+    use crate::wrappers::mj_model::MjModel;
     use super::*;
 
     /// The default cache size set inside the MuJoCo's code (1 << 20 gives scaler for MiB to bytes).

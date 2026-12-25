@@ -91,6 +91,9 @@ Emscripten target.  ``EMCC_CFLAGS`` must match the flag used when building MuJoC
 ::
 
     WASM_LINK_FLAGS="-C link-arg=-lccd -C link-arg=-lqhullstatic_r -C link-arg=-ltinyxml2 -C link-arg=-lminiz"
+    WASM_LINK_FLAGS="$WASM_LINK_FLAGS -C link-arg=-Wl,--allow-multiple-definition -C link-arg=-Wl,--whole-archive"
+    WASM_LINK_FLAGS="$WASM_LINK_FLAGS -C link-arg=$(realpath mujoco/build/wasm/lib)/libmujoco.a"
+    WASM_LINK_FLAGS="$WASM_LINK_FLAGS -C link-arg=-Wl,--no-whole-archive"
     EMCC_CFLAGS="-fwasm-exceptions -sDEFAULT_TO_CXX" \
         MUJOCO_STATIC_LINK_DIR=$(realpath mujoco/build/wasm/lib) \
         RUSTFLAGS="$WASM_LINK_FLAGS" \
@@ -105,13 +108,14 @@ Cargo produces two output artifacts inside
 
 .. _wasm_memory:
 
-Memory growth for complex models
+Memory limits
 =================================
 
 The Emscripten WASM heap defaults to 16 MB.  Complex models (e.g. many geoms,
-tendons, or connected bodies) can exceed this limit during ``mj_compile()``.  MuJoCo's
-allocator then reports ``"Could not allocate memory"``, and its default error handler exits
-the process; this is not a Rust panic, so it cannot be caught.  Add
+tendons, or connected bodies) can exceed this limit during ``mj_compile()``.
+The compilation thus fails, with the error message ``"Could not allocate memory"``, which
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>compile` returns as
+:docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>CompileFailed`.  Add
 ``-sALLOW_MEMORY_GROWTH=1`` as a linker argument via ``RUSTFLAGS``:
 
 ::
@@ -121,13 +125,16 @@ the process; this is not a Rust panic, so it cannot be caught.  Add
         RUSTFLAGS="$WASM_LINK_FLAGS -C link-arg=-sALLOW_MEMORY_GROWTH=1" \
         cargo build --example <your_example> --target wasm32-unknown-emscripten
 
+The stack defaults to 64 KB, which a long chain of nested bodies can exceed.
+Add the following flag to raise the stack size: ``-C link-arg=-sSTACK_SIZE=1MB``.
+
 
 .. _wasm_running:
 
 Running
 =============================
 
-Use the Node.js binary bundled with emsdk, or any compatible Node.js >= 16:
+Use the Node.js binary bundled with emsdk, or any compatible Node.js >= 17:
 
 ::
 
@@ -155,4 +162,4 @@ the compiled artifacts as ``index.html``, then serve that directory:
         --directory target/wasm32-unknown-emscripten/debug/examples
 
 Open http://127.0.0.1:8080/ and start the ``basic`` example from the page. Reload the page
-between two runs, because the Emscripten globals keep the state of the previous run.
+between two runs, because the button stays disabled after the program ends.

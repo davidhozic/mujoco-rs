@@ -17,6 +17,7 @@ use winit::dpi::PhysicalSize;
 use glutin_winit::{ApiPreference, DisplayBuilder, GlWindow};
 use crate::error::GlInitError;
 use std::collections::VecDeque;
+use std::time::Duration;
 
 
 /// Window, OpenGL context and drawing surface, created when the event loop resumes.
@@ -63,7 +64,10 @@ impl RenderBase {
         };
 
         // Initialize through app callbacks.
-        event_loop.pump_app_events(None, &mut s);
+        // Note, we explicitly do Some(ZERO), otherwise invisible windows
+        // (e.g., in renderer where winit is used as a fallback) would deadlock
+        // due to not receiving window events (problem on X11).
+        event_loop.pump_app_events(Some(Duration::ZERO), &mut s);
 
         if let Some(err) = s.init_error.take() {
             return Err(err);
@@ -144,7 +148,7 @@ impl ApplicationHandler for RenderBase {
             // Build surface attributes
             let attrs = window
                 .build_surface_attributes(SurfaceAttributesBuilder::<WindowSurface>::new())
-                .map_err(|e| GlInitError::SurfaceAttributes(e.to_string()))?;
+                .map_err(|e| GlInitError::WindowHandle(e.to_string()))?;
 
             let gl_surface = unsafe {
                 gl_display

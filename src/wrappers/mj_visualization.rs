@@ -118,14 +118,11 @@ impl MjvPerturb {
     /// Initializes the perturbation state for mouse interaction of the given `type_`.
     /// Must be called before [`MjvPerturb::move_`].
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `self.select` names a body
-    /// (`0 < select < nbody`) and the cameras of `scene` were never filled by
-    /// [`MjvScene::update`], which leaves `frustum_near` at zero.
-    ///
     /// # Panics
-    /// Panics if `self.flexselect` is greater than or equal to the number of flexes in the model
-    /// of `data`.
+    /// - Panics if `self.flexselect` is greater than or equal to the number of flexes in the model
+    ///   of `data`.
+    /// - Panics if `self.select` is a body (`0 < select < nbody`) but `scene` has no valid
+    ///   cameras (see [`MjvScene::update`]).
     pub fn start<M: ModelType>(&mut self, type_: MjtPertBit, data: &mut MjData<M>, scene: &MjvScene) {
         // mjv_initPerturb indexes flex_rigid, flex_edgenum and flex_vertnum by flexselect after
         // testing only that it is not negative.
@@ -134,6 +131,9 @@ impl MjvPerturb {
             (self.flexselect as MjtSize) < nflex,
             "selected flex id {} is out of range for a model with {nflex} flexes", self.flexselect
         );
+        if self.selects_body(data.model()) {
+            scene.assert_valid_cameras();
+        }
         let model_ffi = data.model().ffi();
         unsafe { mjv_initPerturb(model_ffi, data.ffi_mut(), scene.ffi(), self); }
         self.active = type_ as i32;
@@ -141,16 +141,26 @@ impl MjvPerturb {
 
     /// Move an object with mouse. Wraps [`mjv_movePerturb`].
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `action` is not one of
-    /// [`MjtMouse::mjMOUSE_MOVE_V`], [`MjtMouse::mjMOUSE_MOVE_H`],
-    /// [`MjtMouse::mjMOUSE_MOVE_V_REL`], [`MjtMouse::mjMOUSE_MOVE_H_REL`],
-    /// [`MjtMouse::mjMOUSE_ROTATE_V`], [`MjtMouse::mjMOUSE_ROTATE_H`] or
-    /// [`MjtMouse::mjMOUSE_ZOOM`], and when the cameras of `scene` were never filled by
-    /// [`MjvScene::update`], which leaves `frustum_near` at zero.
-    ///
+    /// # Panics
+    /// If `self.select` is a body (`0 < select < nbody`) but `action` is not
+    /// [`MjtMouse::mjMOUSE_ZOOM`]:
+    /// - Panics if `action` is [`MjtMouse::mjMOUSE_NONE`], [`MjtMouse::mjMOUSE_TURN_V`] or
+    ///   [`MjtMouse::mjMOUSE_TURN_H`].
+    /// - Panics if `scene` has no valid cameras (see [`MjvScene::update`]).
     pub fn move_<M: ModelType>(&mut self, data: &MjData<M>, action: MjtMouse, dx: MjtNum, dy: MjtNum, scene: &MjvScene) {
+        if self.selects_body(data.model()) && action != MjtMouse::mjMOUSE_ZOOM {
+            assert!(
+                !matches!(action, MjtMouse::mjMOUSE_NONE | MjtMouse::mjMOUSE_TURN_V | MjtMouse::mjMOUSE_TURN_H),
+                "mouse action {action:?} cannot move a perturbation"
+            );
+            scene.assert_valid_cameras();
+        }
         unsafe { mjv_movePerturb(data.model().ffi(), data.ffi(), action as i32, dx, dy, scene.ffi(), self); }
+    }
+
+    /// Reports whether `self.select` points to a body of `model` that is not the world-body.
+    fn selects_body(&self, model: &MjModel) -> bool {
+        self.select > 0 && i64::from(self.select) < model.nbody()
     }
 
     /// Apply perturbation pose and force.
@@ -272,19 +282,17 @@ impl MjvCamera {
 
     /// Move camera with mouse.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `action` is not one of
-    /// [`MjtMouse::mjMOUSE_ROTATE_V`], [`MjtMouse::mjMOUSE_ROTATE_H`],
-    /// [`MjtMouse::mjMOUSE_MOVE_V`], [`MjtMouse::mjMOUSE_MOVE_H`], [`MjtMouse::mjMOUSE_TURN_V`],
-    /// [`MjtMouse::mjMOUSE_TURN_H`], [`MjtMouse::mjMOUSE_ZOOM`], [`MjtMouse::mjMOUSE_MOVE_V_REL`]
-    /// or [`MjtMouse::mjMOUSE_MOVE_H_REL`]. A camera of type [`MjtCamera::mjCAMERA_FIXED`] returns
-    /// early, before that point.
-    ///
     /// # Panics
-    /// Panics if `action` is a move or turn action and `self.type_` is not
-    /// [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
-    /// [`MjtCamera::mjCAMERA_FIXED`].
+    /// - Panics if `action` is [`MjtMouse::mjMOUSE_NONE`].
+    /// - Panics if `action` is a move or turn action and `self.type_` is not
+    ///   [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
+    ///   [`MjtCamera::mjCAMERA_FIXED`].
     pub fn move_(&mut self, action: MjtMouse, model: &MjModel, dx: MjtNum, dy: MjtNum) {
+        assert!(
+            action != MjtMouse::mjMOUSE_NONE,
+            "mouse actions must not be {action:?} for camera movements."
+        );
+
         // Move and turn call mjv_cameraFrame, which ends the process through mjERROR for other
         // camera types.
         let framed = [
@@ -299,28 +307,33 @@ impl MjvCamera {
         unsafe { mjv_moveCamera(model.ffi(), action as i32, dx, dy, self); };
     }
 
+    /// Panics when the camera is not free, tracking or fixed, with proper IDs in latter case.
+    fn assert_valid(&self, model: &MjModel) {
+        if self.type_ == MjtCamera::mjCAMERA_FIXED as i32 {
+            let ncam = model.ncam();
+            assert!(
+                self.fixedcamid >= 0 && i64::from(self.fixedcamid) < ncam,
+                "fixed camera id {} is out of range for a model with {ncam} cameras", self.fixedcamid
+            );
+        } else {
+            assert!(
+                [MjtCamera::mjCAMERA_FREE, MjtCamera::mjCAMERA_TRACKING].iter().any(|&t| self.type_ == t as i32),
+                "camera type {} is not free, tracking or fixed", self.type_
+            );
+        }
+    }
+
     /// Get the camera coordinate frame (pos, forward, up, right).
     ///
-    /// # Note
-    /// MuJoCo raises a fatal error, which ends the process, when `self.type_` is not
-    /// [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
-    /// [`MjtCamera::mjCAMERA_FIXED`].
-    ///
     /// # Panics
-    /// Panics if this is a fixed camera (`MjtCamera::mjCAMERA_FIXED`) whose `fixedcamid` is out of
-    /// range, or a tracking camera (`MjtCamera::mjCAMERA_TRACKING`) whose `trackbodyid` is greater
-    /// than or equal to the number of bodies.
+    /// - Panics if `self.type_` is not [`MjtCamera::mjCAMERA_FREE`],
+    ///   [`MjtCamera::mjCAMERA_TRACKING`] or [`MjtCamera::mjCAMERA_FIXED`].
+    ///- Panics if camera IDs are out of range, per-selected camera type.
     pub fn frame<M: ModelType>(&self, data: &MjData<M>) -> ([MjtNum; 3], [MjtNum; 3], [MjtNum; 3], [MjtNum; 3]) {
         // mjv_cameraFrame indexes cam_xmat/cam_xpos by fixedcamid and subtree_com by trackbodyid
         // without an upper bound; no other branch indexes a model or data array.
-        if self.type_ == MjtCamera::mjCAMERA_FIXED as i32 {
-            let ncam = data.model().ncam();
-            assert!(
-                self.fixedcamid >= 0 && (self.fixedcamid as i64) < ncam,
-                "fixed camera id {} is out of range for a model with {} cameras",
-                self.fixedcamid, ncam
-            );
-        } else if self.type_ == MjtCamera::mjCAMERA_TRACKING as i32 && self.trackbodyid >= 0 {
+        self.assert_valid(data.model());
+        if self.type_ == MjtCamera::mjCAMERA_TRACKING as i32 {
             let nbody = data.model().nbody();
             assert!(
                 (self.trackbodyid as i64) < nbody,
@@ -344,11 +357,12 @@ impl MjvCamera {
 
     /// Compute the `frustum` (zver, zhor, zclip) suitable for rendering.
     ///
-    /// # Note
-    /// MuJoCo raises a fatal error, which ends the process, when `self.type_` is not
-    /// [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
-    /// [`MjtCamera::mjCAMERA_FIXED`], or when `self.fixedcamid` is out of range for `model`.
+    /// # Panics
+    /// - Panics if `self.type_` is not [`MjtCamera::mjCAMERA_FREE`],
+    ///   [`MjtCamera::mjCAMERA_TRACKING`] or [`MjtCamera::mjCAMERA_FIXED`].
+    /// - Panics if this is a fixed camera whose `fixedcamid` is out of range for `model`.
     pub fn frustum(&self, model: &MjModel) -> ([f32; 2], [f32; 2], [f32; 2]) {
+        self.assert_valid(model);
         let mut zver = [0.0; 2];
         let mut zhor = [0.0; 2];
         let mut zclip = [0.0; 2];
@@ -387,10 +401,13 @@ pub type MjrCamera = mjrCamera;
 impl MjvGLCamera {
     /// Average the current MjvGLCamera with the `other` MjvGLCamera.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `self.orthographic` and
-    /// `other.orthographic` differ.
+    /// # Panics
+    /// Panics if `self.orthographic` and `other.orthographic` differ.
     pub fn average_camera(&self, other: &Self) -> Self {
+        assert!(
+            self.orthographic == other.orthographic,
+            "cannot average a perspective camera and an orthographic camera"
+        );
         unsafe { mjv_averageCamera (self, other) }
     }
 }
@@ -412,11 +429,17 @@ impl MjvGeom {
     /// **before** calling this method, or initialize the geom
     /// with that type via [`MjvScene::create_geom`].
     ///
-    /// # Note
-    /// MuJoCo raises a fatal error, which ends the process, for any type other than
-    /// `mjGEOM_CAPSULE`, `mjGEOM_CYLINDER`, `mjGEOM_ARROW`, `mjGEOM_ARROW1`, `mjGEOM_ARROW2` or
-    /// `mjGEOM_LINE`.
+    /// # Panics
+    /// Panics if the type is not `mjGEOM_CAPSULE`, `mjGEOM_CYLINDER`, `mjGEOM_ARROW`,
+    /// `mjGEOM_ARROW1`, `mjGEOM_ARROW2` or `mjGEOM_LINE`.
     pub fn connect(&mut self, width: MjtNum, from: [MjtNum; 3], to: [MjtNum; 3]) {
+        assert!(
+            [
+                MjtGeom::mjGEOM_CAPSULE, MjtGeom::mjGEOM_CYLINDER, MjtGeom::mjGEOM_ARROW,
+                MjtGeom::mjGEOM_ARROW1, MjtGeom::mjGEOM_ARROW2, MjtGeom::mjGEOM_LINE,
+            ].iter().any(|&connector| self.type_ == connector as i32),
+            "geom type {} is not a connector type", self.type_
+        );
         unsafe {
             mjv_connector(self, self.type_, width, &from, &to);
         }
@@ -912,6 +935,14 @@ impl MjvScene {
         assert!(self.is_compatible_with_model(model), "the model is not compatible with the scene");
     }
 
+    /// Panics if the `frustum_near` of a scene camera is not positive, as in a new scene.
+    fn assert_valid_cameras(&self) {
+        assert!(
+            self.ffi.camera.iter().all(|camera| f64::from(camera.frustum_near) >= mjMINVAL),
+            "the scene has no valid cameras, please update the scene first"
+        );
+    }
+
     /// Updates the scene from the current simulation state in `data`.
     ///
     /// The `catmask` parameter controls which geom categories are included
@@ -923,13 +954,12 @@ impl MjvScene {
     /// [`MjtCamera::mjCAMERA_USER`], it also overwrites the scene cameras and clears
     /// `enabletransform`, and it moves `cam.lookat` onto the tracked body for a tracking camera.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `cam` is a tracking camera
-    /// ([`MjtCamera::mjCAMERA_TRACKING`]) whose `trackbodyid` is negative or not below the number
-    /// of bodies, or a fixed camera ([`MjtCamera::mjCAMERA_FIXED`]) whose `fixedcamid` is out of
-    /// range for the model in `data`.
     ///
     /// # Panics
+    /// - Panics if `cam`'s selection ID (which is dependent on type) is out of range.
+    /// - Panics if `cam.type_` is not a [`MjtCamera`] value.
+    /// - Panics if `cam` is of type [`MjtCamera::mjCAMERA_USER`], the headlight of the model is
+    ///   active but scene's cameras are invalid.
     /// - Panics if `data` was created from a model that is not compatible with this scene
     ///   (see [`MjvScene::is_compatible_with_model`]).
     /// - Panics if `perturb.select` is out of range (greater than or equal to the number of
@@ -939,6 +969,21 @@ impl MjvScene {
         cam: &mut MjvCamera, catmask: i32,
     ) {
         self.assert_compatible(data.model());
+
+        if cam.type_ == MjtCamera::mjCAMERA_USER as i32 {
+            if data.model().vis().headlight.active != 0 {
+                self.assert_valid_cameras();
+            }
+        } else {
+            cam.assert_valid(data.model());
+        }
+        if cam.type_ == MjtCamera::mjCAMERA_TRACKING as i32 {
+            let nbody = data.model().nbody();
+            assert!(
+                cam.trackbodyid >= 0 && i64::from(cam.trackbodyid) < nbody,
+                "tracked body id {} is out of range for a model with {nbody} bodies", cam.trackbodyid
+            );
+        }
 
         // MuJoCo does no bound checking for pert->select, thus invalid IDs leads to out-of-bound reads.
         assert!((perturb.select as MjtSize) < data.model().nbody(), "selected perturbated body ID is outside the valid range");
@@ -956,13 +1001,8 @@ impl MjvScene {
     /// This is equivalent to calling [`update_with_catmask`](Self::update_with_catmask) with
     /// [`MjtCatBit::mjCAT_ALL`].
     ///
-    /// # Note
-    /// MuJoCo stops the process under the same conditions as
-    /// [`update_with_catmask`](Self::update_with_catmask).
-    ///
     /// # Panics
-    /// Panics under the same conditions as [`update_with_catmask`](Self::update_with_catmask):
-    /// an incompatible model or an out-of-range `perturb.select`.
+    /// Panics under the same conditions as [`update_with_catmask`](Self::update_with_catmask).
     pub fn update<M: ModelType>(&mut self, data: &mut MjData<M>, opt: &MjvOption, perturb: &MjvPerturb, cam: &mut MjvCamera) {
         self.update_with_catmask(data, opt, perturb, cam, MjtCatBit::mjCAT_ALL as i32);
     }
@@ -1051,14 +1091,11 @@ impl MjvScene {
     /// Renders the scene into the buffer that `context` currently targets. This does not
     /// automatically make the OpenGL context current.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when the scene holds geoms but its cameras
-    /// were never filled by [`MjvScene::update`], which leaves `frustum_near` at zero. With no
-    /// geoms the call returns without drawing.
-    ///
     /// # Panics
-    /// Panics if `context` was created from a model whose [`MjModelLayout`] differs from that of
-    /// the scene.
+    /// - Panics if `context` was created from a model whose [`MjModelLayout`] differs from that of
+    ///   the scene.
+    /// - Panics if the scene has no valid cameras when geoms are present and the viewport is
+    ///   non-zero-sized  (see [`MjvScene::update`]).
     pub fn render(&mut self, viewport: &MjrRectangle, context: &MjrContext){
         // mjr_render indexes fixed and per-model context arrays (materials, textures, skin VBOs)
         // with ids taken from the scene's model.
@@ -1066,6 +1103,9 @@ impl MjvScene {
             self.layout == context.layout,
             "the context was created for a model with a different layout"
         );
+        if self.ffi.ngeom > 0 && viewport.width > 0 && viewport.height > 0 {
+            self.assert_valid_cameras();
+        }
         unsafe {
             mjr_render(*viewport, self.ffi_mut(), context.ffi());
         }
@@ -1077,18 +1117,16 @@ impl MjvScene {
     /// `aspect_ratio` is the viewport width divided by its height. `relx` and `rely` are the cursor
     /// position as fractions of the viewport in `[0, 1]`, measured from the left and bottom edges.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when the scene cameras were never filled by
-    /// [`MjvScene::update`], which leaves `frustum_near` at zero.
-    ///
     /// # Panics
-    /// Panics if `data` was created from a model that is not compatible with this scene
-    /// (see [`MjvScene::is_compatible_with_model`]).
+    /// - Panics if `data` was created from a model that is not compatible with this scene
+    ///   (see [`MjvScene::is_compatible_with_model`]).
+    /// - Panics if the scene has no valid cameras (see [`MjvScene::update`]).
     pub fn find_selection<M: ModelType>(
         &self, data: &mut MjData<M>, option: &MjvOption,
         aspect_ratio: MjtNum, relx: MjtNum, rely: MjtNum,
     ) -> SceneSelection {
         self.assert_compatible(data.model());
+        self.assert_valid_cameras();
         let (mut geom_id, mut flex_id, mut skin_id) = (-1 , -1, -1);
         let mut selpnt = [0.0; 3];
         let body_id = unsafe {
@@ -1153,6 +1191,14 @@ impl MjvScene {
     }
 }
 
+/// Rejects a scene scale that MuJoCo refuses when it converts from room to model space.
+fn check_scale(scale: f32) -> Result<(), MjSceneError> {
+    // NaN passes, because MuJoCo accepts it.
+    if f64::from(scale) < mjMINVAL {
+        return Err(MjSceneError::ScaleTooSmall);
+    }
+    Ok(())
+}
 
 /// Public API getters / setters / builders.
 impl MjvScene {
@@ -1177,7 +1223,7 @@ impl MjvScene {
     ]}
 
     getter_setter! {with, get, set, [
-        [ffi, ffi_mut] scale: f32; "model scaling.";
+        [ffi, ffi_mut] scale: f32 { check_scale, "[`MjSceneError::ScaleTooSmall`] when the scale is below `mjMINVAL`" } => MjSceneError; "model scaling.";
         [ffi, ffi_mut] framewidth: i32; "frame pixel width; 0: disable framing.";
     ]}
 

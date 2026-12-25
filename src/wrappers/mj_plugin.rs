@@ -26,6 +26,7 @@ pub type MjPluginLibraryLoadCallback =
 /// Load the PID actuator plugin before using PID-based actuators in a model:
 ///
 /// ```no_run
+/// use mujoco_rs::wrappers::mj_plugin::load_plugin_library;
 /// use mujoco_rs::prelude::*;
 ///
 /// load_plugin_library("path/to/mujoco/bin/mujoco_plugin/libactuator.so")
@@ -56,9 +57,10 @@ pub fn load_plugin_library<P: AsRef<Path>>(path: P) -> Result<(), MjPluginError>
 /// # Examples
 ///
 /// Load all MuJoCo plugins from the plugin directory (e.g. to enable PID actuators,
-/// cable elasticity simulation, SDF collision shapes, or custom sensors):
+/// SDF collision shapes, or custom sensors):
 ///
 /// ```no_run
+/// use mujoco_rs::wrappers::mj_plugin::load_all_plugin_libraries;
 /// use mujoco_rs::prelude::*;
 ///
 /// // Load all MuJoCo plugins from the plugin directory.

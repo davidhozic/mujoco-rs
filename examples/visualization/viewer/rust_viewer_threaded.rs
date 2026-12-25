@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use mujoco_rs::viewer::MjViewer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 
@@ -96,8 +97,7 @@ const EXAMPLE_MODEL: &str = stringify! {
 
     <flexcomp name="mat" type="grid" count="13 13 1" spacing="0.1 0.1 0.1" pos="0 0 0.6"
               radius="0.015" mass="2" dim="2" rgba="0.15 0.25 0.6 1">
-      <edge damping="3"/>
-      <elasticity young="1e7" thickness="1e-2" elastic2d="stretch"/>
+      <elasticity young="1e7" thickness="1e-2" damping="0.01" elastic2d="stretch"/>
       <pin gridrange="0 0 12 0 0 12 12 12 0 0 0 12 12 0 12 12"/>
     </flexcomp>
 

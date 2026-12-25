@@ -1,9 +1,13 @@
 //! This example shows how to use the [`MjRenderer`].
 //! struct to obtain images of the simulation.
+use std::fs;
+
+use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse};
+use mujoco_rs::wrappers::mj_rendering::MjtFontScale;
 use mujoco_rs::renderer::MjRenderer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
-use std::fs;
 
 // Re-exported `png` crate for convenience.
 use mujoco_rs::renderer::png;

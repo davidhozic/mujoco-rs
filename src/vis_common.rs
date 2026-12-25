@@ -147,5 +147,6 @@ pub fn write_png<P: AsRef<Path>>(
     writer
         .write_image_data(data)
         .map_err(io::Error::other)?;
-    Ok(())
+
+    writer.finish().map_err(io::Error::other)
 }

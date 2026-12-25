@@ -23,8 +23,10 @@
 use std::time::Instant;
 use std::thread;
 
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase, MjtTexture, MjtTextureRoleBase};
 use mujoco_rs::viewer::MjViewer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 /// Width and height of the 2-D texture in pixels.

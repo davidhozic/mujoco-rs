@@ -8,8 +8,8 @@ use crate::viewer::ui::widget_extras::{name_scalar_row, name_array_row};
 use crate::viewer::ui::{HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH};
 use crate::mujoco_c::{mjNGROUP, mjMINIMP, mjMAXIMP, mjMINMU};
 use crate::wrappers::mj_model::{MjtDisableBit, MjtEnableBit};
+use crate::util::{LockUnpoison, ThreeWayMerge};
 use crate::viewer::ViewerSharedState;
-use crate::util::LockUnpoison;
 use crate::set_flag;
 
 use super::MODEL_SYNC_MESSAGE_TIMEOUT;
@@ -109,6 +109,7 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
                 state.data_passive.model().opt().clone(),
             )
         };
+        let mut options_old = options.clone();
         if !opt_is_editable {
             ui.colored_label(egui::Color32::YELLOW, MODEL_OPT_SYNC_WARNING);
         }
@@ -220,8 +221,7 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
                     ui, "Sleep Tol", &mut options.sleep_tolerance, 1e-8,
                     0.0..=f64::INFINITY
                 );
-                name_scalar_row(ui, "SDF Iter", &mut options.sdf_iterations, 1.0, 1..=i32::MAX);
-                name_scalar_row(ui, "SDF Init", &mut options.sdf_initpoints, 1.0, 0..=i32::MAX);
+                name_scalar_row(ui, "SDF Iter", &mut options.sdf_iterations, 1.0, 0..=3);
             });
         });
 
@@ -291,6 +291,10 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
         if lock.model_reloaded {
             return;
         }
-        *lock.data_passive.model_opt_mut() = options;
+
+        // Perform three-way merge with the purpose of only copying fields that changed since last lock,
+        // instead of everything. Doing otherwise would erase any changes made to `data_passive` (e.g., external sync)
+        // while the viewer is processing UI components.
+        ThreeWayMerge::merge(lock.data_passive.model_opt_mut(), &mut options, &mut options_old);
     });
 }

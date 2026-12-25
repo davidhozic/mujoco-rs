@@ -64,7 +64,9 @@ at this stage.
 
 
 .. code-block:: rust
-    :emphasize-lines: 5-14
+    :emphasize-lines: 7-16
+
+    use mujoco_rs::wrappers::mj_model::MjtGeom;
 
     viewer.with_state_lock(|mut state_lock| {
         let scene = state_lock.user_scene_mut();  // obtain a mutable reference to the user scene.
@@ -90,7 +92,9 @@ which calculates the values to result in the geom pointing from one point to ano
 
 
 .. code-block:: rust
-    :emphasize-lines: 22-27
+    :emphasize-lines: 24-29
+
+    use mujoco_rs::wrappers::mj_model::MjtGeom;
 
     viewer.with_state_lock(|mut state_lock| {
         let scene = state_lock.user_scene_mut();  // obtain a mutable reference to the user scene.
@@ -115,7 +119,7 @@ which calculates the values to result in the geom pointing from one point to ano
 
         /* Modify the visual geom's position, orientation and length, to connect the balls */
         new_geom.connect(
-            0.0,            // width
+            1.0,            // width
             ball1_position, // from
             ball2_position  // to
         );

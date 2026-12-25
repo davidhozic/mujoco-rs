@@ -19,8 +19,10 @@
 
 use std::time::Duration;
 
-use mujoco_rs::prelude::*;
+use mujoco_rs::wrappers::mj_model::MjtIntegrator;
 use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 // ---------------------------------------------------------------------------

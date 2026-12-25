@@ -45,7 +45,7 @@ Deprecated implementation of removing model-editing elements
 --------------------------------------------------------------
 Due to the ``SpecItem::delete``
 method relying on undefined behavior, the said method is now deprecated.
-It's replacement --- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>delete_element` ---
+It's replacement --- ``MjSpec::delete_element`` ---
 now forces the user to drop all existing references of |mj_spec| and its
 subsequent elements (geoms, joints, etc.), providing some inconvenience
 compared to the previous implementation.

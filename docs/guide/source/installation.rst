@@ -234,7 +234,8 @@ You can fix these kinds of errors like so:
 
     .. tab:: Linux
 
-        Either copy ``libmujoco.so`` and ``libmujoco.so.x.y.z`` to the standard location (i.e., ``/usr/lib/``)
+        Either copy ``libmujoco.so`` and ``libmujoco.so.x.y.z`` to the standard location
+        (``/usr/lib/``, or ``/usr/lib64/`` on Fedora and RHEL) and run ``sudo ldconfig``
 
         or,
 
@@ -263,10 +264,10 @@ You can fix these kinds of errors like so:
 
         Update the ``DYLD_LIBRARY_PATH`` environment variable.
 
-        Assuming ``libmujoco.dylib`` is located in ``/path/to/mujoco/lib/``:
+        Assuming ``mujoco.framework`` is located in ``/path/to/mujoco/``:
         ::
 
-            export DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH:/path/to/mujoco/lib/
+            export DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH:/path/to/mujoco/mujoco.framework/Versions/Current/
 
 
 .. _static_linking:
@@ -380,9 +381,7 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
         With **LTO disabled on Windows**, the default ``/EHsc`` flag causes a crash after a MuJoCo error.
         On Windows (MSVC), thus also add ``-DCMAKE_CXX_FLAGS=/EHs``.
 
-        This was tested with the ``gcc`` compiler on Linux. GCC 16 stops the build with a
-        ``-Werror=stringop-truncation`` error. With such GCC version, also use/add
-        ``-DCMAKE_CXX_FLAGS=-Wno-stringop-truncation``.
+        This was tested with the ``gcc`` compiler on Linux.
 
         To actually build MuJoCo-rs, and make it link to the just built MuJoCo library, set the
         ``MUJOCO_STATIC_LINK_DIR`` environment variable to the **absolute** path of where the MuJoCo library lies.
@@ -416,14 +415,14 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
         There should be no problems on macOS.
 
         To obtain better performance by enabling link-time optimization, set
-        ``-DMUJOCO_ENABLE_LTO:BOOL=ON`` and tell Rust to link everything using the
-        OS system linker, as opposed to rust-lld:
+        ``-DMUJOCO_ENABLE_LTO:BOOL=ON``. On **x86_64 Linux**, also tell Rust to link everything using the
+        OS system linker, as opposed to rust-lld (other platforms already use the system linker):
 
         ::
 
             RUSTFLAGS="-C linker-features=-lld" cargo build
 
-        Alternatively, you may also compile MuJoCo using the Clang compiler, which *should* [#clang-rust-comp]_ produce
+        Alternatively, you may also compile MuJoCo using **the Clang compiler**, which *should* [#clang-rust-comp]_ produce
         artifacts compatible with the rust-lld linker.
 
         .. [#clang-rust-comp] rust-lld, being an LLVM-compatible linker, should be able to link older clang-built

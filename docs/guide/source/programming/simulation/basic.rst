@@ -133,6 +133,7 @@ A handle to the global cache is represented by |mj_cache| and can be obtained by
 
 .. code-block:: rust
 
+    use mujoco_rs::wrappers::mj_cache::MjCache;
     use mujoco_rs::prelude::*;
 
     fn main() {

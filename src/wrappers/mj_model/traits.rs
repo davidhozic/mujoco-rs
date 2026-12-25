@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use std::cell::{RefMut, Ref};
 use std::rc::Rc;
 
-use crate::wrappers::MjModel;
+use crate::wrappers::mj_model::MjModel;
 
 /// A [`Deref`]-based marker trait used to prevent users from supplying unsafe Deref wrappers around
 /// [`MjModel`].

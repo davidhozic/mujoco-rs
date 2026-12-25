@@ -57,7 +57,7 @@ impl CustomSimulation {
 
             // Clone the reference counter so that the closure below moves the clone, not the original.
             let storage = storage.clone();
-            move |ctx, _| {  // accepts parameters: (egui::Context, MjData)
+            move |ctx, _| {  // accepts parameters: (&mut egui::Ui, &Arc<Mutex<ViewerSharedState>>)
                 use mujoco_rs::viewer::egui;
 
                 // Since we're using Rc, we need RefCell to dynamically borrow.

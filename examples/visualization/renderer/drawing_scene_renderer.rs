@@ -1,8 +1,13 @@
 //! This example shows how to draw custom geoms to [`MjRenderer`].
+use std::fs;
+
+use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse};
+use mujoco_rs::wrappers::mj_rendering::MjtFontScale;
+use mujoco_rs::wrappers::mj_model::MjtGeom;
 use mujoco_rs::renderer::MjRenderer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
-use std::fs;
 
 
 const EXAMPLE_MODEL: &str = stringify!(

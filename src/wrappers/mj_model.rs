@@ -892,26 +892,6 @@ impl MjModel {
 
     /* Partially auto-generated */
 
-    /// Fallible version of [`Clone::clone`].
-    ///
-    /// Wraps [`mj_copyModel`].
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjModelError::AllocationFailed`] if MuJoCo returns a null model.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `clone`"
-    )]
-    pub fn try_clone(&self) -> Result<MjModel, MjModelError> {
-        let ptr = unsafe { mj_copyModel(ptr::null_mut(), self.ffi()) };
-        NonNull::new(ptr)
-            // The copy holds the same sizes and the same tables, so it reuses the snapshot.
-            .map(|ptr| MjModel { ptr, layout: self.layout.clone() })
-            .ok_or(MjModelError::AllocationFailed)
-    }
-
     /// Save model to binary MJB file.
     ///
     /// Wraps [`mj_saveModel`].
@@ -1045,12 +1025,12 @@ impl MjModel {
     /// # Returns
     /// On success, returns [`Ok`] variant containing the extracted state.
     /// # Errors
-    /// - When `src.len()` does not equal the size required by `src_spec`, [`MjModelError::StateSliceLengthMismatch`] is returned.
+    /// - When `src.len()` does not equal the size required by `src_spec`, [`MjModelError::LengthMismatch`] is returned.
     /// - When `dst_spec` is not a subset of `src_spec`, [`MjModelError::SpecNotSubset`] is returned.
     pub fn try_extract_state(&self, src: &[MjtNum], src_spec: u32, dst_spec: u32) -> Result<Box<[MjtNum]>, MjModelError> {
         let expected = self.state_size(src_spec);
         if src.len() != expected {
-            return Err(MjModelError::StateSliceLengthMismatch { expected, got: src.len() });
+            return Err(MjModelError::LengthMismatch { name: "src", expected, got: src.len() });
         }
 
         if (dst_spec & src_spec) != dst_spec {
@@ -1100,13 +1080,13 @@ impl MjModel {
     /// # Returns
     /// On success, returns [`Ok`] variant containing the number of elements written to `dst`.
     /// # Errors
-    /// - When `src.len()` does not equal the size required by `src_spec`, [`MjModelError::StateSliceLengthMismatch`] is returned.
+    /// - When `src.len()` does not equal the size required by `src_spec`, [`MjModelError::LengthMismatch`] is returned.
     /// - When `dst_spec` is not a subset of `src_spec`, [`MjModelError::SpecNotSubset`] is returned.
     /// - When `dst` is too small to hold the requested components, [`MjModelError::BufferTooSmall`] is returned.
     pub fn try_extract_state_into(&self, src: &[MjtNum], src_spec: u32, dst: &mut [MjtNum], dst_spec: u32) -> Result<usize, MjModelError> {
         let expected = self.state_size(src_spec);
         if src.len() != expected {
-            return Err(MjModelError::StateSliceLengthMismatch { expected, got: src.len() });
+            return Err(MjModelError::LengthMismatch { name: "src", expected, got: src.len() });
         }
 
         if (dst_spec & src_spec) != dst_spec {
@@ -2101,9 +2081,10 @@ impl MjModel {
 impl Clone for MjModel {
     /// # Note
     /// MuJoCo aborts the process through `mjERROR` when an allocation fails, so this never fails.
-    #[expect(deprecated, reason = "try_clone keeps the implementation until it is removed")]
     fn clone(&self) -> Self {
-        self.try_clone().expect("failed to clone model")
+        // SAFETY: model is always valid (allocation is made on null).
+        let ptr = unsafe { mj_copyModel(ptr::null_mut(), self.ffi()) };
+        Self { ptr: NonNull::new(ptr).expect("mj_copyModel returned null"), layout: self.layout.clone() }
     }
 }
 
@@ -2435,10 +2416,11 @@ info_with_view!(Model, key,
 
 #[cfg(test)]
 mod tests {
-    use crate::{assert_relative_eq, wrappers::{MjSpec, SpecItem, mj_editing::MjtEmbed}};
-
-    use super::*;
     use std::fs;
+
+    use crate::wrappers::mj_editing::{MjSpec, SpecItem, MjtEmbed};
+    use crate::assert_relative_eq;
+    use super::*;
 
     const EXAMPLE_MODEL: &str = stringify!(
     <mujoco>
@@ -3060,7 +3042,7 @@ mod tests {
         );
 
         let err = res.unwrap_err();
-        assert!(matches!(err, MjModelError::StateSliceLengthMismatch { .. }));
+        assert!(matches!(err, MjModelError::LengthMismatch { name: "src", .. }));
     }
 
     #[test]
@@ -3079,7 +3061,7 @@ mod tests {
         );
 
         let err = res.unwrap_err();
-        assert!(matches!(err, MjModelError::StateSliceLengthMismatch { .. }));
+        assert!(matches!(err, MjModelError::LengthMismatch { name: "src", .. }));
     }
 
     #[test]

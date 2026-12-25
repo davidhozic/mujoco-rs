@@ -248,32 +248,11 @@ impl MjSpec {
     ///
     /// # Panics
     /// When the linked MuJoCo version does not match the expected from MuJoCo-rs.
-    #[expect(deprecated, reason = "try_new keeps the implementation until it is removed")]
     pub fn new() -> Self {
-        Self::try_new().expect("MuJoCo failed to allocate MjSpec")
-    }
-
-    /// Fallible version of [`MjSpec::new`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo fails to allocate
-    /// the specification.
-    ///
-    /// # Panics
-    /// When the linked MuJoCo version does not match the expected from MuJoCo-rs.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `new`"
-    )]
-    pub fn try_new() -> Result<Self, MjEditError> {
         assert_mujoco_version();
-        // SAFETY: mj_makeSpec allocates a new MjSpec; returns null on allocation
-        // failure, handled by ok_or below.
+        // SAFETY: mj_makeSpec is always safe.
         let ptr = unsafe { mj_makeSpec() };
-        Ok(Self::from_ffi(NonNull::new(ptr).ok_or(MjEditError::AllocationFailed)?))
+        Self::from_ffi(NonNull::new(ptr).expect("mj_makeSpec must be non-null (allocation failed?)"))
     }
 
     /// Creates a deep copy of this [`MjSpec`].
@@ -282,13 +261,13 @@ impl MjSpec {
     /// original, behind MuJoCo's own reference count.
     ///
     /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo fails to allocate
-    /// the copy (e.g. out of memory or an internal C++ exception).
+    /// Returns [`MjEditError::OperationFailed`] if MuJoCo fails to copy the specification.
     pub fn try_clone(&self) -> Result<Self, MjEditError> {
-        // SAFETY: self.ffi is a valid non-null mjSpec pointer for the lifetime of self
-        // (struct invariant); mj_copySpec returns null on allocation failure, handled below.
+        // SAFETY: self.ffi is a valid non-null mjSpec pointer for the lifetime of self.
         let ptr = unsafe { mj_copySpec(self.ffi.as_ptr()) };
-        NonNull::new(ptr).map(Self::from_ffi).ok_or(MjEditError::AllocationFailed)
+        NonNull::new(ptr).map(Self::from_ffi).ok_or_else(|| {
+            MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) })
+        })
     }
 
     /// Wraps the spec into a [`Send`]-able wrapper, allowing it to be moved to another thread.
@@ -454,38 +433,6 @@ impl MjSpec {
     /// preserve the invariants that MuJoCo expects for `mjSpec`.
     pub unsafe fn ffi_mut(&mut self) -> &mut mjSpec {
         unsafe { self.ffi.as_mut() }
-    }
-
-    /// Delete an element from this specification.
-    ///
-    /// # Deprecated
-    /// Call [`SpecObject::delete`] on the element handle instead.
-    ///
-    /// # Errors
-    /// - [`MjEditError::DeleteFailed`] if `element` is null, does not belong to this spec, or
-    ///   MuJoCo refuses the deletion.
-    /// - [`MjEditError::UnsupportedOperation`] if `element` is a default class, a tendon wrap, or
-    ///   the world body.
-    ///
-    /// # Safety
-    /// Same contract as [`SpecObject::delete`], and `element` must point to an element of a
-    /// specification.
-    #[deprecated(since = "6.0.0", note = "use SpecObject::delete on the element handle")]
-    pub unsafe fn delete_element(&mut self, element: *mut mjsElement) -> Result<(), MjEditError> {
-        if element.is_null() {
-            return Err(MjEditError::DeleteFailed("null element pointer".to_owned()));
-        }
-
-        // mjCDef is not an mjCBase, so a default class must not reach the owner check below.
-        if unsafe { (*element).elemtype } == MjtObj::mjOBJ_DEFAULT {
-            return Err(MjEditError::UnsupportedOperation);
-        }
-
-        if unsafe { mjs_getSpec(element) } != self.ffi.as_ptr() {
-            return Err(MjEditError::DeleteFailed("element does not belong to this spec".to_owned()));
-        }
-
-        unsafe { utility::delete_element(element) }
     }
 
     /// Compile [`MjSpec`] to [`MjModel`].
@@ -1324,8 +1271,6 @@ impl<Capability> MjsLight<Capability> {
 ***************************/
 mjs_struct!(Frame with SpecObject: MjsFrame <= mjsFrame);
 impl MjsFrame {
-    add_x_method_by_frame! { site, joint, geom, camera, light }
-
     getter_setter! {
         [&] with, get, [
             [ffi, ffi_mut] pos: &[f64; 3];               "frame position.";
@@ -1340,37 +1285,6 @@ impl MjsFrame {
             [ffi, ffi_mut] scaling: MjtScaling;          "physical policy of the scale.";
             [ffi, ffi_mut] massscale: f64;               "mass factor of the contents; 0: ratio of volumes.";
         ]
-    }
-
-    /// Return the childclass name.
-    ///
-    /// # Panics
-    /// Panics if the stored string is not valid UTF-8.
-    #[deprecated(since = "6.1.0", note = "the field holds the class of the frame; use `default`")]
-    pub fn childclass(&self) -> &str {
-        // SAFETY: the mjString field is valid for the lifetime of self.
-        unsafe { read_mjs_string(self.ffi().childclass) }
-    }
-
-    /// Set the childclass name.
-    ///
-    /// # Panics
-    /// When the `value` contains '\0' characters, a panic occurs.
-    #[deprecated(since = "6.1.0", note = "writes an unchecked class name; use `set_default`")]
-    pub fn set_childclass(&mut self, value: &str) {
-        // SAFETY: the mjString field is valid for the lifetime of self.
-        unsafe { write_mjs_string(value, self.ffi_mut().childclass) };
-    }
-
-    /// Builder method for setting the childclass name.
-    ///
-    /// # Panics
-    /// When the `value` contains '\0' characters, a panic occurs.
-    #[deprecated(since = "6.1.0", note = "writes an unchecked class name; use `set_default`")]
-    pub fn with_childclass(&mut self, value: &str) -> &mut Self {
-        // SAFETY: the mjString field is valid for the lifetime of self.
-        unsafe { write_mjs_string(value, self.ffi_mut().childclass) };
-        self
     }
 }
 
@@ -2035,117 +1949,44 @@ impl MjsTendon {
     ///
     /// # Panics
     /// When the `name` contains '\0' characters.
-    #[allow(deprecated)]
     pub fn wrap_site(&mut self, name: &str) -> &mut MjsWrap {
-        self.try_wrap_site(name).expect("failed to wrap site")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_site`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    ///
-    /// # Panics
-    /// When the `name` contains '\0' characters.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_site`"
-    )]
-    pub fn try_wrap_site(&mut self, name: &str) -> Result<&mut MjsWrap, MjEditError> {
         let cname = CString::new(name).unwrap();
         let wrap_ptr = unsafe { mjs_wrapSite(self.ffi_mut(), cname.as_ptr()) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapSite must be non-null (allocation failed?)")
     }
 
     /// Wrap a geom corresponding to `name`, using the tendon.
     ///
     /// # Panics
     /// When `name` or `sidesite` contain '\0' characters.
-    #[allow(deprecated)]
     pub fn wrap_geom(&mut self, name: &str, sidesite: &str) -> &mut MjsWrap {
-        self.try_wrap_geom(name, sidesite).expect("failed to wrap geom")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_geom`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    ///
-    /// # Panics
-    /// When `name` or `sidesite` contain '\0' characters.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_geom`"
-    )]
-    pub fn try_wrap_geom(&mut self, name: &str, sidesite: &str) -> Result<&mut MjsWrap, MjEditError> {
         let cname = CString::new(name).unwrap();
         let csidesite = CString::new(sidesite).unwrap();
         let wrap_ptr = unsafe { mjs_wrapGeom(
             self.ffi_mut(),
             cname.as_ptr(), csidesite.as_ptr()
         ) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapGeom must be non-null")
     }
 
     /// Wrap a joint corresponding to `name`, using the tendon.
     ///
     /// # Panics
     /// When `name` contains '\0' characters.
-    #[allow(deprecated)]
     pub fn wrap_joint(&mut self, name: &str, coef: f64) -> &mut MjsWrap {
-        self.try_wrap_joint(name, coef).expect("failed to wrap joint")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_joint`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    ///
-    /// # Panics
-    /// When `name` contains '\0' characters.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_joint`"
-    )]
-    pub fn try_wrap_joint(&mut self, name: &str, coef: f64) -> Result<&mut MjsWrap, MjEditError> {
         let cname = CString::new(name).unwrap();
         let wrap_ptr = unsafe { mjs_wrapJoint(self.ffi_mut(), cname.as_ptr(), coef) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapJoint must be non-null")
     }
 
     /// Wrap a pulley using the tendon.
-    #[allow(deprecated)]
     pub fn wrap_pulley(&mut self, divisor: f64) -> &mut MjsWrap {
-        self.try_wrap_pulley(divisor).expect("failed to wrap pulley")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_pulley`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_pulley`"
-    )]
-    pub fn try_wrap_pulley(&mut self, divisor: f64) -> Result<&mut MjsWrap, MjEditError> {
         let wrap_ptr = unsafe { mjs_wrapPulley(self.ffi_mut(), divisor) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapPulley must be non-null.")
     }
 
     /// Return the number of wrap objects.
@@ -2593,7 +2434,7 @@ impl MjsBody {
     add_x_method! { body, site, joint, geom, camera, light }
 
     /// Obtain an immutable reference to a body with the given `name` in this body's subtree.
-    /// The search is recursive and returns this body when its own name matches.
+    /// The search is recursive. It does not match this body itself, except for the world body.
     ///
     /// # Panics
     /// When the `name` contains '\0' characters, a panic occurs.
@@ -2606,7 +2447,7 @@ impl MjsBody {
     }
 
     /// Obtain a mutable reference to a body with the given `name` in this body's subtree.
-    /// The search is recursive and returns this body when its own name matches.
+    /// The search is recursive. It does not match this body itself, except for the world body.
     ///
     /// # Panics
     /// When the `name` contains '\0' characters, a panic occurs.
@@ -2630,28 +2471,11 @@ impl MjsBody {
     ///
     /// # Note
     /// MuJoCo ends the process when the allocation fails.
-    #[expect(deprecated, reason = "try_add_frame keeps the implementation until it is removed")]
     pub fn add_frame(&mut self) -> &mut MjsFrame {
-        self.try_add_frame().expect("mjs_addFrame returned null; allocation failed")
-    }
-
-    /// Fallible version of [`Self::add_frame`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] when MuJoCo fails to allocate
-    /// the frame, instead of panicking.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `add_frame`"
-    )]
-    pub fn try_add_frame(&mut self) -> Result<&mut MjsFrame, MjEditError> {
         // SAFETY: a null parentframe attaches the frame directly to the body. The frame that
         // mjs_addFrame returns is freshly allocated, so nothing aliases it.
         let ptr = unsafe { mjs_addFrame(self.ffi_mut(), ptr::null_mut()) };
-        unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.expect("mjs_addFrame must be non-null.")
     }
 
     /// Add a sub-frame of frame with name `parent` to the body. Wraps [`mjs_addFrame`].
@@ -2698,7 +2522,7 @@ impl MjsBody {
 
         // SAFETY: the frame that mjs_addFrame returns is freshly allocated, thus nothing can alias.
         let ptr = unsafe { mjs_addFrame(self.ffi_mut(), parent_frame) };
-        Ok(unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.expect("mjs_addFrame returned null; allocation failed"))
+        Ok(unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.expect("mjs_addFrame must be non-null."))
     }
 
     /// Add and return a child `<freejoint/>` element, which is a [`MjsJoint`] of type
@@ -2711,7 +2535,7 @@ impl MjsBody {
         // SAFETY: This function cannot fail unless the memory runs out, which aborts the process.
         let ptr = unsafe { mjs_addFreeJoint(self.ffi_mut()) };
         unsafe { MjsJoint::from_ffi_ptr_mut(ptr) }
-            .expect("mjs_addFreeJoint returned null; allocation failed")
+            .expect("mjs_addFreeJoint must be non-null.")
     }
 }
 
@@ -2727,6 +2551,7 @@ impl MjsBody {
 ///
 /// # Example
 /// ```
+/// # use mujoco_rs::wrappers::mj_editing::MjFlexcompConfig;
 /// # use mujoco_rs::prelude::*;
 /// let mut spec = MjSpec::new();
 ///
@@ -3148,7 +2973,7 @@ mod tests {
     #[test]
     fn test_activate_plugin() {
         use crate::wrappers::mj_plugin::load_all_plugin_libraries;
-        const PLUGIN: &str = "mujoco.elasticity.cable";
+        const PLUGIN: &str = "mujoco.pid";
 
         let mut spec = MjSpec::new();
         assert_eq!(spec.activate_plugin("not.a.plugin"), Err(MjEditError::NotFound));
@@ -3352,7 +3177,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(deprecated, reason = "covers the deprecated MjsFrame adders until they are removed")]
     fn test_add_with_class() {
         const MARGIN: f64 = 0.5;
         const GROUP: i32 = 2;
@@ -3365,11 +3189,6 @@ mod tests {
         let body = spec.world_body_mut().add_body();
         body.add_joint().with_name("hinge");
         assert_eq!(body.add_geom_with_class("cls").unwrap().with_size([0.010; 3]).margin(), MARGIN);
-        assert_eq!(
-            body.add_frame().add_geom_with_class("cls").unwrap().with_size([0.010; 3]).margin(),
-            MARGIN
-        );
-
         assert_eq!(body.add_geom().with_size([0.010; 3]).margin(), 0.0);
         assert!(matches!(body.add_geom_with_class("nope"), Err(MjEditError::NotFound)));
 
@@ -3378,12 +3197,11 @@ mod tests {
         actuator.set_target("hinge");
 
         let model = spec.compile().unwrap();
-        assert_eq!(model.geom_margin(), [MARGIN, MARGIN, 0.0]);
+        assert_eq!(model.geom_margin(), [MARGIN, 0.0]);
         assert_eq!(model.actuator_group(), [GROUP]);
     }
 
     #[test]
-    #[expect(deprecated, reason = "covers the deprecated MjsFrame adders until they are removed")]
     fn test_default_class_of_parent() {
         const MARGIN: f64 = 0.5;
 
@@ -3395,27 +3213,13 @@ mod tests {
         assert_eq!(body.add_geom().with_size([0.010; 3]).margin(), MARGIN);
         assert_eq!(body.add_body().add_geom().with_size([0.010; 3]).margin(), MARGIN);
 
-        // The frame carries the class, yet its geom lands on the parent body, which carries none.
-        let frame = spec.world_body_mut().add_body().add_frame();
+        // The class of a frame does not reach a geom that the parent body adds.
+        let body = spec.world_body_mut().add_body();
+        let frame = body.add_frame().with_name("frame");
         frame.set_default("cls").unwrap();
         assert!(frame.default().is_some());
-        assert_eq!(frame.add_geom().with_size([0.010; 3]).margin(), 0.0);
-    }
-
-    #[test]
-    fn test_hfield_remove() {
-        const NEW_NAME: &str = "Test hfield";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let hfield = spec.add_hfield();
-        hfield.set_name(NEW_NAME).unwrap();
-
-        /* Test normal hfield deletion */
-        let hfield = spec.hfield_mut(NEW_NAME).expect("failed to obtain the hfield");
-        assert!(unsafe { hfield.delete() }.is_ok(), "failed to delete hfield");
-        assert!(spec.hfield(NEW_NAME).is_none(), "hfield was not removed from spec");
-
-        spec.compile().unwrap();
+        let geom = body.add_geom().with_size([0.010; 3]).with_frame("frame").unwrap();
+        assert_eq!(geom.margin(), 0.0);
     }
 
     #[test]
@@ -4061,76 +3865,8 @@ mod tests {
         assert_eq!(spec.body_iter().count(), 1);
     }
 
-    /// The deprecated raw-pointer path reaches what a handle cannot: a null pointer, a default
-    /// class, a tendon wrap, and an element of another spec.
     #[test]
-    #[expect(deprecated, reason = "the test covers the deprecated method itself")]
-    fn test_delete_element_guards() {
-        let mut spec = MjSpec::new();
-        assert!(matches!(
-            unsafe { spec.delete_element(ptr::null_mut()) }, Err(MjEditError::DeleteFailed(_))
-        ));
-
-        let default = spec.add_default("cls", None).ffi().element;
-        assert!(matches!(
-            unsafe { spec.delete_element(default) }, Err(MjEditError::UnsupportedOperation)
-        ));
-
-        spec.world_body_mut().add_site().with_name("s0");
-        let wrap = spec.add_tendon().wrap_site("s0").element_mut_pointer();
-        assert!(matches!(
-            unsafe { spec.delete_element(wrap) }, Err(MjEditError::UnsupportedOperation)
-        ));
-
-        let mut other = MjSpec::new();
-        let foreign = other.world_body_mut().add_body().element_mut_pointer();
-        assert!(matches!(
-            unsafe { spec.delete_element(foreign) }, Err(MjEditError::DeleteFailed(_))
-        ));
-        assert_eq!(other.body_iter().count(), 2, "the foreign body stays in its own spec");
-
-        let hfield = spec.add_hfield().element_mut_pointer();
-        unsafe { spec.delete_element(hfield) }.unwrap();
-        assert_eq!(spec.hfield_iter().count(), 0, "an element of this spec still deletes");
-    }
-
-    /// Deleting a body deletes its subtree, which the safety contract of `delete` builds on.
-    #[test]
-    fn test_delete_body_removes_subtree() {
-        let mut spec = MjSpec::new();
-        let parent = spec.world_body_mut().add_body();
-        parent.set_name("parent").unwrap();
-        parent.add_body().with_name("child");
-        spec.body_mut("child").unwrap().add_geom().with_name("g0");
-
-        unsafe { spec.body_mut("parent").unwrap().delete() }.unwrap();
-        assert!(spec.body("child").is_none(), "the child left the spec with its parent");
-        assert!(spec.geom("g0").is_none(), "so did the geom of the child");
-        assert_eq!(spec.body_iter().count(), 1, "only the world body stays");
-    }
-
-    /// Deleting a body frees the elements that referenced it, so their address returns to the
-    /// allocator and a later element can take it.
-    #[test]
-    fn test_delete_body_releases_dependents() {
-        const MODEL_WITH_ACTUATOR: &str = "\
-<mujoco>
-  <worldbody>
-    <body name=\"arm\"><joint name=\"j0\" type=\"hinge\"/><geom size=\".1\"/></body>
-  </worldbody>
-  <actuator><motor name=\"a0\" joint=\"j0\"/></actuator>
-</mujoco>";
-
-        let mut spec = MjSpec::from_xml_string(MODEL_WITH_ACTUATOR).unwrap();
-        unsafe { spec.body_mut("arm").unwrap().delete() }.unwrap();
-        assert!(spec.actuator("a0").is_none(), "the delete released the dependent actuator");
-        assert_eq!(spec.actuator_iter().count(), 0, "no walk reaches it either");
-    }
-
-    /// Compiling with `discardvisual` frees the visual geoms and their assets, so a later element
-    /// can take the address of a discarded one, and a walk must still reach only live geoms.
-    #[test]
-    fn test_delete_after_discardvisual() {
+    fn test_iteration_after_discardvisual() {
         const VISUAL: &str = "\
 <mujoco>
   <worldbody>

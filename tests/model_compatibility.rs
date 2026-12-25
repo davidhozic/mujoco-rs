@@ -4,7 +4,10 @@
 //! 
 //! These tests require the mujoco-x-y-z/include/mujoco/mjxmacro.h to be available.
 
+use mujoco_rs::wrappers::mj_visualization::MjvScene;
+use mujoco_rs::wrappers::mj_model::MjModelLayout;
 use mujoco_rs::error::{MjDataError, MjModelError};
+use mujoco_rs::wrappers::mj_data::MjtState;
 use mujoco_rs::prelude::*;
 
 use std::collections::BTreeSet;
@@ -400,6 +403,8 @@ fn test_an_unchecked_swap_installs_a_refused_model() {
 #[test]
 #[should_panic(expected = "models that are not compatible")]
 fn test_sync_geoms_refuses_a_different_model() {
+    use mujoco_rs::wrappers::mj_model::MjtGeom;
+
     let base = base();
     let other = MjModel::from_xml_string(&BASE_XML.replace("nuserdata='16'", "nuserdata='17'")).unwrap();
     let mut source = MjvScene::new(&base, 8);

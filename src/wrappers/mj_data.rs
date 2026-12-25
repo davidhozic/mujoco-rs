@@ -6,8 +6,8 @@ use crate::{getter_setter, mujoco_c::*};
 use crate::util::checked_c_len;
 use crate::error::MjDataError;
 
+use super::mj_model::{MjModel, MjModelLayout, MjtGeomBase, MjtSameFrame, MjtObjBase, MjtStage};
 use super::mj_statistic::{MjWarningStat, MjTimerStat, MjSolverStat};
-use super::mj_model::{MjModel, MjModelLayout, MjtSameFrame, MjtObjBase, MjtStage};
 use super::mj_model::traits::{ModelTypeMut, ModelType};
 use super::fun::utility::mju_norm_3;
 use super::mj_auxiliary::MjContact;
@@ -69,10 +69,6 @@ unsafe impl<M: ModelType + Sync> Sync for MjData<M> {}
 
 impl<M: ModelType> MjData<M> {
     /// Creates a new [`MjData`] linked to `model`.
-    ///
-    /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
     ///
     /// # Panics
     /// Panics if MuJoCo fails to allocate the data structure.
@@ -358,17 +354,12 @@ impl<M: ModelType> MjData<M> {
     /// Reset data to defaults.
     ///
     /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
+    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive.
     pub fn reset(&mut self) {
         unsafe { mj_resetData(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Reset data to defaults, fill everything else with debug_value.
-    ///
-    /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
     ///
     /// # Safety
     /// `debug_value` is written as raw bytes into every buffer-resident array,
@@ -382,10 +373,6 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Reset data to keyframe `key` (zero-based index).
-    ///
-    /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
     ///
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] if `key >= nkey`.
@@ -693,13 +680,11 @@ impl<M: ModelType> MjData<M> {
     /// Initializes the actuator history buffer for actuator `id`. Wraps [`mj_initCtrlHistory`].
     /// `times`: optional timestamps slice of length `nsample`; `None` keeps existing timestamps.
     /// `values`: control values slice of length `nsample * ctrlnum`.
-    /// # Note
-    /// The timestamps must be strictly increasing; otherwise MuJoCo reports an error and stops
-    /// the process.
     /// # Errors
     /// - [`MjDataError::IndexOutOfBounds`] if `id >= nactuator`.
     /// - [`MjDataError::NoHistoryBuffer`] if the actuator has no history buffer.
     /// - [`MjDataError::LengthMismatch`] if `times` or `values` have the wrong length.
+    /// - [`MjDataError::NonIncreasingTimes`] if `times` is not strictly increasing.
     pub fn init_ctrl_history(&mut self, id: usize, times: Option<&[MjtNum]>, values: &[MjtNum]) -> Result<(), MjDataError> {
         let nactuator = self.model.ffi().nactuator as usize;
         if id >= nactuator {
@@ -713,10 +698,8 @@ impl<M: ModelType> MjData<M> {
 
         let nsample = nsample as usize;
         let ctrl_val_required = nsample * self.model.actuator_ctrlnum()[id] as usize;
-        if let Some(t) = times
-            && t.len() != nsample
-        {
-            return Err(MjDataError::LengthMismatch { name: "times", expected: nsample, got: t.len() });
+        if let Some(times) = times {
+            check_history_times(times, nsample)?;
         }
         if values.len() != ctrl_val_required {
             return Err(MjDataError::LengthMismatch { name: "values", expected: ctrl_val_required, got: values.len() });
@@ -737,13 +720,11 @@ impl<M: ModelType> MjData<M> {
     /// `times`: optional timestamps slice of length `nsample`; `None` keeps existing timestamps.
     /// `values`: sensor values slice of length `nsample * dim`.
     /// `phase`: time phase offset.
-    /// # Note
-    /// The timestamps must be strictly increasing; otherwise MuJoCo reports an error and stops
-    /// the process.
     /// # Errors
     /// - [`MjDataError::IndexOutOfBounds`] if `id >= nsensor`.
     /// - [`MjDataError::NoHistoryBuffer`] if the sensor has no history buffer.
     /// - [`MjDataError::LengthMismatch`] if `times` or `values` have the wrong length.
+    /// - [`MjDataError::NonIncreasingTimes`] if `times` is not strictly increasing.
     pub fn init_sensor_history(&mut self, id: usize, times: Option<&[MjtNum]>, values: &[MjtNum], phase: MjtNum) -> Result<(), MjDataError> {
         let nsensor = self.model.ffi().nsensor as usize;
         if id >= nsensor {
@@ -758,10 +739,8 @@ impl<M: ModelType> MjData<M> {
         let dim = self.model.sensor_dim()[id] as usize;
         let required = (nsample as usize) * dim;
 
-        if let Some(t) = times
-            && t.len() != nsample as usize
-        {
-            return Err(MjDataError::LengthMismatch { name: "times", expected: nsample as usize, got: t.len() });
+        if let Some(times) = times {
+            check_history_times(times, nsample as usize)?;
         }
         if values.len() != required {
             return Err(MjDataError::LengthMismatch { name: "values", expected: required, got: values.len() });
@@ -1533,14 +1512,22 @@ impl<M: ModelType> MjData<M> {
         Ok(())
     }
 
+    /// Returns an error if `geom_id` is out of bounds or if the geom is not of type `expected`.
+    fn check_geom_type(&self, geom_id: usize, expected: MjtGeomBase) -> Result<(), MjDataError> {
+        let geom_type = self.model.geom_type();
+        let got = *geom_type.get(geom_id)
+            .ok_or(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: geom_type.len() })?;
+        if got != expected {
+            return Err(MjDataError::GeomTypeMismatch { id: geom_id, expected, got });
+        }
+        Ok(())
+    }
+
     /// Intersect ray with hfield.
     /// Returns the distance to the intersection, or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_HFIELD`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Panics
-    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`).
+    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`) or if the geom is not
+    /// of type `mjGEOM_HFIELD`.
     ///
     /// Use [`MjData::try_ray_hfield`] for a fallible alternative.
     pub fn ray_hfield(
@@ -1550,21 +1537,15 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Intersect ray with hfield, returning the distance or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_HFIELD`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom`.
+    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom` or
+    /// [`MjDataError::GeomTypeMismatch`] if the geom is not of type `mjGEOM_HFIELD`.
     ///
     /// Use [`MjData::ray_hfield`] for a panicking alternative.
     pub fn try_ray_hfield(
         &self, geom_id: usize, pnt: &[MjtNum; 3], vec: &[MjtNum; 3], normal_out: Option<&mut [MjtNum; 3]>
     ) -> Result<MjtNum, MjDataError> {
-        let ngeom = self.model.ffi().ngeom as usize;
-        if geom_id >= ngeom {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: ngeom });
-        }
+        self.check_geom_type(geom_id, MjtGeomBase::mjGEOM_HFIELD)?;
         Ok(unsafe {
             mj_rayHfield(self.model.ffi(), self.ffi(), geom_id as i32, pnt, vec, normal_out.map_or(ptr::null_mut(), |x| x))
         })
@@ -1572,12 +1553,9 @@ impl<M: ModelType> MjData<M> {
 
     /// Intersect ray with mesh.
     /// Returns the distance to the intersection, or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_MESH`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Panics
-    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`).
+    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`) or if the geom is not
+    /// of type `mjGEOM_MESH`.
     ///
     /// Use [`MjData::try_ray_mesh`] for a fallible alternative.
     pub fn ray_mesh(
@@ -1587,21 +1565,15 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Intersect ray with mesh, returning the distance or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_MESH`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom`.
+    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom` or
+    /// [`MjDataError::GeomTypeMismatch`] if the geom is not of type `mjGEOM_MESH`.
     ///
     /// Use [`MjData::ray_mesh`] for a panicking alternative.
     pub fn try_ray_mesh(
         &mut self, geom_id: usize, pnt: &[MjtNum; 3], vec: &[MjtNum; 3], normal_out: Option<&mut [MjtNum; 3]>
     ) -> Result<MjtNum, MjDataError> {
-        let ngeom = self.model.ffi().ngeom as usize;
-        if geom_id >= ngeom {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: ngeom });
-        }
+        self.check_geom_type(geom_id, MjtGeomBase::mjGEOM_MESH)?;
         Ok(unsafe {
             mj_rayMesh(self.model.ffi(), self.ffi(), geom_id as i32, pnt, vec, normal_out.map_or(ptr::null_mut(), |x| x))
         })
@@ -2287,6 +2259,17 @@ impl<M: ModelType> MjData<M> {
     }
 }
 
+/// Returns an error if `times` does not have `nsample` elements or is not strictly increasing.
+fn check_history_times(times: &[MjtNum], nsample: usize) -> Result<(), MjDataError> {
+    if times.len() != nsample {
+        return Err(MjDataError::LengthMismatch { name: "times", expected: nsample, got: times.len() });
+    }
+    match times.array_windows().position(|[previous, next]| next - previous < mjMINVAL) {
+        Some(i) => Err(MjDataError::NonIncreasingTimes { index: i + 1 }),
+        None => Ok(()),
+    }
+}
+
 impl<M: ModelType> Drop for MjData<M> {
     fn drop(&mut self) {
         // SAFETY: self.data is a valid non-null mjData pointer; called exactly once in Drop.
@@ -2299,30 +2282,10 @@ impl<M: ModelType> Drop for MjData<M> {
 impl<M: ModelType + Clone> Clone for MjData<M> {
     /// # Note
     /// MuJoCo aborts the process through `mjERROR` when an allocation fails, so this never fails.
-    #[expect(deprecated, reason = "try_clone keeps the implementation until it is removed")]
     fn clone(&self) -> Self {
-        self.try_clone().expect("not enough space to clone data")
-    }
-}
-
-impl<M: ModelType + Clone> MjData<M> {
-    /// Fallible version of [`Clone::clone`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjDataError::AllocationFailed`] if MuJoCo fails to allocate
-    /// the copy.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `clone`"
-    )]
-    pub fn try_clone(&self) -> Result<Self, MjDataError> {
-        let raw = unsafe { mj_copyData(ptr::null_mut(), self.model.ffi(), self.ffi()) };
-        NonNull::new(raw)
-            .map(|data| Self { data, model: self.model.clone() })
-            .ok_or(MjDataError::AllocationFailed)
+        // SAFETY: data's creator MjModel is always compatible with its copies.
+        let ptr = unsafe { mj_copyData(ptr::null_mut(), self.model.ffi(), self.ffi()) };
+        Self { data: NonNull::new(ptr).expect("mj_copyData must be non-null"), model: self.model.clone() }
     }
 }
 
@@ -2431,8 +2394,8 @@ info_with_view!(Data, tendon,
 // The loop indices are needed for FFI pointer arithmetic (e.g. `ptr.add(i * stride + j)`).
 #[allow(clippy::needless_range_loop)]
 mod test {
+    use crate::wrappers::mj_editing::MjSpec;
     use crate::assert_relative_eq;
-    use crate::prelude::*;
     use super::*;
 
     const MODEL: &str = "

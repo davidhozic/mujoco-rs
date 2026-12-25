@@ -66,8 +66,8 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     ///
     /// # Safety
     /// The caller must not replace the returned [`MjData`] (by assignment, [`std::mem::swap`],
-    /// [`std::mem::replace`] or [`std::mem::take`]). The C++ viewer keeps raw pointers to the
-    /// original model and data, thus a replacement would make those pointers dangle.
+    /// [`std::mem::replace`] or [`std::mem::take`]), nor its model (e.g., with
+    /// [`MjData::swap_model`]).
     pub unsafe fn data_mut(&mut self) -> &mut MjData<M> {
         &mut self.data
     }

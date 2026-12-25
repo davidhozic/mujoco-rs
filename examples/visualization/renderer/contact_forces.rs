@@ -22,8 +22,10 @@
 
 use std::fs;
 
-use mujoco_rs::prelude::*;
+use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse, MjtVisFlag};
 use mujoco_rs::renderer::MjRenderer;
+use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,9 @@
   See MuJoCo's changelog for this release:
   https://mujoco.readthedocs.io/en/4.2.0/changelog.html
 
+- Some imports of names that are now deprecated in :docs-rs:`mujoco_rs::prelude` and
+  :docs-rs:`mujoco_rs::wrappers` no longer compile. This is for example a glob import of both modules.
+  See :ref:`the migration guide <migrate_8_0_prelude>`.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>constraint_update` no longer has the
   ``flg_cone_hessian`` parameter.
 - A flex can have one material per element. Consequently, on
@@ -27,6 +30,112 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>elastic2d`
   are now optional, because MuJoCo now separates an unset value from an explicit one.
   Passing ``None`` results in an inherited default value.
+- Removed deprecated methods (see :ref:`migrate_8_0_0` for the replacements):
+
+  - ``try_add_*`` of :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody`, except
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_add_default` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp`;
+  - ``add_*``, ``add_*_with_class``, ``try_add_*``, ``childclass``, ``set_childclass`` and ``with_childclass`` of
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFrame`;
+  - ``try_wrap_site``, ``try_wrap_geom``, ``try_wrap_joint`` and ``try_wrap_pulley`` of
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTendon`;
+  - ``try_new`` and ``delete_element`` of ``MjSpec``;
+  - ``try_clone`` of :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData`.
+
+- Removed unreachable error variants that MuJoCo-rs no longer ever returned:
+
+  - ``LoadFailed`` and ``Unknown`` of :docs-rs:`~~mujoco_rs::error::<enum>MjVfsError`;
+  - ``AllocationFailed`` of :docs-rs:`~~mujoco_rs::error::<enum>MjModelError` and
+    :docs-rs:`~~mujoco_rs::error::<enum>MjEditError`.
+    :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_clone` now returns
+    :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>OperationFailed`;
+  - ``SurfaceAttributes`` of :docs-rs:`~~mujoco_rs::error::<enum>GlInitError`.
+
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>try_extract_state` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>try_extract_state_into` now return
+  :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>LengthMismatch` for a source of the wrong length.
+  The variant ``StateSliceLengthMismatch`` has been removed.
+
+- :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>overlay` now returns a ``Result``.
+  For a text that is not ASCII or that contains DEL, it returns
+  :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NonAsciiText` :sup:`new` instead of a panic.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>set_scale` now returns a ``Result``.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>with_scale`
+  panics under conditions where ``set_scale`` would return an error.
+  See :ref:`the migration guide <migrate_8_0_scene_scale>`.
+
+.. rubric:: Deprecations
+
+- The :docs-rs:`mujoco_rs::prelude` module now exports only commonly used items, with the goal of
+  keeping the common namespace small. Other items can still be imported through the same paths, however,
+  they are now deprecated and will cause deprecation warnings.
+- All items re-exported directly to the :docs-rs:`mujoco_rs::wrappers` module are also deprecated, as
+  different modules have no semantic similarities.
+
+- The following are also deprecated, however due to Rust's limits, we cannot force a compiler deprecation warning:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Item
+       - Deprecated in
+       - Import from
+     * - ``AttachTo``
+       - ``mujoco_rs::prelude``
+       - :docs-rs:`mujoco_rs::wrappers::mj_editing::<trait>AttachTo`
+     * - ``traits``
+       - ``mujoco_rs::prelude``, ``mujoco_rs::wrappers``
+       - :docs-rs:`mujoco_rs::wrappers::mj_model::traits`
+     * - ``SpecElement``
+       - ``mujoco_rs::wrappers``
+       - :docs-rs:`mujoco_rs::wrappers::mj_editing::<trait>SpecElement` (also in the prelude)
+     * - ``SpecItem``
+       - ``mujoco_rs::wrappers``
+       - :docs-rs:`mujoco_rs::wrappers::mj_editing::<trait>SpecItem` (also in the prelude)
+
+.. rubric:: Error handling
+
+- The following methods now return an error instead of letting MuJoCo stop the process (i.e., explicit checks were added):
+
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>init_ctrl_history` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>init_sensor_history` return
+    :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>NonIncreasingTimes`:sup:`new` for ``times``
+    that are not strictly increasing.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_ray_hfield` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_ray_mesh` return
+    :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>GeomTypeMismatch` :sup:`new` for
+    geoms that are not heightfields or meshes, respectively.
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>ray_hfield` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>ray_mesh` panic on such mismatches.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>set_aux` returns
+    :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NoAuxBuffer` :sup:`new` when the buffer
+    with given index does not exist.
+  - ``MjvScene::set_scale`` returns
+    :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>ScaleTooSmall` :sup:`new` for a scale
+    below ``1e-15``.
+
+- The following functions now panic on invalid input instead of letting MuJoCo stop the process (i.e., explicit checks were added):
+
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update_with_catmask`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>render` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>find_selection`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>start` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>move_`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvCamera::<method>move_`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvCamera::<method>frame` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvCamera::<method>frustum`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvGLCamera::<method>average_camera` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvGeom::<method>connect`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>step`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>forward`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>reset`,
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>set_const` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>rollout`;
+  - :docs-rs:`~~mujoco_rs::wrappers::fun::utility::<fn>mju_ray_geom`.
+
 
 .. rubric:: New features and improvements
 
@@ -39,13 +148,55 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>cellcount` with more
   nodes than the flex has points.
 
+*Prelude*
+
+- The prelude now exports :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsBody`, and also
+  :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` and
+  :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` when their Cargo features are enabled.
+
 *Viewer*
 
 - The physics panel can now select the friction mixing rule and the solver parameter mixing rule.
+- The physics panel now accepts ``0`` to ``3`` for "SDF Iter" and no longer shows "SDF Init", which MuJoCo ignores.
 
 .. rubric:: Bug fixes
 
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
   refuses a model with equal assets but different bodies or geoms.
-- :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables,
-  the flex shell cage diagonals and the text content, making a model with differing text now compatible.
+- Dropping a |mj_renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
+- :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_rgb`,
+  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth` and
+  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth_raw` now return an error
+  when saving failed at the I/O level.
+- A |mj_renderer| that uses ``winit`` as a fallback no longer waits for an event
+  from the display server (which never arrived on X11).
+- |mj_viewer|:
+
+  - Physics and visualization panels can no longer revert model changes made by another sync
+    (performed in a separate thread).
+  - If states contain NaN, comparison no longer evaluates to false, thus avoiding copying over NaNs
+    to the target.
+  - Pressing the Escape key in the exit modal no longer triggers MuJoCo's tracking camera to be freed.
+  - The camera list no longer discards the view of the free camera.
+  - MuJoCo's font of overlay text is now scaled with the window's scaling correctly (e.g., on high-DPI displays).
+  - Screenshots now save with millisecond timestamps thus preventing overwrites of each other when they were taken
+    in the same second.
+- The ``cpp-viewer`` Cargo feature now links with archives that GCC made with link-time optimization.
+- :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables
+  and the text content, making a model with differing text of equal length now compatible.
+
+.. rubric:: Other changes
+
+- Removed the checks for errors that MuJoCo now handles itself:
+
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update_with_catmask` accept any
+    ``vis.quality.numslices``.
+    This also affects :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data`.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>move_` does nothing for an
+    out-of-range ``select``, instead of a panic.
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>encode` and
+    :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>encode` return an error for an empty
+    path, instead of a panic.
+  - :docs-rs:`~~mujoco_rs::wrappers::fun::utility::<fn>mju_normalize` returns 0 for an empty slice, instead of a
+    panic.

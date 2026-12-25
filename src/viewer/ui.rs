@@ -179,6 +179,11 @@ impl ViewerUI {
         once_fn(&mut self.egui_ctx)
     }
 
+    /// Returns `true` when a modal is open.
+    pub(crate) fn is_modal_open(&self) -> bool {
+        self.show_exit_modal || self.show_tracking_modal
+    }
+
     /// Opens the exit confirmation modal. Returns `true` if the modal was already open.
     pub(crate) fn request_close(&mut self) -> bool {
         std::mem::replace(&mut self.show_exit_modal, true)

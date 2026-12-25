@@ -59,3 +59,155 @@ are now an ``Option``. Using ``None`` will result in default values.
     let config = MjFlexcompConfig {
         radius: Some(0.01), flatskin: Some(true), elastic2d: Some(3), ..Default::default()
     };
+
+
+Removed deprecated methods and error variants
+---------------------------------------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Before
+     - After
+   * - ``MjSpec::try_new()``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>new`
+   * - ``MjSpec::delete_element(element)``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecObject::<method>delete` on the element
+   * - ``try_add_*`` of ``MjSpec`` and ``MjsBody``, except ``try_add_default`` and ``try_add_flexcomp``
+     - ``add_*``, for example :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>add_geom`
+   * - ``MjsFrame::add_*``, ``MjsFrame::try_add_*``
+     - ``add_*`` of the parent body, then
+       :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>FrameChild::<method>with_frame`
+   * - ``MjsFrame::add_*_with_class``
+     - ``add_*_with_class`` of the parent body, then ``with_frame``
+   * - ``MjsFrame::childclass``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>default`
+   * - ``MjsFrame::set_childclass``, ``with_childclass``
+     - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>set_default`
+   * - ``MjsTendon::try_wrap_*``
+     - ``wrap_*``, for example :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTendon::<method>wrap_site`
+   * - ``MjModel::try_clone``, ``MjData::try_clone``
+     - ``clone``
+   * - ``MjModelError::StateSliceLengthMismatch``
+     - :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>LengthMismatch`
+   * - ``GlInitError::SurfaceAttributes``
+     - :docs-rs:`~~mujoco_rs::error::<enum>GlInitError::<variant>WindowHandle`
+   * - ``MjEditError::AllocationFailed``
+     - :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>OperationFailed`
+   * - ``MjVfsError::LoadFailed``, ``MjVfsError::Unknown``, ``MjModelError::AllocationFailed``
+     - Remove the match arm.
+
+.. code-block:: rust
+
+    // Before
+    body.add_frame().with_name("frame").add_geom().with_size([0.1; 3]);
+
+    // After
+    body.add_frame().with_name("frame");
+    body.add_geom().with_size([0.1; 3]).with_frame("frame").unwrap();
+
+Overlay text errors
+-------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>overlay` now returns a ``Result``
+instead of panicking when any of the input texts are non-ASCII or contain DEL.
+
+.. code-block:: rust
+
+    // Before
+    context.overlay(font, gridpos, viewport, "text", None);
+
+    // After
+    context.overlay(font, gridpos, viewport, "text", None)?;
+
+
+.. _migrate_8_0_scene_scale:
+
+Scene scale errors
+------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>set_scale` now returns a ``Result``.
+It returns an error for a scale below ``1e-15``.
+:docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>with_scale` panics for such a scale.
+
+.. code-block:: rust
+
+    // Before
+    scene.set_scale(2.0);
+
+    // After
+    scene.set_scale(2.0)?;
+
+
+.. _migrate_8_0_prelude:
+
+Smaller prelude and ``wrappers`` exports
+----------------------------------------
+:docs-rs:`mujoco_rs::prelude` now only includes the more commonly used items, while the rest are deprecated
+and will not be available for from-prelude imports in a future version of MuJoCo-rs.
+You should import these directly from their respective modules.
+
+Additionally, all re-exports inside :docs-rs:`mujoco_rs::wrappers` are now also deprecated.
+In future MuJoCo-rs versions, nothing will be directly re-exported inside :docs-rs:`mujoco_rs::wrappers`, thus
+you should update your code to import either from the prelude or directly from respective wrapper modules.
+
+.. code-block:: rust
+
+    // Before
+    use mujoco_rs::wrappers::{MjModel, MjData};
+
+    // After
+    use mujoco_rs::prelude::{MjModel, MjData};
+
+.. code-block:: rust
+
+    // Before
+    use mujoco_rs::prelude::*;
+    fn print_qpos(view: &MjJointDataView) { println!("{:?}", &view.qpos[..]); }
+
+    // After
+    use mujoco_rs::wrappers::mj_data::MjJointDataView;
+    use mujoco_rs::prelude::*;
+    fn print_qpos(view: &MjJointDataView) { println!("{:?}", &view.qpos[..]); }
+
+
+Due to Rust's limits, we can't deprecate imports without causing breaking changes.
+Specifically, the following circumstances will now result in a compiler error:
+
+- Using a deprecated name while its owning module is also glob-imported. The name is then ambiguous.
+
+  .. code-block:: rust
+
+      // Before
+      use mujoco_rs::wrappers::mj_data::*;
+      use mujoco_rs::prelude::*;
+      let kind = MjtConstraint::mjCNSTR_EQUALITY;  // error: `MjtConstraint` is ambiguous
+
+      // After
+      use mujoco_rs::wrappers::mj_data::MjtConstraint;
+      use mujoco_rs::prelude::*;
+      let kind = MjtConstraint::mjCNSTR_EQUALITY;
+
+- Using ``MjModel``, ``MjData`` or ``MjSpec`` while both :docs-rs:`mujoco_rs::wrappers` and the prelude are
+  glob-imported. Remove the glob import of :docs-rs:`mujoco_rs::wrappers`:
+
+  .. code-block:: rust
+
+      // Before
+      use mujoco_rs::wrappers::*;
+      use mujoco_rs::prelude::*;
+      let model = MjModel::from_xml("model.xml").unwrap();  // error: `MjModel` is ambiguous
+
+      // After
+      use mujoco_rs::prelude::*;
+      let model = MjModel::from_xml("model.xml").unwrap();
+
+- Importing the variants of an enum through its deprecated path. Use the path of the owning module:
+
+  .. code-block:: rust
+
+      // Before
+      use mujoco_rs::prelude::MjVfsError::*;  // error: unresolved import
+
+      // After
+      use mujoco_rs::error::MjVfsError::*;

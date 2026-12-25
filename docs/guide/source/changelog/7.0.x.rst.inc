@@ -195,7 +195,7 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp` now returns
   :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>InvalidParameter` with MuJoCo's error
   message when MuJoCo fails to create the flex, for example for a missing mesh file. Before, it
-  returned :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>AllocationFailed` and lost the
+  returned ``MjEditError::AllocationFailed`` and lost the
   message.
 - The ``Display`` output of :docs-rs:`~mujoco_rs::error::<enum>MjModelError`,
   :docs-rs:`~mujoco_rs::error::<enum>GlInitError`,

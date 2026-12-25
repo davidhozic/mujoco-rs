@@ -7,16 +7,17 @@
 //! - [`MjModelError`] - model loading, saving, and state operations (`MjModel`).
 //! - [`MjVfsError`] - virtual file system operations (`MjVfs`).
 //! - [`MjPluginError`] - plugin library loading operations.
-//! - [`MjBatchError`] - batched simulation operations ([`MjBatch`](crate::wrappers::MjBatch)).
+//! - [`MjBatchError`] - batched simulation operations ([`MjBatch`](crate::wrappers::mj_batch::MjBatch)).
 //! - [`GlInitError`] - OpenGL / window initialization (feature-gated).
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::fmt;
 use std::io;
 
-use crate::wrappers::mj_model::{MjModelLayout, MjtObjBase};
+use crate::wrappers::mj_model::{MjModelLayout, MjtGeomBase, MjtObjBase};
+use crate::mujoco_c::mjMINVAL;
 
-/// Errors that can occur in [`MjData`](crate::wrappers::MjData) physics data
+/// Errors that can occur in [`MjData`](crate::wrappers::mj_data::MjData) physics data
 /// and Jacobian operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -32,6 +33,15 @@ pub enum MjDataError {
     },
     /// The provided MuJoCo object type is not supported by this operation.
     UnsupportedObjectType(MjtObjBase),
+    /// The geom does not have the type that this operation requires.
+    GeomTypeMismatch {
+        /// The zero-based index of the geom.
+        id: usize,
+        /// The type that the operation requires.
+        expected: MjtGeomBase,
+        /// The type of the geom.
+        got: MjtGeomBase,
+    },
     /// MuJoCo failed to allocate the requested structure.
     AllocationFailed,
     /// A buffer passed to the operation is too small for the required data.
@@ -69,9 +79,14 @@ pub enum MjDataError {
         /// The zero-based index of the actuator or sensor.
         id: usize,
     },
+    /// The timestamps of a history buffer are not strictly increasing.
+    NonIncreasingTimes {
+        /// Index of the first timestamp that is not above the previous one.
+        index: usize,
+    },
     /// A history buffer cursor in the written state is outside its valid range.
     ///
-    /// [`MjData::set_state`](crate::wrappers::MjData::set_state) rejects the write and leaves
+    /// [`MjData::set_state`](crate::wrappers::mj_data::MjData::set_state) rejects the write and leaves
     /// the history buffer unchanged.
     InvalidHistoryCursor {
         /// `"actuator"` or `"sensor"`.
@@ -103,6 +118,9 @@ impl fmt::Display for MjDataError {
             Self::UnsupportedObjectType(obj_type) => {
                 write!(f, "object type {obj_type:?} is not supported by this operation")
             }
+            Self::GeomTypeMismatch { id, expected, got } => {
+                write!(f, "geom {id} has type {got:?}, expected {expected:?}")
+            }
             Self::AllocationFailed => {
                 write!(f, "MuJoCo allocation failed")
             }
@@ -122,6 +140,9 @@ impl fmt::Display for MjDataError {
             }
             Self::NoHistoryBuffer { kind, id } => {
                 write!(f, "{kind} {id} has no history buffer")
+            }
+            Self::NonIncreasingTimes { index } => {
+                write!(f, "timestamp {index} is not above the previous timestamp")
             }
             Self::InvalidHistoryCursor { kind, id, nsample } => {
                 write!(f, "{kind} {id} history cursor is out of bounds [0, {nsample})")
@@ -143,19 +164,20 @@ impl std::error::Error for MjDataError {}
 
 
 /// Errors that can occur in 3-D scene and visualization operations
-/// ([`MjvScene`](crate::wrappers::MjvScene)).
+/// ([`MjvScene`](crate::wrappers::mj_visualization::MjvScene)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjSceneError {
     /// No more space is available for new geoms in the scene.
     ///
     /// Increase the `max_geom` capacity passed to
-    /// [`MjvScene::new`](crate::wrappers::MjvScene::new).
+    /// [`MjvScene::new`](crate::wrappers::mj_visualization::MjvScene::new).
     SceneFull {
         /// The current maximum geom capacity of the scene.
         capacity: i32,
     },
-    /// A string label exceeds the fixed-size label buffer of an [`MjvGeom`](crate::wrappers::MjvGeom).
+    /// A string label exceeds the fixed-size label buffer of an
+    /// [`MjvGeom`](crate::wrappers::mj_visualization::MjvGeom).
     LabelTooLong {
         /// Length of the label in bytes.
         len: usize,
@@ -192,6 +214,8 @@ pub enum MjSceneError {
     NonAsciiLabel,
     /// An integer value does not correspond to any known camera type variant.
     InvalidCameraType(i32),
+    /// The model scaling of a scene is below `mjMINVAL`.
+    ScaleTooSmall,
 }
 
 impl fmt::Display for MjSceneError {
@@ -236,6 +260,7 @@ impl fmt::Display for MjSceneError {
             Self::InvalidCameraType(raw) => {
                 write!(f, "unknown camera type {raw}")
             }
+            Self::ScaleTooSmall => write!(f, "scene scale is below {mjMINVAL:e}"),
         }
     }
 }
@@ -243,7 +268,7 @@ impl fmt::Display for MjSceneError {
 impl std::error::Error for MjSceneError {}
 
 
-/// Errors that can occur in GPU rendering-context ([`MjrContext`](crate::wrappers::MjrContext)) operations.
+/// Errors that can occur in GPU rendering-context ([`MjrContext`](crate::wrappers::mj_rendering::MjrContext)) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjrContextError {
@@ -270,6 +295,13 @@ pub enum MjrContextError {
         /// Minimum length the buffer must have.
         needed: usize,
     },
+    /// The contained text has a non-ASCII or a DEL byte, for which the font has no character.
+    NonAsciiText(String),
+    /// No Aux buffer exists at the index.
+    NoAuxBuffer {
+        /// The index that was supplied.
+        id: usize,
+    },
 }
 
 impl fmt::Display for MjrContextError {
@@ -291,6 +323,8 @@ impl fmt::Display for MjrContextError {
                      but need at least {needed}"
                 )
             }
+            Self::NonAsciiText(text) => write!(f, "text {text:?} is not ASCII without DEL"),
+            Self::NoAuxBuffer { id } => write!(f, "no Aux buffer exists at index {id}"),
         }
     }
 }
@@ -303,8 +337,6 @@ impl std::error::Error for MjrContextError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjEditError {
-    /// MuJoCo failed to allocate the requested spec or model element.
-    AllocationFailed,
     /// A filesystem path argument contains invalid UTF-8.
     InvalidUtf8Path,
     /// MuJoCo failed to parse the XML (or other format) input.
@@ -354,7 +386,6 @@ pub enum MjEditError {
 impl fmt::Display for MjEditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AllocationFailed => write!(f, "MuJoCo failed to allocate the spec or model element"),
             Self::InvalidUtf8Path => write!(f, "path contains invalid UTF-8"),
             Self::ParseFailed(msg) => write!(f, "parse failed: {msg}"),
             Self::CompileFailed(msg) => write!(f, "compilation failed: {msg}"),
@@ -383,7 +414,7 @@ impl fmt::Display for MjEditError {
 impl std::error::Error for MjEditError {}
 
 
-/// Errors that can occur in [`MjModel`](crate::wrappers::MjModel) operations.
+/// Errors that can occur in [`MjModel`](crate::wrappers::mj_model::MjModel) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjModelError {
@@ -391,20 +422,11 @@ pub enum MjModelError {
     InvalidUtf8Path,
     /// MuJoCo failed to load the model from a file, string, or buffer.
     LoadFailed(String),
-    /// MuJoCo failed to load an asset of an already constructed [`MjModel`](crate::wrappers::MjModel).
+    /// MuJoCo failed to load an asset of an already constructed [`MjModel`](crate::wrappers::mj_model::MjModel).
     AssetLoadFailed(String),
     /// MuJoCo failed to save the model XML.
     SaveFailed(String),
-    /// MuJoCo failed to allocate the requested structure.
-    AllocationFailed,
-    /// The state source slice has the wrong length for the given spec.
-    StateSliceLengthMismatch {
-        /// Expected length.
-        expected: usize,
-        /// Actual length.
-        got: usize,
-    },
-    /// A vector has the wrong length for the model layout.
+    /// A slice or vector has the wrong length.
     LengthMismatch {
         /// Descriptive name of the parameter.
         name: &'static str,
@@ -454,10 +476,6 @@ impl fmt::Display for MjModelError {
             Self::LoadFailed(msg) => write!(f, "model load failed: {msg}"),
             Self::SaveFailed(msg) => write!(f, "model save failed: {msg}"),
             Self::AssetLoadFailed(msg) => write!(f, "asset load failed: {msg}"),
-            Self::AllocationFailed => write!(f, "MuJoCo failed to allocate the requested structure"),
-            Self::StateSliceLengthMismatch { expected, got } => {
-                write!(f, "state slice length mismatch: expected {expected}, got {got}")
-            }
             Self::LengthMismatch { name, expected, got } => {
                 write!(f, "{name} has wrong length: expected {expected}, got {got}")
             }
@@ -500,33 +518,27 @@ impl From<MjVfsError> for MjModelError {
 }
 
 
-/// Errors that can occur in virtual file system ([`MjVfs`](crate::wrappers::MjVfs)) operations.
+/// Errors that can occur in virtual file system ([`MjVfs`](crate::wrappers::mj_auxiliary::MjVfs)) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjVfsError {
     /// A file with the same name already exists in the VFS.
     AlreadyExists,
-    /// MuJoCo failed to load the file or register the buffer.
-    LoadFailed,
     /// The specified file was not found in the VFS.
     NotFound,
     /// The provided path contains invalid UTF-8.
     InvalidUtf8Path,
     /// The buffer length exceeds `i32::MAX` bytes.
     BufferTooLarge,
-    /// An unrecognized MuJoCo return code.
-    Unknown(i32),
 }
 
 impl fmt::Display for MjVfsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AlreadyExists => write!(f, "file already exists in VFS"),
-            Self::LoadFailed => write!(f, "failed to load file into VFS"),
             Self::NotFound => write!(f, "file not found in VFS"),
             Self::InvalidUtf8Path => write!(f, "path contains invalid UTF-8"),
             Self::BufferTooLarge => write!(f, "buffer length exceeds i32::MAX bytes"),
-            Self::Unknown(code) => write!(f, "unknown VFS error (code {code})"),
         }
     }
 }
@@ -555,7 +567,7 @@ impl fmt::Display for MjPluginError {
 
 impl std::error::Error for MjPluginError {}
 
-/// Errors that can occur in batched simulation ([`MjBatch`](crate::wrappers::MjBatch)) operations.
+/// Errors that can occur in batched simulation ([`MjBatch`](crate::wrappers::mj_batch::MjBatch)) operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MjBatchError {
@@ -568,13 +580,13 @@ pub enum MjBatchError {
         /// Layout of the data's model.
         destination: Arc<MjModelLayout>,
     },
-    /// The name is not an [`MjData`](crate::wrappers::MjData) field that the batch can output.
+    /// The name is not an [`MjData`](crate::wrappers::mj_data::MjData) field that the batch can output.
     /// Carries the name.
     InvalidOutput(String),
-    /// The name is not an [`MjModel`](crate::wrappers::MjModel) field that the batch can expand.
+    /// The name is not an [`MjModel`](crate::wrappers::mj_model::MjModel) field that the batch can expand.
     /// Carries the name.
     InvalidExpand(String),
-    /// The name is not an expanded [`MjModel`](crate::wrappers::MjModel) field of the batch.
+    /// The name is not an expanded [`MjModel`](crate::wrappers::mj_model::MjModel) field of the batch.
     /// Carries the name.
     NotExpanded(String),
     /// The requested element type does not match the elements of the field.
@@ -619,8 +631,6 @@ pub enum GlInitError {
     WindowHandle(String),
     /// OpenGL context creation failed. Wraps [`glutin::error::Error`].
     ContextCreation(glutin::error::Error),
-    /// Window surface attributes could not be constructed.
-    SurfaceAttributes(String),
     /// Rendering surface creation failed. Wraps [`glutin::error::Error`].
     SurfaceCreation(glutin::error::Error),
     /// Making the GL context current on the surface failed. Wraps [`glutin::error::Error`].
@@ -635,7 +645,6 @@ impl fmt::Display for GlInitError {
             Self::NoWindow => write!(f, "display builder did not create a window"),
             Self::WindowHandle(e) => write!(f, "failed to obtain window handle: {e}"),
             Self::ContextCreation(_) => write!(f, "GL context creation failed"),
-            Self::SurfaceAttributes(e) => write!(f, "failed to build surface attributes: {e}"),
             Self::SurfaceCreation(_) => write!(f, "window surface creation failed"),
             Self::MakeCurrent(_) => write!(f, "failed to make GL context current"),
         }
