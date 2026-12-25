@@ -62,6 +62,8 @@
   For a text that is not ASCII or that contains DEL, it returns
   :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NonAsciiText` :sup:`new` instead of a panic.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>set_scale` now returns a ``Result``.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>with_scale`
+  panics under conditions where ``set_scale`` would return an error.
   See :ref:`the migration guide <migrate_8_0_scene_scale>`.
 
 .. rubric:: Deprecations
@@ -113,9 +115,6 @@
   - ``MjvScene::set_scale`` returns
     :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>ScaleTooSmall` :sup:`new` for a scale
     below ``1e-15``.
-  - :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>copy_model_into` returns
-    :docs-rs:`~~mujoco_rs::error::<enum>MjBatchError::<variant>IncompatibleModel` also for a model with
-    different convex hull sizes.
 
 - The following functions now panic on invalid input instead of letting MuJoCo stop the process (i.e., explicit checks were added):
 
@@ -164,8 +163,27 @@
 
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
   refuses a model with equal assets but different bodies or geoms.
-- :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables,
-  the flex shell cage diagonals and the text content, making a model with differing text now compatible.
+- Dropping a |mj_renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
+- :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_rgb`,
+  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth` and
+  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth_raw` now return an error
+  when saving failed at the I/O level.
+- A |mj_renderer| that uses ``winit`` as a fallback no longer waits for an event
+  from the display server (which never arrived on X11).
+- |mj_viewer|:
+
+  - Physics and visualization panels can no longer revert model changes made by another sync
+    (performed in a separate thread).
+  - If states contain NaN, comparison no longer evaluates to false, thus avoiding copying over NaNs
+    to the target.
+  - Pressing the Escape key in the exit modal no longer triggers MuJoCo's tracking camera to be freed.
+  - The camera list no longer discards the view of the free camera.
+  - MuJoCo's font of overlay text is now scaled with the window's scaling correctly (e.g., on high-DPI displays).
+  - Screenshots now save with millisecond timestamps thus preventing overwrites of each other when they were taken
+    in the same second.
+- The ``cpp-viewer`` Cargo feature now links with archives that GCC made with link-time optimization.
+- :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables
+  and the text content, making a model with differing text of equal length now compatible.
 
 .. rubric:: Other changes
 

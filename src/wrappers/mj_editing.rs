@@ -2434,7 +2434,7 @@ impl MjsBody {
     add_x_method! { body, site, joint, geom, camera, light }
 
     /// Obtain an immutable reference to a body with the given `name` in this body's subtree.
-    /// The search is recursive and returns this body when its own name matches.
+    /// The search is recursive. It does not match this body itself, except for the world body.
     ///
     /// # Panics
     /// When the `name` contains '\0' characters, a panic occurs.
@@ -2447,7 +2447,7 @@ impl MjsBody {
     }
 
     /// Obtain a mutable reference to a body with the given `name` in this body's subtree.
-    /// The search is recursive and returns this body when its own name matches.
+    /// The search is recursive. It does not match this body itself, except for the world body.
     ///
     /// # Panics
     /// When the `name` contains '\0' characters, a panic occurs.

@@ -234,7 +234,8 @@ You can fix these kinds of errors like so:
 
     .. tab:: Linux
 
-        Either copy ``libmujoco.so`` and ``libmujoco.so.x.y.z`` to the standard location (i.e., ``/usr/lib/``)
+        Either copy ``libmujoco.so`` and ``libmujoco.so.x.y.z`` to the standard location
+        (``/usr/lib/``, or ``/usr/lib64/`` on Fedora and RHEL) and run ``sudo ldconfig``
 
         or,
 

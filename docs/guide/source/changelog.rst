@@ -21,6 +21,7 @@ Changelog
 .. |mjs_actuator| replace:: :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsActuator`
 .. |mjs_plugin| replace:: :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsPlugin`
 .. |mj_viewer| replace:: :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`
+.. |mj_renderer| replace:: :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`
 .. |mj_viewer_cpp| replace:: :docs-rs:`~mujoco_rs::cpp_viewer::<struct>MjViewerCpp`
 
 

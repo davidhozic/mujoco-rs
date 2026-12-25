@@ -453,7 +453,8 @@ fn link_static(target_os: &str) {
     #[cfg(feature = "cpp-viewer")]
     {
         // The fork's libsimulate has GLFW embedded inside.
-        println!("cargo::rustc-link-lib=static=simulate");
+        // whole-archive, because GNU ld finds no symbols of a GCC LTO archive inside an rlib.
+        println!("cargo::rustc-link-lib=static:+whole-archive=simulate");
         // Frameworks that GLFW and simulate use
         if target_os == "macos" {
             for framework in ["Cocoa", "IOKit", "CoreFoundation", "CoreVideo", "OpenGL"] {
@@ -467,7 +468,7 @@ fn link_static(target_os: &str) {
         }
     }
 
-    // whole-archive ensures mjz decoders are bundled.
+    // whole-archive ensures mjz and mesh decoders are bundled.
     println!("cargo::rustc-link-lib=static:+whole-archive=mujoco");
 
     if target_os == "macos" {

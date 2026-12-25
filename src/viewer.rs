@@ -25,7 +25,7 @@ use winit::dpi::PhysicalPosition;
 use winit::window::Fullscreen;
 use bitflags::bitflags;
 
-use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFont, MjtGridPos};
+use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFont, MjtFontScale, MjtGridPos};
 use crate::util::{optional_sparse_addr_range, LockUnpoison, ThreeWayMerge};
 use crate::vis_common::{sync_geoms, flip_image_vertically, write_png};
 use crate::wrappers::mj_auxiliary::{MjVisual, MjStatistic};
@@ -91,7 +91,7 @@ const HELP_MENU_VALUES: &str = concat!(
     "Left drag\n",
     "Right [+Shift] drag\n",
     "Alt + double-left click\n",
-    "Zoom, middle drag\n",
+    "Scroll, middle drag\n",
     "Double-left click\n",
     "Control + [Shift] + drag\n",
     "Control + Alt + [Shift] + drag\n",
@@ -119,6 +119,18 @@ const _: () = assert!(
         == count_byte(HELP_MENU_VALUES.as_bytes(), b'\n'),
     "HELP_MENU_TITLES and HELP_MENU_VALUES must have the same number of lines"
 );
+
+/// Translates the `display_scale` of a high-dpi display (1.0 being normal) into MuJoCo's font size,
+/// that approximately follows the auto-scaling of egui's font.
+fn high_dpi_font_size(display_scale: f64) -> MjtFontScale {
+    match display_scale {
+        ..1.25 => MjtFontScale::mjFONTSCALE_100,
+        ..1.75 => MjtFontScale::mjFONTSCALE_150,
+        ..2.25 => MjtFontScale::mjFONTSCALE_200,
+        ..2.75 => MjtFontScale::mjFONTSCALE_250,
+        _      => MjtFontScale::mjFONTSCALE_300,
+    }
+}
 
 /// Errors that can occur when initializing or running the MuJoCo viewer.
 #[derive(Debug)]
@@ -360,7 +372,8 @@ impl ViewerSharedState {
     /// Performs a bidirectional three-way merge of model's `opt`, `vis`, and `stat` parameters
     /// between the viewer's passive model and the incoming model.
     ///
-    /// Reloads the internal state when `model` is no longer compatible with the passive model.
+    /// Reloads the internal state when `model` is no longer compatible with the passive model
+    /// (see [`MjModel::is_compatible_with_model`]).
     pub fn sync_model(&mut self, model: &mut MjModel) {
         if !self.data_passive.model().is_compatible_with_model(model) {
             // Model changed: reload internal state.
@@ -375,11 +388,6 @@ impl ViewerSharedState {
 
     /// Performs a bidirectional three-way merge of [`MjModel::opt`] between the viewer's
     /// passive model and the provided option struct.
-    ///
-    /// Changes made by the viewer UI are written to `opt`; changes made to `opt` externally
-    /// are written back to the viewer's passive model. The merge runs per field, and an array
-    /// counts as one field: a change made to `opt` outside the viewer is lost only when the viewer
-    /// changed that same field since the previous sync.
     pub fn sync_model_opt(&mut self, opt: &mut MjOption) {
         ThreeWayMerge::merge(opt, self.data_passive.model_opt_mut(), &mut self.prev_opt);
         self.last_opt_sync_time = Instant::now();
@@ -387,11 +395,6 @@ impl ViewerSharedState {
 
     /// Performs a bidirectional three-way merge of [`MjModel::vis`] between the viewer's
     /// passive model and the provided visual struct.
-    ///
-    /// Changes made by the viewer UI are written to `vis`; changes made to `vis` externally
-    /// are written back to the viewer's passive model. The merge runs per field, and an array
-    /// counts as one field: a change made to `vis` outside the viewer is lost only when the viewer
-    /// changed that same field since the previous sync.
     pub fn sync_model_vis(&mut self, vis: &mut MjVisual) {
         ThreeWayMerge::merge(vis, self.data_passive.model_vis_mut(), &mut self.prev_vis);
         self.last_vis_sync_time = Instant::now();
@@ -399,11 +402,6 @@ impl ViewerSharedState {
 
     /// Performs a bidirectional three-way merge of [`MjModel::stat`] between the viewer's
     /// passive model and the provided statistic struct.
-    ///
-    /// Changes made by the viewer UI are written to `stat`; changes made to `stat` externally
-    /// are written back to the viewer's passive model. The merge runs per field, and an array
-    /// counts as one field: a change made to `stat` outside the viewer is lost only when the viewer
-    /// changed that same field since the previous sync.
     pub fn sync_model_stat(&mut self, stat: &mut MjStatistic) {
         ThreeWayMerge::merge(stat, self.data_passive.model_stat_mut(), &mut self.prev_stat);
         self.last_stat_sync_time = Instant::now();
@@ -646,10 +644,6 @@ impl ViewerSharedState {
     ///   index arrays) are empty, because they live in the arena, which the copy leaves
     ///   unallocated.
     ///
-    /// In UI callbacks these fields are therefore stale or empty unless
-    /// [`ViewerSharedState::sync_data_full`] is used or they are recomputed explicitly
-    /// (e.g. via `data.forward()`).
-    ///
     /// Additionally, because the viewer may write integration state (e.g. ``ctrl``) back
     /// to the user's `data`, any Jacobians or other derived quantities in `data` may be
     /// stale after this call and should be recomputed if needed.
@@ -699,7 +693,7 @@ impl ViewerSharedState {
                 .zip(&mut self.data_passive_state)
                 .zip(&mut self.data_passive_state_old)
             {
-                if *passive_old != *passive {
+                if passive_old.to_bits() != passive.to_bits() {  // bit-to-bit comparison allows NaN to equal true
                     *new = *passive;
                 }
             }
@@ -739,6 +733,9 @@ impl ViewerSharedState {
 /// 
 /// The [`MjViewer::sync_data`] method must be called to sync the state of [`MjViewer`] and [`MjData`].
 /// 
+/// Only one viewer can be created per process, even when the previous one was dropped.
+/// However, one viewer allows model switching (automatic in [`MjViewer::sync_data`]).
+///
 /// # Shortcuts
 /// Main keyboard and mouse shortcuts can be viewed by pressing `F1`.
 /// Additionally, some visualization toggles are included, but not displayed
@@ -961,10 +958,6 @@ impl MjViewer {
     /// - the sparse constraint Jacobian blocks (``efc_J``, ``efc_Y``, ``efc_AR`` and their
     ///   index arrays) are empty, because they live in the arena, which the copy leaves
     ///   unallocated.
-    ///
-    /// In UI callbacks these fields are therefore stale or empty unless
-    /// [`MjViewer::sync_data_full`] is used or they are recomputed explicitly
-    /// (e.g. via `data.forward()`).
     ///
     /// Additionally, because the viewer may write integration state (e.g. ``ctrl``) back
     /// to the user's `data`, any Jacobians or other derived quantities in `data` may be
@@ -1234,7 +1227,7 @@ impl MjViewer {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
+            .as_millis();
 
         if depth {
             let mut depth_buf = vec![0.0f32; w * h];
@@ -1317,10 +1310,14 @@ impl MjViewer {
     ///
     /// # Safety
     /// The OpenGL context of `gl_surface` must be current.
-    unsafe fn make_render_context(model: &MjModel, gl_surface: &Surface<WindowSurface>) -> MjrContext {
+    unsafe fn make_render_context(
+        model: &MjModel, gl_surface: &Surface<WindowSurface>, display_scale: f64
+    ) -> MjrContext
+    {
         // SAFETY: the caller guarantees the current OpenGL context.
         let mut context = unsafe { MjrContext::new(model) };
 
+        context.change_font(high_dpi_font_size(display_scale));
         context.set_window_doublebuffer(!gl_surface.is_single_buffered());
         context
     }
@@ -1351,9 +1348,14 @@ impl MjViewer {
                 self.camera = MjvCamera::new_free(new_model);
                 // Recreate the rendering context so that GPU resources (textures,
                 // meshes, heightfields, skins) match the new model.
-                let gl_surface = &self.adapter.state.as_ref().unwrap().gl_surface;
+                let RenderBaseGlState {
+                    gl_surface,
+                    window, ..
+                } = self.adapter.state.as_ref().unwrap();
                 // SAFETY: the GL context was made current in render() before this call.
-                self.context = unsafe { Self::make_render_context(new_model, gl_surface) };
+                self.context = unsafe {
+                    Self::make_render_context(new_model, gl_surface, window.scale_factor())
+                };
                 self.ncam = new_model.ffi().ncam;
 
                 #[cfg(feature = "viewer-ui")]
@@ -1578,9 +1580,10 @@ impl MjViewer {
                 let window: &winit::window::Window = &self.adapter.state.as_ref().unwrap().window;
                 self.ui.handle_events(window, &window_event);
 
-                // if the UI has an active input focus, ignore all keyboard events
-                if let WindowEvent::KeyboardInput { .. } = &window_event
-                    && self.ui.is_focused()
+                // Block viewer event handling whenever the event is already handled by the UI in egui.
+                if let WindowEvent::KeyboardInput { event, .. } = &window_event
+                    && (self.ui.is_focused()
+                        || event.physical_key == PhysicalKey::Code(KeyCode::Escape) && self.ui.is_modal_open())
                 {
                     continue;
                 }
@@ -1588,6 +1591,9 @@ impl MjViewer {
 
             match window_event {
                 WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    self.context.change_font(high_dpi_font_size(scale_factor));
+                }
                 WindowEvent::MouseInput {state, button, .. } => {
                     let is_pressed = state == ElementState::Pressed;
                     
@@ -2056,7 +2062,7 @@ impl MjViewerBuilder {
         let RenderBaseGlState {
             gl_context,
             gl_surface,
-            #[cfg(feature = "viewer-ui")] window,
+            window,
             ..
         } = adapter.state.as_ref().unwrap();
         gl_context.make_current(gl_surface).map_err(MjViewerError::GlutinError)?;
@@ -2078,7 +2084,11 @@ impl MjViewerBuilder {
         let ngeom = model.ffi().ngeom as usize;
         let scene = MjvScene::new(model, ngeom + self.max_user_geoms + EXTRA_SCENE_GEOM_SPACE);
         // SAFETY: The OpenGL context was made current above via gl_surface.
-        let context = unsafe { MjViewer::make_render_context(model, gl_surface) };
+        let context = unsafe { MjViewer::make_render_context(
+            model,
+            gl_surface,
+            window.scale_factor()
+        ) };
         let camera  = MjvCamera::new_free(model);
 
         // Tracking of changes made between syncs

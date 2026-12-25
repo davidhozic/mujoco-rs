@@ -313,8 +313,7 @@ impl MjBatch {
     /// Number of simulations in which MuJoCo raised an error.
     ///
     /// # Panics
-    /// - Panics if the ids inside `maybe_ids` are not sorted and unique, or if all are not less than
-    ///   [`num_sim`](MjBatch::num_sim).
+    /// - Panics if the ids inside `maybe_ids` are not sorted and unique or in range.
     /// - Panics if `num_steps` is 0, or if `num_steps` or `batch_records.len()` exceeds
     ///   [`i32::MAX`].
     /// - Panics if the `states_and_mask` mask is not a subset of [`MjtState::mjSTATE_USER`], or if a

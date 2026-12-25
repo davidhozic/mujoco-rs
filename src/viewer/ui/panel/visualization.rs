@@ -10,8 +10,8 @@ use crate::viewer::ui::widget_extras::{
 };
 use crate::viewer::ui::{UiEvent, HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH};
 use crate::wrappers::mj_visualization::MjvCamera;
+use crate::util::{LockUnpoison, ThreeWayMerge};
 use crate::viewer::ViewerSharedState;
-use crate::util::LockUnpoison;
 
 use super::MODEL_SYNC_MESSAGE_TIMEOUT;
 
@@ -40,6 +40,7 @@ pub fn show(
             )
         };
 
+        let (mut vis_old, mut stat_old) = (vis.clone(), stat.clone());
         if !vis_is_editable {
             ui.colored_label(egui::Color32::YELLOW, MODEL_VIS_SYNC_WARNING);
         }
@@ -230,8 +231,11 @@ pub fn show(
             if lock.model_reloaded {
                 return;
             }
-            *lock.data_passive.model_vis_mut() = vis;
-            *lock.data_passive.model_stat_mut() = stat;
+            // Perform three-way merge with the purpose of only copying fields that changed since last lock,
+            // instead of everything. Doing otherwise would erase any changes made to `data_passive` (e.g., external sync)
+            // while the viewer is processing UI components.
+            ThreeWayMerge::merge(lock.data_passive.model_vis_mut(), &mut vis, &mut vis_old);
+            ThreeWayMerge::merge(lock.data_passive.model_stat_mut(), &mut stat, &mut stat_old);
         }
     });
 }

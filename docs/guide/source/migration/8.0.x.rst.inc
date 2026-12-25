@@ -128,6 +128,7 @@ Scene scale errors
 
 :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>set_scale` now returns a ``Result``.
 It returns an error for a scale below ``1e-15``.
+:docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>with_scale` panics for such a scale.
 
 .. code-block:: rust
 

@@ -83,7 +83,10 @@ impl GlState {
             },
 
             #[cfg(target_os = "linux")]
-            _ => {}
+            Err(e) => warn!(
+                "using winit (invisible window) as a fallback \
+                (after trying EGL) has failed: {e:?}"
+            ),
         }
 
         #[cfg(target_os = "linux")]
@@ -201,10 +204,14 @@ which can be configured at the top of the model's XML like so:
     /// - [`RendererError::EventLoopError`] if the event loop fails to initialize, and
     ///   [`RendererError::GlInitFailed`] if the fallback window initialization fails (feature
     ///   `renderer-winit-fallback`, targets other than Linux).
+    ///   Note that this error also happens when multiple renderers are (re-)created due to [`winit`]
+    ///   only allowing one event loop to be created.
     ///
     /// # Panics
-    /// Panics if the GL display reports no framebuffer configuration for the fallback window
-    /// (feature `renderer-winit-fallback`).
+    /// - Panics if the GL display reports no framebuffer configuration for the fallback window
+    ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the total number of geoms (the model's and the additional ones) exceeds
+    ///   [`i32::MAX`].
     pub fn build(self, model: &MjModel) -> Result<MjRenderer, RendererError> {
         // Assume model's maximum should be used
         let mut height = self.height;
@@ -327,21 +334,26 @@ impl MjRenderer {
     /// ```
     ///
     /// </div>
+    /// 
     /// # Returns
     /// On success, returns [`Ok`] variant containing the [`MjRenderer`].
+    /// 
     /// # Errors
     /// - [`RendererError::ZeroDimension`] if only one of `width` and `height` is zero, or if both
     ///   are zero and the model's `offwidth` or `offheight` is zero.
     /// - [`RendererError::GlutinError`] if OpenGL initialization fails. On Linux this also reports
-    ///   a failed winit fallback, because the initializer keeps the EGL error and drops the
-    ///   fallback's own error.
+    ///   a failed winit fallback, whose own error is logged via the `log` crate as a warning.
     /// - [`RendererError::EventLoopError`] if the event loop fails to initialize, and
     ///   [`RendererError::GlInitFailed`] if the fallback window initialization fails (feature
     ///   `renderer-winit-fallback`, targets other than Linux).
+    ///   Note that this also happens when multiple renderers are (re-)created, as [`winit`] only
+    ///   allows one event loop to be created per process (even if the prior loop is closed).
     ///
     /// # Panics
-    /// Panics if the GL display reports no framebuffer configuration for the fallback window
-    /// (feature `renderer-winit-fallback`).
+    /// - Panics if the GL display reports no framebuffer configuration for the fallback window
+    ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the total number of geoms (the model's and the additional ones) exceeds
+    ///   [`i32::MAX`].
     pub fn new(model: &MjModel, width: usize, height: usize, max_user_geom: usize) -> Result<Self, RendererError> {
         // Saturate instead of truncating: `as u32` would turn an over-large value into a small
         // valid one, so the renderer would silently use dimensions the caller never asked for.
@@ -792,6 +804,8 @@ impl MjRenderer {
 
             let bytes: &[u8] = bytemuck::cast_slice(depth);
             writer.write_all(bytes)?;
+            // A drop of the writer would discard the error of the last write.
+            writer.flush()?;
             Ok(())
         }
         else {
@@ -808,7 +822,11 @@ impl MjRenderer {
     /// - [`RendererError::ContextError`] if reading pixels from the framebuffer fails.
     ///
     /// # Panics
-    /// Panics if the user scene holds geoms but [`MjRenderer::sync_data`] was never called.
+    /// Panics when there are geoms to draw, but the scene has no valid cameras.
+    /// This happens either when [`MjRenderer::sync_data`] was never called,
+    /// or the camera is of type
+    /// [`MjtCamera::mjCAMERA_USER`](crate::wrappers::mj_visualization::MjtCamera::mjCAMERA_USER),
+    /// making cameras not initialized.
     pub fn render(&mut self) -> Result<(), RendererError> {
         /* Sync user scene geoms into the main scene before rendering */
         sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
@@ -1028,6 +1046,20 @@ mod test {
 
         assert_relative_eq!(min, max, epsilon = 1e-4);
         assert_relative_eq!(min, 2.25, epsilon = 1e-4);
+    }
+
+    /// A full disk must be reported, also when the data fits in the write buffer.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_save_reports_full_disk() {
+        let model = MjModel::from_xml_string(MODEL).unwrap();
+        let mut data = MjData::new(&model);
+        let mut renderer = MjRenderer::new(&model, 8, 8, 0).unwrap().with_depth_rendering(true);
+        renderer.sync_data(&mut data).unwrap();
+        renderer.render().unwrap();
+        assert!(matches!(renderer.save_rgb("/dev/full"), Err(RendererError::IoError(_))));
+        assert!(matches!(renderer.save_depth("/dev/full", true), Err(RendererError::IoError(_))));
+        assert!(matches!(renderer.save_depth_raw("/dev/full"), Err(RendererError::IoError(_))));
     }
 
     /// An upload accepts a model whose moved vertex changes the mesh hull, and refuses a model

@@ -91,6 +91,9 @@ Emscripten target.  ``EMCC_CFLAGS`` must match the flag used when building MuJoC
 ::
 
     WASM_LINK_FLAGS="-C link-arg=-lccd -C link-arg=-lqhullstatic_r -C link-arg=-ltinyxml2 -C link-arg=-lminiz"
+    WASM_LINK_FLAGS="$WASM_LINK_FLAGS -C link-arg=-Wl,--allow-multiple-definition -C link-arg=-Wl,--whole-archive"
+    WASM_LINK_FLAGS="$WASM_LINK_FLAGS -C link-arg=$(realpath mujoco/build/wasm/lib)/libmujoco.a"
+    WASM_LINK_FLAGS="$WASM_LINK_FLAGS -C link-arg=-Wl,--no-whole-archive"
     EMCC_CFLAGS="-fwasm-exceptions -sDEFAULT_TO_CXX" \
         MUJOCO_STATIC_LINK_DIR=$(realpath mujoco/build/wasm/lib) \
         RUSTFLAGS="$WASM_LINK_FLAGS" \
@@ -105,7 +108,7 @@ Cargo produces two output artifacts inside
 
 .. _wasm_memory:
 
-Memory growth for complex models
+Memory limits
 =================================
 
 The Emscripten WASM heap defaults to 16 MB.  Complex models (e.g. many geoms,
@@ -121,6 +124,9 @@ The compilation thus fails, with the error message ``"Could not allocate memory"
         MUJOCO_STATIC_LINK_DIR=$(realpath mujoco/build/wasm/lib) \
         RUSTFLAGS="$WASM_LINK_FLAGS -C link-arg=-sALLOW_MEMORY_GROWTH=1" \
         cargo build --example <your_example> --target wasm32-unknown-emscripten
+
+The stack defaults to 64 KB, which a long chain of nested bodies can exceed.
+Add the following flag to raise the stack size: ``-C link-arg=-sSTACK_SIZE=1MB``.
 
 
 .. _wasm_running:

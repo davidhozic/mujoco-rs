@@ -164,7 +164,7 @@ pub fn show(
                     // Fixed cameras of the model.
                     for (pos, name) in camera_names.iter().enumerate() {
                         if ui.selectable_value(&mut camera_choice, name.to_string(), name).clicked() {
-                            *camera = MjvCamera::new_fixed(pos);
+                            camera.fix(pos);
                         }
                     }
                 });
