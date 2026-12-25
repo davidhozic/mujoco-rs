@@ -844,9 +844,9 @@ impl MjSpec {
 
 /// Methods for adding non-tree elements.
 impl MjSpec {
-    add_x_method! { actuator, pair, equality, tendon, mesh, material, texture }
+    add_x_method! { actuator, pair, equality, tendon, mesh, material, texture, flex [Default] }
     add_x_method_no_default! {
-        sensor, flex, exclude, numeric, text, tuple, key, plugin,
+        sensor, exclude, numeric, text, tuple, key, plugin,
         hfield, skin
         // Wrap
     }
@@ -2540,14 +2540,11 @@ impl MjsBody {
 }
 
 /* ----------------------------------------------------------------------------
-** Procedural flex creation (mjs_makeFlex)
+** Procedural flex creation (mjs_makeFlexDefault)
 ** ------------------------------------------------------------------------- */
 
 /// Configuration for [`MjsBody::add_flexcomp`], mirroring the `flexcomp` element.
 ///
-/// An unset array, string or VFS field takes MuJoCo's own default. An unset `radius`, `flatskin` or
-/// `elastic2d` takes the value of the default class. `dim` is 2 and every other scalar is zero,
-/// which MuJoCo also reads as its own default.
 ///
 /// # Example
 /// ```
@@ -2616,10 +2613,10 @@ pub struct MjFlexcompConfig<'a> {
     pub file: Option<&'a str>,
     /// Virtual file system used to resolve the mesh file.
     pub vfs: Option<&'a MjVfs>,
+    /// Name of the default class of the flex. `None` uses the class of the parent body.
+    pub default_class: Option<&'a str>,
 }
 
-// `mjs_makeFlex` applies `dim` unconditionally, so it must carry MuJoCo's own default (2) rather
-// than zero.
 impl Default for MjFlexcompConfig<'_> {
     fn default() -> Self {
         Self {
@@ -2642,6 +2639,7 @@ impl Default for MjFlexcompConfig<'_> {
             origin: None,
             file: None,
             vfs: None,
+            default_class: None,
         }
     }
 }
@@ -2649,25 +2647,26 @@ impl Default for MjFlexcompConfig<'_> {
 impl<'a> MjFlexcompConfig<'a> {
     getter_setter! {
         with, [
-            r#type: &'a str;      "the flexcomp type: \"grid\", \"box\", \"cylinder\", \"ellipsoid\", \"square\", \"disc\", \"circle\", \"mesh\", \"gmsh\", or \"direct\" (default \"grid\").";
-            dim: u8;              "the dimensionality of the flex object (1, 2, or 3); ignored for types that imply it.";
-            dof: &'a str;         "the dof parametrization: \"full\", \"radial\", \"trilinear\", \"quadratic\", or \"2d\" (default \"full\").";
-            count: [u16; 3];      "the number of generated points in each dimension (grid/box/cylinder/ellipsoid).";
-            cellcount: [u16; 3];  "the number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).";
-            spacing: [f64; 3];    "the spacing between generated points in each dimension.";
-            scale: [f64; 3];      "the scaling of all point coordinates (applied before the pose transformation).";
-            radius: f64;          "the radius of the flex elements.";
-            mass: f64;            "the total mass, divided evenly over the generated points.";
-            inertiabox: f64;      "the equivalent-inertia box size used to set each body's rotational inertia.";
-            equality: u8;         "the edge equality constraint: 0 none, 1 edge, 3 strain.";
-            rigid: bool;          "whether all points are vertices in the parent body (no new bodies created).";
-            flatskin: bool;       "render flex skin with flat shading.";
-            elastic2d: u8;        "the 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both.";
-            pos: [f64; 3];        "the translation of all points relative to the parent body frame.";
-            quat: [f64; 4];       "the quaternion rotation of all points around the position offset.";
-            origin: [f64; 3];     "the flexcomp origin used to build a volumetric mesh from a surface mesh.";
-            file: &'a str;        "the name of a mesh asset in the spec, or else the file to load the surface or volumetric mesh from.";
-            vfs: &'a MjVfs;       "the virtual file system used to resolve the mesh file (unused for a mesh asset).";
+            r#type: &'a str;            "the flexcomp type: \"grid\", \"box\", \"cylinder\", \"ellipsoid\", \"square\", \"disc\", \"circle\", \"mesh\", \"gmsh\", or \"direct\" (default \"grid\").";
+            dim: u8;                    "the dimensionality of the flex object (1, 2, or 3); ignored for types that imply it.";
+            dof: &'a str;               "the dof parametrization: \"full\", \"radial\", \"trilinear\", \"quadratic\", or \"2d\" (default \"full\").";
+            count: [u16; 3];            "the number of generated points in each dimension (grid/box/cylinder/ellipsoid).";
+            cellcount: [u16; 3];        "the number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).";
+            spacing: [f64; 3];          "the spacing between generated points in each dimension.";
+            scale: [f64; 3];            "the scaling of all point coordinates (applied before the pose transformation).";
+            radius: f64;                "the radius of the flex elements.";
+            mass: f64;                  "the total mass, divided evenly over the generated points.";
+            inertiabox: f64;            "the equivalent-inertia box size used to set each body's rotational inertia.";
+            equality: u8;               "the edge equality constraint: 0 none, 1 edge, 3 strain.";
+            rigid: bool;                "whether all points are vertices in the parent body (no new bodies created).";
+            flatskin: bool;             "render flex skin with flat shading.";
+            elastic2d: u8;              "the 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both.";
+            pos: [f64; 3];              "the translation of all points relative to the parent body frame.";
+            quat: [f64; 4];             "the quaternion rotation of all points around the position offset.";
+            origin: [f64; 3];           "the flexcomp origin used to build a volumetric mesh from a surface mesh.";
+            file: &'a str;              "the name of a mesh asset in the spec, or else the file to load the surface or volumetric mesh from.";
+            vfs: &'a MjVfs;             "the virtual file system used to resolve the mesh file (unused for a mesh asset).";
+            default_class: &'a str;     "the name of the default class of the flex."
         ]
     }
 }
@@ -2677,11 +2676,11 @@ impl MjsBody {
     ///
     /// Creates a flex with auto-generated bodies, joints, and optional equality constraints, the
     /// programmatic equivalent of the `flexcomp` element, configured via
-    /// [`MjFlexcompConfig`]. Wraps [`mjs_makeFlex`].
+    /// [`MjFlexcompConfig`]. Wraps [`mjs_makeFlexDefault`].
     ///
     /// # Panics
-    /// Panics if MuJoCo fails to create the flex, or if `name` or any string in
-    /// `config` contains an interior NUL byte.
+    /// Panics if MuJoCo fails to create the flex, if [`MjSpec`] does not have a default class  with name
+    /// [`MjFlexcompConfig::default_class`], or if strings in [`MjFlexcompConfig`] contain NULL bytes.
     ///
     /// # Note
     /// Allocation failures cause MuJoCo to abort the process.
@@ -2690,13 +2689,15 @@ impl MjsBody {
         self.try_add_flexcomp(name, config).unwrap()
     }
 
-    /// Fallible version of [`Self::add_flexcomp`]. Wraps [`mjs_makeFlex`].
+    /// Fallible version of [`Self::add_flexcomp`]. Wraps [`mjs_makeFlexDefault`].
     ///
     /// # Errors
     /// Returns [`MjEditError::InvalidParameter`] when `config.count` has more than
     /// [`i32::MAX`] / 3 points, when `config.cellcount` has more than [`i32::MAX`] / 3 nodes for a
     /// trilinear or quadratic `config.dof`, or with MuJoCo's error message when MuJoCo fails to
     /// create the flex.
+    /// Returns [`MjEditError::NotFound`] when the name of a default class is given ([`MjFlexcompConfig::default_class`])
+    /// but the default with that name does not exist.
     ///
     /// # Panics
     /// Panics if `name` or any string in `config` contains an interior NUL byte.
@@ -2748,10 +2749,31 @@ impl MjsBody {
         let quat_ptr = config.quat.as_ref().map_or(ptr::null(), |a| a as *const [f64; 4]);
         let origin_ptr = config.origin.as_ref().map_or(ptr::null(), |a| a as *const [f64; 3]);
 
+        let default = config.default_class.map(|name| {
+            let c_name = CString::new(name).unwrap();  // we won't handle nulls inside strings.
+            // SAFETY: While MjsBody exists, the spec is always valid (ensured by borrowed checker),
+            //         the C name is checked for NULL errors inside CString.
+            let default = unsafe { mjs_findDefault(
+                self.owning_spec(),
+                c_name.as_ptr()
+            ) };
+
+            if default.is_null() {
+                return Err(MjEditError::NotFound);
+            }
+
+            // SAFETY: the output pointer is valid as long as the spec exists, which is always
+            //         during call to this method (try_add_flexcomp).
+            Ok(default as *const _)
+        });
+
+        // Switch Option<Result> to Result<Option> and return errors.
+        let default = default.transpose()?;
+
         // SAFETY: every pointer below is either null, which mjs_makeFlex reads as "use the
         // default", or borrows a local that outlives the call. MuJoCo retains no pointer of its own.
         let ptr = unsafe {
-            mjs_makeFlex(
+            mjs_makeFlexDefault(
                 self.ffi_mut(),
                 c_name.as_ptr(),
                 c_type.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
@@ -2773,6 +2795,7 @@ impl MjsBody {
                 origin_ptr,
                 c_file.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
                 config.vfs.map_or(ptr::null(), |v| v.ffi() as *const mjVFS),
+                default.unwrap_or(ptr::null()),
             )
         };
         // A null return is always a failed Make, which records its reason in the spec error.
@@ -3731,7 +3754,7 @@ mod tests {
             "compile must fail on the last cube face file, got {err:?}");
     }
 
-    /// Verifies procedural flex creation via [`MjsBody::add_flexcomp`] (wraps `mjs_makeFlex`):
+    /// Verifies procedural flex creation via [`MjsBody::add_flexcomp`] (wraps `mjs_makeFlexDefault`):
     /// the returned flex reflects the requested config, is registered in the spec, and the
     /// spec still compiles into a valid model.
     #[test]

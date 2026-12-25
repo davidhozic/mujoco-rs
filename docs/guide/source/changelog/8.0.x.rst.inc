@@ -147,6 +147,10 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp` now accepts a
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>cellcount` with more
   nodes than the flex has points.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>add_flex_with_class` :sup:`new`
+  creates a flex with values inherited from the given default class.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>default` :sup:`new`
+  configures the (name of) default class of a generated flex.
 
 *Prelude*
 
