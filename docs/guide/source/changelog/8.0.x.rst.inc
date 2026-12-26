@@ -13,6 +13,9 @@
   See :ref:`the migration guide <migrate_8_0_prelude>`.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>constraint_update` no longer has the
   ``flg_cone_hessian`` parameter.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` is now an ``unsafe fn``.
+  The caller must call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision` first.
+  See :ref:`the migration guide <migrate_8_0_make_constraint>`.
 - A flex can have one material per element. Consequently, on
   :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex`,
 
@@ -23,6 +26,11 @@
   - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex::<method>append_material` :sup:`new`
     appends a new material to the list. This should be used when setting materials with **spaces** in their name.
   - ``with_material`` has been removed.
+
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsGeom::<method>plugin_mut` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsActuator::<method>plugin_mut` are no longer available
+  for members inside a tree of a default class. MJCF does not support this in any case, thus this is
+  simultaneously a bug fix. Set the plugin on each element instead.
 
 - The fields
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>radius`,
@@ -169,6 +177,8 @@
 
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
   refuses a model with equal assets but different bodies or geoms.
+- Views and ``Info`` structs of a loaded MJB model with descending data addresses no longer have an invalid length
+  in release builds. Creating them now panics.
 - Dropping a |mj_renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
 - :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_rgb`,
   :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth` and

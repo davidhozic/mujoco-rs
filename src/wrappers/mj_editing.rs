@@ -1139,6 +1139,11 @@ impl<Capability> MjsJoint<Capability> {
 ** Geom specification
 ***************************/
 mjs_struct!(Geom with SpecObject: MjsGeom<Capability> <= mjsGeom);
+
+impl MjsGeom {  // MjsGeom<InTree>. Defaults don't have plugins.
+    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
+}
+
 impl<Capability> MjsGeom<Capability> {
     getter_setter! {
         [&] with, get, [
@@ -1155,8 +1160,6 @@ impl<Capability> MjsGeom<Capability> {
             [ffi, ffi_mut] fluid_coefs: &[MjtNum; 5];              "ellipsoid-fluid interaction coefs."
         ]
     }
-
-    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
 
     getter_setter!([&] with, get, set, [
         [ffi, ffi_mut] type_ + _: MjtGeomBase [force]; "geom type.";
@@ -1294,6 +1297,11 @@ impl MjsFrame {
 ** Actuator specification
 ***************************/
 mjs_struct!(Actuator with SpecObject: MjsActuator<Capability> <= mjsActuator);
+
+impl MjsActuator {  // MjsActuator<InTree>. Defaults don't have plugins.
+    nested_handle!(plugin: MjsPluginReference; "actuator plugin.");
+}
+
 impl<Capability> MjsActuator<Capability> {
     getter_setter! {
         [&] with, get, [
@@ -1310,8 +1318,6 @@ impl<Capability> MjsActuator<Capability> {
             [ffi, ffi_mut] actrange: &[f64; 2];                        "activation range.";
         ]
     }
-
-    nested_handle!(plugin: MjsPluginReference; "actuator plugin.");
 
     getter_setter!([&] with, get, set, [
         [ffi, ffi_mut] type_ + _: MjtActuator;        "element the actuator is written with.";

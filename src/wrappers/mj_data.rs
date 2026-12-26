@@ -639,8 +639,15 @@ impl<M: ModelType> MjData<M> {
         unsafe { mj_collision(self.model.ffi(), self.ffi_mut()) }
     }
 
-    /// Construct constraints.
-    pub fn make_constraint(&mut self) {
+    /// Construct constraints. Wraps [`mj_makeConstraint`].
+    ///
+    /// # Safety
+    /// The caller must call [`MjData::collision`] first, without calling any other pipeline method
+    /// in between. Otherwise constraint islands, dual matrices and the effective metric of
+    /// the previous constraints are not reset. In such case, other MuJoCo methods can access
+    /// memory out-of-bounds.
+    pub unsafe fn make_constraint(&mut self) {
+        // SAFETY: the caller guarantees that mj_collision cleared the state of the old constraints.
         unsafe { mj_makeConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 

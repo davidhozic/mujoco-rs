@@ -19,6 +19,25 @@ Constraint update has no cone Hessian flag
     data.constraint_update(&jar, Some(&mut cost)).unwrap();
 
 
+.. _migrate_8_0_make_constraint:
+
+Constraint construction is unsafe
+---------------------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` is now an ``unsafe fn``.
+Call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision` first.
+
+.. code-block:: rust
+
+    // Before
+    data.make_constraint();
+
+    // After
+    data.collision();
+    // SAFETY: collision ran immediately before this call.
+    unsafe { data.make_constraint() };
+
+
 A flex has a list of materials
 ------------------------------
 
