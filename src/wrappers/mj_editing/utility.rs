@@ -305,8 +305,9 @@ impl OwningSpec for MjsBody {
 ***************************/
 /// Generates adder methods for spec elements that can inherit defaults.
 /// Specifically, this adds: add_X, add_X_with_class.
+/// An optional `[Suffix]` after the $name appends the `Suffix`  at the end of C FFI function name.
 macro_rules! add_x_method {
-    ($($name:ident),*) => {paste::paste! {
+    ($($name:ident $([$ffi_suffix:ident])?),*) => {paste::paste! {
         $(
             #[doc = concat!(
                 "Add and return a child [`", stringify!([<Mjs $name:camel>]), "`].\n\n",
@@ -316,7 +317,7 @@ macro_rules! add_x_method {
             pub fn [<add_ $name>](&mut self) -> &mut [<Mjs $name:camel>] {
                 // SAFETY: the element is freshly allocated by C++ operator new, so it is aligned,
                 // initialized and unaliased. A null pointer becomes `None`.
-                let ptr = unsafe { [<mjs_add $name:camel>](self.ffi_mut(), ptr::null()) };
+                let ptr = unsafe { [<mjs_add $name:camel $($ffi_suffix)?>](self.ffi_mut(), ptr::null()) };
                 unsafe { [<Mjs $name:camel>]::from_ffi_ptr_mut(ptr) }
                     .expect(concat!("mjs_add", stringify!([<$name:camel>]), " must be non-null (allocation failed?)"))
             }
@@ -344,7 +345,7 @@ macro_rules! add_x_method {
                         return Err(MjEditError::NotFound);
                     }
 
-                    let ptr = [<mjs_add $name:camel>](self.ffi_mut(), default);
+                    let ptr = [<mjs_add $name:camel $($ffi_suffix)?>](self.ffi_mut(), default);
                     Ok([<Mjs $name:camel>]::from_ffi_ptr_mut(ptr).expect(
                         concat!("mjs_add", stringify!([<$name:camel>]), " returned null; allocation failed")
                     ))

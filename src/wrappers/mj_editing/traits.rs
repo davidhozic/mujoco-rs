@@ -86,8 +86,19 @@ pub trait SpecItem: SpecElement {
     }
 
     /// Assign the item to a default class.
+    ///
+    /// <div class="warning">
+    /// Setting the class name only affects NEW children of this item (if it supports having children).
+    /// While the name of the default class is still set to this item, its attribute values
+    /// (and of its existing children) will not be copied over from the given default class.
+    ///
+    /// When saving to XML, this will show as the class name being set, with all attributes that differ
+    /// between item and the default class being explicitly overridden to the item's attribute value.
+    /// </div>
+    ///
     /// # Errors
     /// Returns [`MjEditError::NotFound`] when the default with the `class_name` doesn't exist.
+    ///
     /// # Panics
     /// When the `class_name` contains '\0' characters, a panic occurs.
     fn set_default(&mut self, class_name: &str) -> Result<(), MjEditError> {
@@ -104,7 +115,7 @@ pub trait SpecItem: SpecElement {
         Ok(())
     }
 
-    /// Builder style make the item inherit from a default class.
+    /// Builder-style version of [`SpecItem::set_default`].
     /// # Errors
     /// Same as [`SpecItem::set_default`].
     /// # Panics
