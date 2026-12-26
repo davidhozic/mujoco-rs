@@ -149,8 +149,10 @@
   nodes than the flex has points.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>add_flex_with_class` :sup:`new`
   creates a flex with values inherited from the given default class.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>default` :sup:`new`
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>default_class` :sup:`new`
   configures the (name of) default class of a generated flex.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>set_userfacetexcoord` is no longer
+  ``unsafe``, because this attribute is now checked inside MuJoCo during |mj_spec| compilation.
 
 *Prelude*
 
