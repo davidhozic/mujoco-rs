@@ -130,7 +130,7 @@ writable_tables! {
     flex_conaffinity,      flex_priority,         flex_selfcollide,      flex_activelayers,
     flex_adhesionside,     flex_ipc,              flex_cellempty,        flex_cagediag,
     geom_castshadow,       tendon_tensionref,     flex_group,            flex_edgeequality,
-    flexedge_rigid,        flex_flatskin,         skin_group,            tex_colorspace,
+    flex_centered,         flex_flatskin,         skin_group,            tex_colorspace,
     tex_data,              mat_texuniform,        pair_signature,        exclude_signature,
     eq_active0,            tendon_group,          tendon_limited,        tendon_actfrclimited,
     actuator_actlimited,   actuator_actearly,     actuator_group,        actuator_forcelimited,
@@ -147,7 +147,7 @@ fn is_left_out_field(field: &str) -> bool {
         || field == "mesh_extrema" || field.starts_with("mesh_poly")
         || matches!(field, "npolygonmax" | "nmeshdegmax")
         || matches!(field, "bvh_child" | "bvh_nodeid" | "oct_child" | "noct" | "mesh_octadr" | "mesh_octnum")
-        || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple" | "flex_centered")
+        || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple")
         || matches!(field, "mesh_face" | "mesh_facenormal" | "mesh_facetexcoord" | "mesh_graph")
         || matches!(field, "nmeshhullvert" | "nmeshhullblk" | "mesh_hullvertadr" | "mesh_hullblk" | "mesh_hulledge_id")
 }

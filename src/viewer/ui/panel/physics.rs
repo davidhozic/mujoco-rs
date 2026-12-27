@@ -295,6 +295,8 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
         // Perform three-way merge with the purpose of only copying fields that changed since last lock,
         // instead of everything. Doing otherwise would erase any changes made to `data_passive` (e.g., external sync)
         // while the viewer is processing UI components.
-        ThreeWayMerge::merge(lock.data_passive.model_opt_mut(), &mut options, &mut options_old);
+        let mut passive_opt = lock.data_passive.model_opt().clone();
+        ThreeWayMerge::merge(&mut passive_opt, &mut options, &mut options_old);
+        lock.data_passive.set_model_opt(passive_opt);
     });
 }

@@ -389,7 +389,9 @@ impl ViewerSharedState {
     /// Performs a bidirectional three-way merge of [`MjModel::opt`] between the viewer's
     /// passive model and the provided option struct.
     pub fn sync_model_opt(&mut self, opt: &mut MjOption) {
-        ThreeWayMerge::merge(opt, self.data_passive.model_opt_mut(), &mut self.prev_opt);
+        let mut passive_opt = self.data_passive.model_opt().clone();
+        ThreeWayMerge::merge(opt, &mut passive_opt, &mut self.prev_opt);
+        self.data_passive.set_model_opt(passive_opt);
         self.last_opt_sync_time = Instant::now();
     }
 

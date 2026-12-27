@@ -34,7 +34,9 @@ fn main() {
             {
                 let mut lock = shared_state.lock().unwrap();
                 lock.sync_data(&mut data);
-                lock.sync_model_opt(data.model_opt_mut());
+                let mut opt = data.model_opt().clone();
+                lock.sync_model_opt(&mut opt);
+                data.set_model_opt(opt);
                 lock.sync_model_vis(data.model_vis_mut());
                 lock.sync_model_stat(data.model_stat_mut());
                 // OR

@@ -44,7 +44,7 @@ use crate::mujoco_c::{
     mjBatch, mjBatchConfig, mjBatchRecord, mjModel, mj_stateSize, mjb_defaultConfig, mjb_deleteBatch,
     mjb_error, mjb_expand, mjb_expanded, mjb_forward, mjb_getData, mjb_getModel, mjb_model,
     mjb_makeBatch, mjb_nstate, mjb_nthread, mjb_output, mjb_persistent, mjb_reset, mjb_rollout,
-    mjb_setConst, mjb_state, mjb_status, mjb_step, mjb_warning
+    mjb_setConst, mjb_state, mjb_status, mjb_step, mjb_warning, mj_isSparse
 };
 use crate::wrappers::mj_model::{MjModel, MjModelLayout, MjtStage};
 use crate::util::{ERROR_BUF_LEN, checked_c_len, string_from_c};
@@ -557,6 +557,11 @@ impl MjBatch {
     /// batch, copies the whole [`MjData`] instead.
     /// Wraps [`mjb_getData`].
     ///
+    /// If the batch is persistent and the Jacobian type (dense or sparse) or the friction cone of the
+    /// two models differs or is [expanded](MjBatch::expand), this method also calls
+    /// [`MjData::forward`] on `data`, which recomputes some derived quantities
+    /// (e.g., contacts, constraints, accelerations and sensor data).
+    ///
     /// # Errors
     /// Returns [`MjBatchError::IncompatibleModel`] if `data` was created from a model that is not
     /// compatible with the batch's model.
@@ -579,6 +584,21 @@ impl MjBatch {
         //         `mjb_getData` only reads the batch, under its internal mutex.
         unsafe {
             mjb_getData(self.handle.as_ptr(), index as i32, data.ffi_mut());
+        }
+
+        // SAFETY: the batch's model is valid while this MjBatch exists.
+        let (source, source_sparse) = unsafe {
+            let source = mjb_model(self.handle.as_ptr());
+            (&*source, mj_isSparse(source) == 1)
+        };
+
+        if self.persistent() && (
+            source_sparse != data.model().is_sparse() ||
+            source.opt.cone != data.model().opt().cone ||
+            self.expanded::<i32>("opt.jacobian").is_ok() ||
+            self.expanded::<i32>("opt.cone").is_ok()
+        ) {
+            data.forward();
         }
 
         Ok(())

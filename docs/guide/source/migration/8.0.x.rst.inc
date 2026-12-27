@@ -19,23 +19,36 @@ Constraint update has no cone Hessian flag
     data.constraint_update(&jar, Some(&mut cost)).unwrap();
 
 
-.. _migrate_8_0_make_constraint:
+.. _migrate_8_0_unsafe_options:
 
-Constraint construction is unsafe
----------------------------------
+Changes of physics options on existing data
+-----------------------------------------------
 
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` is now an ``unsafe fn``.
-Call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision` first.
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``.
+Use :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt` instead.
+If you use ``model_opt_mut``, and change the ``jacobian`` or the ``cone``,
+you must also call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step1` or
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before calling other methods,
+in order to recompute the necessary derived quantities
+(e.g., contacts, constraints, accelerations and sensor data).
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and ``set_model_opt``
+already do this when the Jacobian type (dense or sparse) or the friction cone changes.
 
 .. code-block:: rust
 
     // Before
-    data.make_constraint();
+    data.model_opt_mut().timestep = 0.001;
 
     // After
-    data.collision();
-    // SAFETY: collision ran immediately before this call.
-    unsafe { data.make_constraint() };
+    let mut opt = data.model_opt().clone();
+    opt.timestep = 0.001;
+    data.set_model_opt(opt);
+
+    // Or, without the copy
+    // SAFETY: jacobian and cone do not change.
+    unsafe { data.model_opt_mut() }.timestep = 0.001;
 
 
 A flex has a list of materials

@@ -1017,7 +1017,8 @@ impl MjvScene {
     /// into the context and the scene arrays, so a larger value makes [`MjvScene::render`] read
     /// out of bounds. A flex or a skin geom needs its own `objid`: the geom starts at `-1`, which
     /// indexes neither array. A flex geom with a non-negative `dataid` must also keep
-    /// `size[1]..size[1] + size[2]` inside the face range of its flex.
+    /// `size[1]..size[1] + size[2]` inside the face range of its flex. The `label` must stay
+    /// NUL-terminated ([`MjvGeom::set_label`] ensures this).
     ///
     /// # Panics
     /// Panics when `ngeom >= maxgeom` (the scene's geom buffer is full).
@@ -1027,7 +1028,7 @@ impl MjvScene {
         &mut self, geom_type: MjtGeom, size: Option<[MjtNum; 3]>,
         pos: Option<[MjtNum; 3]>, mat: Option<[MjtNum; 9]>, rgba: Option<[f32; 4]>
     ) -> &mut MjvGeom {
-        // SAFETY: the caller upholds the index contract of `try_create_geom`.
+        // SAFETY: the caller upholds the contract of `try_create_geom`.
         unsafe { self.try_create_geom(geom_type, size, pos, mat, rgba) }
             .expect("create_geom failed: scene full")
     }
@@ -1035,7 +1036,7 @@ impl MjvScene {
     /// Fallible version of [`MjvScene::create_geom`].
     ///
     /// # Safety
-    /// The caller upholds the same index contract as in [`MjvScene::create_geom`].
+    /// The caller upholds the same contract as in [`MjvScene::create_geom`].
     ///
     /// # Errors
     /// Returns [`MjSceneError::SceneFull`] when `ngeom >= maxgeom`.

@@ -837,17 +837,16 @@ macro_rules! vec_set {
         )*
     }};
 
-    ($($([$unsafe_kw:ident : $safety:literal])? $name:ident: $input_type:ty => $type:ty $({$check:expr , $reason:literal} => $err:ty)?; $comment:expr);* $(;)?) => {paste::paste!{
+    ($($name:ident: $input_type:ty => $type:ty $({$check:expr , $reason:literal} => $err:ty)?; $comment:expr);* $(;)?) => {paste::paste!{
         $(
             #[doc = concat!("Set ", $comment
                 $(, "\n\n# Errors\nReturns ", $reason, " (in that case nothing is written).")?
-                $(, "\n\n# Safety\n", $safety)?
             )]
-            pub $($unsafe_kw)? fn [<set_ $name>](&mut self, value: &[$input_type]) $(-> Result<(), $err>)? {
+            pub fn [<set_ $name>](&mut self, value: &[$input_type]) $(-> Result<(), $err>)? {
                 $(for &v in value { ($check)(v)?; })?
                 $crate::util::assert_ptr_cast_valid::<$input_type, $type>(value.as_ptr());
                 // SAFETY: the assert proves the types are layout-compatible, and the `$check` loop
-                // or the caller's `# Safety` contract covers the value range that C relies on.
+                // covers the value range that C relies on.
                 let raw = unsafe { std::slice::from_raw_parts(value.as_ptr().cast(), value.len()) };
                 unsafe { [<write_mjs_vec_ $type>](raw, self.ffi().$name) };
                 $(Ok::<(), $err>(()))?

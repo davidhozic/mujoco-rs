@@ -1828,12 +1828,7 @@ impl<Capability> MjsFlex<Capability> {
     vec_set! {
         texcoord: f32;          "vertex texture coordinates.";
         elem: i32;              "element vertex ids.";
-    }
-
-    vec_set! {
-        [unsafe: "The slice must have exactly `(dim + 1) * nelem` entries and every entry \
-                  must be a valid index into the flex texture coordinates."
-        ] elemtexcoord: i32 => i32; "element texture coordinates.";
+        elemtexcoord: i32;      "element texture coordinates.";
     }
 }
 
@@ -2231,17 +2226,12 @@ impl<Capability> MjsMesh<Capability> {
         usernormal: f32;             "user normal data.";
         usertexcoord: f32;           "user texcoord data.";
         userface: i32;               "user vertex indices.";
+        userfacenormal: i32;         "user face normal indices.";
         userfacetexcoord: i32;       "user texcoord indices.";
         usernode: f64;               "user volume node coordinates.";
         usertet: i32;                "user tetrahedral cell indices.";
     }
 
-    vec_set! {
-        [unsafe: "Every entry must be in `0..N`, where `N` is the number of user normals: the \
-                  length of the slice passed to `set_usernormal` divided by 3 (each normal is 3 \
-                  `f32`: x, y, z)."]
-            userfacenormal: i32 => i32; "user face normal indices.";
-    }
 }
 
 /***************************
@@ -2304,13 +2294,7 @@ impl MjsSkin {
         texcoord: f32;          "texture coordinates.";
         bindpos: f32;           "bind pos.";
         bindquat: f32;          "bind quat.";
-    }
-
-    vec_set! {
-        [
-            unsafe:
-                "The slice length must be a multiple of 3 and every entry must be in `0..nvert`  (the number of skin vertices)."
-        ] face: i32 => i32; "faces.";
+        face: i32;              "faces.";
     }
 
     vec_vec_append! {

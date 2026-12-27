@@ -96,12 +96,23 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
 
     /// Syncs the simulation state with the C++ viewer.
     /// Returns `true` when the viewer is still open.
+    ///
+    /// If the user changed the Jacobian type (dense or sparse) or the friction cone in the viewer,
+    /// this method also calls [`MjData::forward`].
     pub fn sync(&mut self) -> bool {
         if let Some(simulate) = self.simulate && self.running() {
+            let model = self.data.model();
+            let (old_sparse, old_cone) = (model.is_sparse(), model.opt().cone);
+
             // SAFETY: `simulate` is valid until `close()`, which runs before it is destroyed.
             // Simulate locks its own mutex against the render thread, and `&mut self` ensures
             // no Rust reference into the model or data is alive while C++ writes to them.
             unsafe { mujoco_cSimulate_Sync(simulate, 0) };
+
+            let model = self.data.model();
+            if model.is_sparse() != old_sparse || model.opt().cone != old_cone {
+                self.data.forward();
+            }
             true
         } else { false }
     }

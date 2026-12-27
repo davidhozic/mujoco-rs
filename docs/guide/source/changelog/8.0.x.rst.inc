@@ -13,9 +13,47 @@
   See :ref:`the migration guide <migrate_8_0_prelude>`.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>constraint_update` no longer has the
   ``flg_cone_hessian`` parameter.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` is now an ``unsafe fn``.
-  The caller must call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision` first.
-  See :ref:`the migration guide <migrate_8_0_make_constraint>`.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``.
+  Use :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt` :sup:`new` instead.
+  See :ref:`the migration guide <migrate_8_0_unsafe_options>`.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>tree_awake_mut` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>body_awake_mut` are now ``unsafe fn``,
+  because MuJoCo does not check the values. The latter also applies to the body view (``awake``).
+  These are outputs which are not to be changed in any case.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut` is now an ``unsafe fn``,
+  and :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` now also compares this array.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_swap_model` now also call
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` when the new model
+  changes the Jacobian type (dense or sparse) or the friction cone.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_to` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_visual_to` now also call
+  ``forward`` on the destination when the Jacobian type or the friction cone of the two models differs.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>copy_data_into` does the same
+  for a persistent batch.
+- The following |mj_data| methods now panic when the results (from prior MuJoCo pipeline stages)
+  that they need are missing, or when old results that they do not reset are still present
+  (``make_constraint``, ``island``):
+
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step2`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward_skip`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>inverse_skip`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>fwd_velocity`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>fwd_constraint`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>euler`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>implicit`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>inv_velocity`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>inv_constraint`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>compare_fwd_inv`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>transmission`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>island`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>project_constraint`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>reference_constraint`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>constraint_update`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>print`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>print_formatted`.
+
 - A flex can have one material per element. Consequently, on
   :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex`,
 
@@ -159,8 +197,15 @@
   creates a flex with values inherited from the given default class.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>default_class` :sup:`new`
   configures the (name of) default class of a generated flex.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>set_userfacetexcoord` is no longer
-  ``unsafe``, because this attribute is now checked inside MuJoCo during |mj_spec| compilation.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>set_userfacetexcoord`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>set_userfacenormal`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex::<method>set_elemtexcoord` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsSkin::<method>set_face` are no longer
+  ``unsafe``, because MuJoCo checks these attributes during |mj_spec| compilation.
+
+*Model*
+
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_centered_mut` is no longer ``unsafe``.
 
 *Prelude*
 
@@ -200,6 +245,8 @@
 - The ``cpp-viewer`` Cargo feature now links with archives that GCC made with link-time optimization.
 - :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables
   and the text content, making a model with differing text of equal length now compatible.
+- :docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjCppViewerSharedState::<method>sync` now also calls
+  ``MjData::forward`` when the user changes the Jacobian type or the friction cone in the C++ viewer.
 
 .. rubric:: Other changes
 

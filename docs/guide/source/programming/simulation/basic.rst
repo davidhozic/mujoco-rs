@@ -222,28 +222,34 @@ such as physics parameters --- part of |mj_model|.
     See `MuJoCo's documentation <https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes>`_
     for a list of parameters that are safe to change.
 
-Direct mutation with ``model_opt_mut`` / ``model_vis_mut`` / ``model_stat_mut``
--------------------------------------------------------------------------------
+Changes with ``set_model_opt`` / ``model_vis_mut`` / ``model_stat_mut``
+-----------------------------------------------------------------------
 
 When the model-handle type ``M`` implements ``ModelTypeMut``
-(e.g., ``Box<MjModel>``), the safe accessors
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut`,
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_vis_mut`, and
+(e.g., ``Box<MjModel>``), :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt`
+replaces the model's physics options, while the accessors
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_vis_mut` and
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_stat_mut`
-give direct mutable access to the model's physics options, visualization settings,
-and statistics respectively.
+give direct mutable access to the visualization settings and statistics, respectively.
+If the new options change the Jacobian type (dense or sparse) or the friction cone, ``set_model_opt`` also
+calls :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward`,
+which recomputes the derived quantities. The ``unsafe``
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` gives direct
+mutable access to the physics options, without calling ``forward``.
 
 .. code-block:: rust
     :linenos:
-    :emphasize-lines: 6, 7
+    :emphasize-lines: 6-9
 
     use mujoco_rs::prelude::*;
 
     fn main() {
         let model = Box::new(MjModel::from_xml("model.xml").expect("could not load the model"));
         let mut data = MjData::new(model);
-        data.model_opt_mut().timestep = 0.004;
-        data.model_opt_mut().gravity[2] = -5.0;
+        let mut opt = data.model_opt().clone();
+        opt.timestep = 0.004;
+        opt.gravity[2] = -5.0;
+        data.set_model_opt(opt);
     }
 
 .. note::
@@ -254,7 +260,7 @@ and statistics respectively.
     It requires ``M: ModelTypeMut`` and is unsafe because swapping to an
     incompatible model can violate internal invariants.
 
-    ``model_opt_mut`` and its siblings are **not** available when ``M`` is a shared-ownership
+    ``set_model_opt`` and its siblings are **not** available when ``M`` is a shared-ownership
     type (e.g., ``Arc<MjModel>``, ``&MjModel``). In those cases,
     use :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model`
     or its fallible twin :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_swap_model`
@@ -262,7 +268,7 @@ and statistics respectively.
     or in a returned error, respectively.
 
 See the :gh-example:`simulation/model_parameters.rs` example for a complete runnable comparison of both
-approaches (``model_opt_mut`` and ``swap_model``).
+approaches (``set_model_opt`` and ``swap_model``).
 
 Swapping models with ``swap_model``
 --------------------------------------
@@ -271,6 +277,8 @@ When ``M`` does not implement ``ModelTypeMut`` (e.g., ``Arc<MjModel>``), or when
 swap in an entirely different model instance, use the ``swap_model`` method
 or the ``try_swap_model`` method,
 which swap the |mj_model| owned by |mj_data| for the |mj_model| given as parameter.
+If the new model changes the Jacobian type (dense or sparse) or the friction cone,
+both also call ``forward``, which recomputes the derived quantities.
 
 .. code-block:: rust
     :linenos:

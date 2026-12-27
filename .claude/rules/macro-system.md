@@ -97,6 +97,15 @@ and a reset only sets `parena = 0`); a fresh read of zero is only the kernel han
 For a numeric field the `_mut` accessor is unsafe only because `&mut [T]` also allows reads; do not
 read that as an index hazard.
 
+Judge only the field's own memory:
+
+- A field that MuJoCo fills or zeroes in the call that allocates it is safe to read. A field that is
+  NULL or has length 0 until MuJoCo fills it is also safe.
+- A numeric field that MuJoCo zeroes at creation and reset stays safe, even if a stage that runs too
+  early copies uninitialized numbers into it (`sensordata`, `qacc_smooth`).
+- An enum or `bool` field must never show an invalid value, whatever the cause. If a cheap check can
+  block the cause, add the check. If not, mark the field `(read = unsafe)`.
+
 **How to decide.** Trace the C source, not the header comment:
 
 1. Find the allocation (`mj_arenaAlloc*`, a module-local arena macro) and the pipeline stage that
