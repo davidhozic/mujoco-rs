@@ -35,13 +35,18 @@ For example, this is how loading a model and running a simulation looks like in 
             #include <mujoco/mujoco.h>
 
             int main(void) {
+                mjModel* model;
+                mjData* data;
                 char error[1000];
-                mjModel* model = mj_loadXML("model.xml", NULL, error, sizeof(error));
+
+                model = mj_loadXML("model.xml", NULL, error, sizeof(error));
+
                 if (!model) {
-                    printf("could not load the model: %s\n", error);
+                    printf("model could not be loaded: %s\n", error);
                     return 1;
                 }
-                mjData* data = mj_makeData(model);
+
+                data = mj_makeData(model);
 
                 for (int i = 0; i < 1000; i++) {
                     mj_step(model, data);
