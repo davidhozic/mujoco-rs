@@ -19,6 +19,11 @@ Constraint update has no cone Hessian flag
     data.constraint_update(&jar, Some(&mut cost)).unwrap();
 
 
+Read-only ``threadlock``
+------------------------
+``MjData::set_threadlock`` and ``MjData::with_threadlock`` have been removed, because
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>threadlock` is internal state of MuJoCo.
+
 .. _migrate_8_0_unsafe_options:
 
 Changes of physics options on existing data

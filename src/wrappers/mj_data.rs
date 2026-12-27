@@ -2091,6 +2091,7 @@ impl<M: ModelType> MjData<M> {
     ]}
 
     getter_setter! {get, [
+        [ffi] threadlock: MjtBool; "disable stack freeing during threaded execution.";
         [ffi] flg_energypos: MjtBool; "has mj_energyPos been called.";
         [ffi] flg_energyvel: MjtBool; "has mj_energyVel been called.";
         [ffi] flg_subtreevel: MjtBool; "has mj_subtreeVel been called.";
@@ -2099,7 +2100,6 @@ impl<M: ModelType> MjData<M> {
 
     getter_setter! {with, get, set, [
         [ffi, ffi_mut] time: MjtNum; "simulation time.";
-        [ffi, ffi_mut] threadlock: MjtBool; "disable stack freeing during threaded execution.";
     ]}
 
     getter_setter! {with, get, [

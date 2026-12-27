@@ -20,6 +20,9 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>body_awake_mut` are now ``unsafe fn``,
   because MuJoCo does not check the values. The latter also applies to the body view (``awake``).
   These are outputs which are not to be changed in any case.
+- The methods ``set_threadlock`` and ``with_threadlock`` of
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData` have been removed, because
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>threadlock` is internal state of MuJoCo.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut` is now an ``unsafe fn``,
   and :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` now also compares this array.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and
@@ -203,6 +206,13 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsSkin::<method>set_face` are no longer
   ``unsafe``, because MuJoCo checks these attributes during |mj_spec| compilation.
 
+*Data*
+
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efm_diag`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efm_fluid`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efm_ts` and their ``_mut`` variants
+  are no longer ``unsafe``.
+
 *Model*
 
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_centered_mut` is no longer ``unsafe``.
@@ -222,8 +232,6 @@
 
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
   refuses a model with equal assets but different bodies or geoms.
-- Views and ``Info`` structs of a loaded MJB model with descending data addresses no longer have an invalid length
-  in release builds. Creating them now panics.
 - Dropping a |mj_renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
 - :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_rgb`,
   :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth` and
