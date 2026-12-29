@@ -24,6 +24,30 @@ Read-only ``threadlock``
 ``MjData::set_threadlock`` and ``MjData::with_threadlock`` have been removed, because
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>threadlock` is internal state of MuJoCo.
 
+.. _migrate_8_0_stages:
+
+Pipeline stages need their prior stages
+---------------------------------------
+
+Some |mj_data| methods that run or read a single pipeline stage now panic when the results of the prior stages
+are missing. Call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` or
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step1` first.
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` also panics when old
+constraints are still present. Call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision`
+directly before it.
+
+.. code-block:: rust
+
+    // Before
+    data.step();
+    data.make_constraint();
+
+    // After
+    data.step();
+    data.collision();
+    data.make_constraint();
+
+
 .. _migrate_8_0_unsafe_options:
 
 Changes of physics options on existing data

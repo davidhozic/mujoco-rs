@@ -33,6 +33,7 @@ exclude = [
     ".readthedocs.yaml",
     ".vscode/",
     "__pycache__/",
+    "AGENTS.md",
     "assets/",
     "docs/",
     "Dockerfile.ubuntu",

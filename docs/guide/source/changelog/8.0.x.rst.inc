@@ -42,7 +42,7 @@
   for a persistent batch.
 - The following |mj_data| methods now panic when the results (from prior MuJoCo pipeline stages)
   that they need are missing, or when old results that they do not reset are still present
-  (``make_constraint``, ``island``):
+  (``make_constraint``, ``island``). See :ref:`the migration guide <migrate_8_0_stages>`:
 
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step2`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward_skip`;
@@ -266,6 +266,7 @@
     to the target.
   - Pressing the Escape key in the exit modal no longer triggers MuJoCo's tracking camera to be freed.
   - The camera list no longer discards the view of the free camera.
+  - The "Orthographic" checkbox now changes the current camera immediately.
   - MuJoCo's font of overlay text is now scaled with the window's scaling correctly (e.g., on high-DPI displays).
   - Screenshots now save with millisecond timestamps thus preventing overwrites of each other when they were taken
     in the same second.

@@ -97,6 +97,7 @@ impl MjVfs {
     }
 
     /// Adds a file from disk to the virtual file system, searching in `directory`. 
+    /// A file that cannot be read is added as an empty file, without an error.
     /// # Returns
     /// `Ok(())` on success.
     /// # Errors
@@ -122,6 +123,7 @@ impl MjVfs {
     }
 
     /// Adds a file from disk to the virtual file system.
+    /// A file that cannot be read is added as an empty file, without an error.
     /// # Returns
     /// `Ok(())` on success.
     /// # Errors

@@ -1233,7 +1233,7 @@ impl MjModel {
     }
 
     /// Determine type of solver. Returns `true` for a dual solver: PGS, or any solver with
-    /// `noslip_iterations > 0`.
+    /// `noslip_iterations > 0` when [`MjtEnableBit::mjENBL_PRIMALNOSLIP`] is not enabled.
     /// Wraps [`mj_isDual`].
     pub fn is_dual(&self) -> bool {
         unsafe { mj_isDual(self.ffi()) == 1 }
