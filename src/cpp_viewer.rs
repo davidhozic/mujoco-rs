@@ -90,6 +90,8 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     /// # Safety
     /// Every geom must be valid for rendering with the viewer's model: each index field
     /// (`dataid`, `matid`, `texid`, `objid`) is `-1` or in range of its model array.
+    /// The `objid` of a flex or a skin geom must not be `-1`. A flex geom with a non-negative `dataid`
+    /// must also keep `size[1]..size[1] + size[2]` inside the face range of its flex.
     pub unsafe fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
         &mut self.user_geoms
     }

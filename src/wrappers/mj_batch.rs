@@ -556,9 +556,9 @@ impl MjBatch {
     /// batch, copies the whole [`MjData`] instead.
     /// Wraps [`mjb_getData`].
     ///
-    /// If the batch is persistent and the Jacobian type (dense or sparse), the friction cone or the
-    /// integrator of the two models differs or is [expanded](MjBatch::expand), this method also calls
-    /// [`MjData::forward`] on `data`, which recomputes some derived quantities
+    /// If the batch is persistent and the Jacobian type (dense or sparse), the friction cone, the
+    /// integrator or the stiffness of a flex differs between the two models or is [expanded](MjBatch::expand),
+    /// this method also calls [`MjData::forward`] on `data`, which recomputes some derived quantities
     /// (e.g., contacts, constraints, accelerations and sensor data).
     ///
     /// # Errors
@@ -591,13 +591,23 @@ impl MjBatch {
             (&*source, mj_isSparse(source) == 1)
         };
 
+        // The two flex tables also hold row counts and joint ids.
+        let same_table = |source: *const f64, table: &[f64]| {
+            // SAFETY: the batch's model has the layout of the data's model, thus an equal table length.
+            table.is_empty() || unsafe { std::slice::from_raw_parts(source, table.len()) } == table
+        };
+
         if self.persistent() && (
             source_sparse != data.model().is_sparse() ||
             source.opt.cone != data.model().opt().cone ||
             source.opt.integrator != data.model().opt().integrator ||
+            !same_table(source.flex_stiffness, data.model().flex_stiffness()) ||
+            !same_table(source.flex_bending, data.model().flex_bending()) ||
             self.expanded::<i32>("opt.jacobian").is_ok() ||
             self.expanded::<i32>("opt.cone").is_ok() ||
-            self.expanded::<i32>("opt.integrator").is_ok()
+            self.expanded::<i32>("opt.integrator").is_ok() ||
+            self.expanded::<f64>("flex_stiffness").is_ok() ||
+            self.expanded::<f64>("flex_bending").is_ok()
         ) {
             data.forward();
         }
