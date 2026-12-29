@@ -31,7 +31,7 @@ Changes of physics options on existing data
 
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``.
 Use :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt` instead.
-If you use ``model_opt_mut``, and change the ``jacobian`` or the ``cone``,
+If you use ``model_opt_mut``, and change the ``jacobian``, the ``cone`` or the ``integrator``,
 you must also call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step`,
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step1` or
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before calling other methods,
@@ -39,7 +39,7 @@ in order to recompute the necessary derived quantities
 (e.g., contacts, constraints, accelerations and sensor data).
 
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and ``set_model_opt``
-already do this when the Jacobian type (dense or sparse) or the friction cone changes.
+already do this when the Jacobian type (dense or sparse), the friction cone or the integrator changes.
 
 .. code-block:: rust
 
@@ -52,8 +52,29 @@ already do this when the Jacobian type (dense or sparse) or the friction cone ch
     data.set_model_opt(opt);
 
     // Or, without the copy
-    // SAFETY: jacobian and cone do not change.
+    // SAFETY: only the timestep changes.
     unsafe { data.model_opt_mut() }.timestep = 0.001;
+
+
+Sleep and flex edge arrays are unsafe to mutate
+-----------------------------------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tree_sleep_policy_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut` are now ``unsafe fn``.
+
+.. code-block:: rust
+
+    // Before
+    model.tree_sleep_policy_mut()[0] = MjtSleepPolicy::mjSLEEP_NEVER;
+
+    // After
+    // SAFETY: every tree can use this policy.
+    unsafe { model.tree_sleep_policy_mut()[0] = MjtSleepPolicy::mjSLEEP_NEVER; }
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>tree_awake_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>body_awake_mut` and ``awake`` of the mutable body view
+are now also unsafe to mutate. These are outputs which are not to be changed, thus remove such writes.
 
 
 A flex has a list of materials
@@ -96,6 +117,30 @@ are now an ``Option``. Using ``None`` will result in default values.
     let config = MjFlexcompConfig {
         radius: Some(0.01), flatskin: Some(true), elastic2d: Some(3), ..Default::default()
     };
+
+
+Plugins of default classes
+--------------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsGeom::<method>plugin_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>plugin_mut` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsActuator::<method>plugin_mut`
+(and their getters ``plugin``) are no longer available for members of a default class.
+Set the plugin on each element instead.
+
+.. code-block:: rust
+
+    // Before
+    let geom = spec.add_default("class", None).geom_mut();
+    let plugin = geom.plugin_mut();
+    plugin.set_active(true);
+    plugin.set_name("instance");
+
+    // After
+    let geom = spec.world_body_mut().add_geom();
+    let plugin = geom.plugin_mut();
+    plugin.set_active(true);
+    plugin.set_name("instance");
 
 
 Removed deprecated methods and error variants

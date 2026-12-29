@@ -97,6 +97,7 @@ for use from the Python programming language.
     ``ModelType`` and ``ModelTypeMut`` are ``unsafe`` traits with two rules: every ``deref`` call
     returns the same |mj_model|, and that model stays valid and in place for as long as the
     container lives. Plain ``Deref`` does not guarantee the rules on its own.
+    If the container implements ``Clone``, make sure that the clone gives the same model or a copy of it.
 
     To use a container of your own, implement ``Deref`` and then add the ``unsafe impl``:
 
@@ -231,8 +232,8 @@ replaces the model's physics options, while the accessors
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_vis_mut` and
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_stat_mut`
 give direct mutable access to the visualization settings and statistics, respectively.
-If the new options change the Jacobian type (dense or sparse) or the friction cone, ``set_model_opt`` also
-calls :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward`,
+If the new options change the Jacobian type (dense or sparse), the friction cone or the integrator,
+``set_model_opt`` also calls :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward`,
 which recomputes the derived quantities. The ``unsafe``
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` gives direct
 mutable access to the physics options, without calling ``forward``.
@@ -277,8 +278,8 @@ When ``M`` does not implement ``ModelTypeMut`` (e.g., ``Arc<MjModel>``), or when
 swap in an entirely different model instance, use the ``swap_model`` method
 or the ``try_swap_model`` method,
 which swap the |mj_model| owned by |mj_data| for the |mj_model| given as parameter.
-If the new model changes the Jacobian type (dense or sparse) or the friction cone,
-both also call ``forward``, which recomputes the derived quantities.
+If the new model changes the Jacobian type (dense or sparse), the friction cone, the integrator or the
+stiffness of a flex, both also call ``forward``, which recomputes the derived quantities.
 
 .. code-block:: rust
     :linenos:

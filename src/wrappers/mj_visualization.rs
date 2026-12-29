@@ -530,19 +530,12 @@ impl MjvFigure {
     /// `linedata` row. Automated checks from Rust side are too expensive.
     ///
     /// `xformat`, `yformat`, `minwidth`, `title`, `xlabel` and each used `linename` row must be
-    /// NUL-terminated. `title`, `xlabel`, `minwidth` and each used `linename` row must hold only
-    /// bytes below `0x7F`, because the renderer indexes a 127-entry character width table with
-    /// them. `xformat` and `yformat` must each be a `printf` format with exactly one floating-point
-    /// conversion (e.g. `%.1f`) and no other conversion.
+    /// NUL-terminated and can only contain bytes below `0x7F`, because the renderer uses them as
+    /// indices into a table of 127 character widths. `xformat` and `yformat` must each be a `printf`
+    /// format with exactly one floating-point conversion (e.g., `%.1f`) and no other conversions.
     ///
-    /// # Panics
-    /// Panics if `flg_legend` is set and `legendoffset` is negative.
+    /// `legendoffset` must not be negative if `flg_legend` is set.
     pub unsafe fn draw(&mut self, viewport: MjrRectangle, context: &MjrContext) {
-        // TODO: MuJoCo upstream bug. mjr_figure indexes linename and linergb from legendoffset
-        // with no lower bound. Remove once fixed upstream.
-        assert!(
-            self.flg_legend == 0 || self.legendoffset >= 0, "legendoffset must not be negative"
-        );
         // SAFETY: the caller upholds the `# Safety` contract.
         unsafe { mjr_figure(viewport, self, context.ffi()) };
     }
@@ -922,12 +915,12 @@ impl MjvScene {
     }
 
     /// Reports whether `other` and this scene were created for models with an equal
-    /// [`MjModelLayout`].
+    /// [`MjModelLayout`] and have an equal number of allocated faces for each flex.
     ///
     /// A geom that moves between two scenes keeps its `objid`, which the renderer uses as an
     /// unchecked index into the destination scene's flex and skin arrays.
     pub fn is_compatible_with_scene(&self, other: &MjvScene) -> bool {
-        self.layout == other.layout
+        self.layout == other.layout && self.flexfacenum() == other.flexfacenum()
     }
 
     /// Panics if `model` is not compatible with the model used to create the scene.

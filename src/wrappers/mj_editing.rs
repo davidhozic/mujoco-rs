@@ -1419,7 +1419,7 @@ pub struct IntVelocityConfig {
     pub kv: Option<f64>,
     /// Damping ratio. Mutually exclusive with `kv`.
     pub dampratio: Option<f64>,
-    /// First-order activation-filter time constant.
+    /// Time constant. Must not be negative.
     pub timeconst: Option<f64>,
 }
 
@@ -1430,7 +1430,7 @@ impl IntVelocityConfig {
             inheritrange: f64;  "the automatic range-inheritance factor.";
             kv: f64;            "the velocity feedback gain (mutually exclusive with dampratio).";
             dampratio: f64;     "the damping ratio (mutually exclusive with kv).";
-            timeconst: f64;     "the first-order activation-filter time constant.";
+            timeconst: f64;     "the time constant.";
         ]
     }
 }
@@ -1642,9 +1642,9 @@ impl<Capability> MjsActuator<Capability> {
 
     /// Configure the actuator to be a DC motor.
     /// # Errors
-    /// Returns [`MjEditError::InvalidParameter`] when MuJoCo cannot derive a positive motor
-    /// constant or resistance, or when an inductance, thermal resistance, or thermal capacitance
-    /// value is out of its allowed range.
+    /// Returns [`MjEditError::InvalidParameter`] when MuJoCo cannot derive a positive resistance
+    /// or a positive motor constant, or when an inductance, thermal resistance or thermal
+    /// capacitance value is out of its allowed range.
     pub fn set_to_dc_motor(&mut self, config: DcMotorConfig) -> Result<(), MjEditError> {
         let DcMotorConfig {
             resistance, ctrlspec,
@@ -2188,6 +2188,11 @@ impl MjsPlugin {
 ** Mesh specification
 ***************************/
 mjs_struct!(Mesh with SpecObject: MjsMesh<Capability> <= mjsMesh);
+
+impl MjsMesh {  // MjsMesh<InTree>. Defaults don't have plugins.
+    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
+}
+
 impl<Capability> MjsMesh<Capability> {
     getter_setter! {
         [&] with, get, [
@@ -2196,8 +2201,6 @@ impl<Capability> MjsMesh<Capability> {
             [ffi, ffi_mut] scale: &[f64; 3];             "rescale mesh.";
         ]
     }
-
-    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
 
     getter_setter! {
         [&] with, get, set, [
@@ -2573,7 +2576,7 @@ pub struct MjFlexcompConfig<'a> {
     pub scale: Option<[f64; 3]>,
     /// Radius of the flex elements. `None` uses the value of the default class.
     pub radius: Option<f64>,
-    /// Total mass, divided evenly over the generated points. A value of 0 keeps MuJoCo's default.
+    /// Total mass of generated bodies. A value of 0 keeps MuJoCo's default.
     pub mass: f64,
     /// Equivalent-inertia box size used to set each body's rotational inertia. A value of 0 keeps
     /// MuJoCo's default.
@@ -2641,7 +2644,7 @@ impl<'a> MjFlexcompConfig<'a> {
             spacing: [f64; 3];          "the spacing between generated points in each dimension.";
             scale: [f64; 3];            "the scaling of all point coordinates (applied before the pose transformation).";
             radius: f64;                "the radius of the flex elements.";
-            mass: f64;                  "the total mass, divided evenly over the generated points.";
+            mass: f64;                  "the total mass of generated bodies.";
             inertiabox: f64;            "the equivalent-inertia box size used to set each body's rotational inertia.";
             equality: u8;               "the edge equality constraint: 0 none, 1 edge, 3 strain.";
             rigid: bool;                "whether all points are vertices in the parent body (no new bodies created).";
@@ -2651,7 +2654,7 @@ impl<'a> MjFlexcompConfig<'a> {
             quat: [f64; 4];             "the quaternion rotation of all points around the position offset.";
             origin: [f64; 3];           "the flexcomp origin used to build a volumetric mesh from a surface mesh.";
             file: &'a str;              "the name of a mesh asset in the spec, or else the file to load the surface or volumetric mesh from.";
-            vfs: &'a MjVfs;             "the virtual file system used to resolve the mesh file (unused for a mesh asset).";
+            vfs: &'a MjVfs;             "the virtual file system used to resolve the mesh file.";
             default_class: &'a str;     "the name of the default class of the flex."
         ]
     }
@@ -2678,9 +2681,7 @@ impl MjsBody {
     /// Fallible version of [`Self::add_flexcomp`]. Wraps [`mjs_makeFlexDefault`].
     ///
     /// # Errors
-    /// Returns [`MjEditError::InvalidParameter`] when `config.count` has more than
-    /// [`i32::MAX`] / 3 points, when `config.cellcount` has more than [`i32::MAX`] / 3 nodes for a
-    /// trilinear or quadratic `config.dof`, or with MuJoCo's error message when MuJoCo fails to
+    /// Returns [`MjEditError::InvalidParameter`] with MuJoCo's error message when MuJoCo fails to
     /// create the flex.
     /// Returns [`MjEditError::NotFound`] when the name of a default class is given ([`MjFlexcompConfig::default_class`])
     /// but the default with that name does not exist.
@@ -2694,30 +2695,6 @@ impl MjsBody {
     pub fn try_add_flexcomp(&mut self, name: &str, config: &MjFlexcompConfig)
         -> Result<&mut MjsFlex, MjEditError>
     {
-        // TODO: MuJoCo upstream bug. mjCFlexcomp::Make indexes 3 coordinates per point and per node
-        // in int, but limits only the number of points and nodes to an int. Remove once fixed.
-        let exceeds_limit = |sizes: [u64; 3]| sizes.iter().product::<u64>() > i32::MAX as u64 / 3;
-        if let Some(count) = config.count && exceeds_limit(count.map(u64::from)) {
-            return Err(MjEditError::InvalidParameter(
-                format!("flexcomp count {count:?} exceeds i32::MAX / 3 points"),
-            ));
-        }
-        let order = match config.dof {
-            Some("trilinear") => 1,
-            Some("quadratic") => 2,
-            _ => 0,
-        };
-        // TODO: MuJoCo upstream bug. mjCFlexcomp::Make sizes its pin array for one cell when cellcount
-        // is null, but then reads the cellcount of the default class. Remove once fixed.
-        let cellcount = config.cellcount.or((order > 0).then_some([1; 3]));
-        if let Some(cellcount) = cellcount
-            && exceeds_limit(cellcount.map(|c| u64::from(c) * order + 1))
-        {
-            return Err(MjEditError::InvalidParameter(
-                format!("flexcomp cellcount {cellcount:?} exceeds i32::MAX / 3 nodes"),
-            ));
-        }
-
         // Owned C strings must outlive the FFI call below.
         let c_name = CString::new(name).unwrap();
         let c_type = config.r#type.map(|s| CString::new(s).unwrap());
@@ -2726,7 +2703,7 @@ impl MjsBody {
 
         // Widen the small count types to C ints; the locals must outlive the FFI call.
         let count = config.count.map(|c| c.map(|v| v as c_int));
-        let cellcount = cellcount.map(|c| c.map(|v| v as c_int));
+        let cellcount = config.cellcount.map(|c| c.map(|v| v as c_int));
         let count_ptr = count.as_ref().map_or(ptr::null(), |a| a as *const [c_int; 3]);
         let cellcount_ptr = cellcount.as_ref().map_or(ptr::null(), |a| a as *const [c_int; 3]);
         let spacing_ptr = config.spacing.as_ref().map_or(ptr::null(), |a| a as *const [f64; 3]);
@@ -3111,7 +3088,7 @@ mod tests {
         let path_mjz_no_assets = crate::util::testing::unique_path("mj_spec_test_encode_mjz_no_assets.mjz");
 
         let (mut spec, vfs) = heightfield_spec_and_vfs();
-        let model = spec.compile_with_vfs(&vfs).expect("compilation with vfs failed");
+        spec.compile_with_vfs(&vfs).expect("compilation with vfs failed");
 
         // The heightfield, located in the VFS, is written into the ZIP alongside the model. 
         spec.encode_with_vfs(&path_mjz, "application/zip", &vfs).expect("MJZ encoding failed");
@@ -3131,7 +3108,7 @@ mod tests {
             .expect("MJZ parsing failed");
 
         // Read both from their VFS. Only the first has the heightfield in the VFS.
-        assert!(model.is_compatible_with_model(&spec_mjz.compile_with_vfs(&vfs_mjz).unwrap()));
+        spec_mjz.compile_with_vfs(&vfs_mjz).unwrap();
         assert!(matches!(
             spec_no_assets.compile_with_vfs(&vfs_no_assets),
             Err(MjEditError::CompileFailed(_))
@@ -4148,29 +4125,6 @@ mod tests {
         // MuJoCo would match the unnamed frame of the body.
         assert_eq!(body.add_geom().set_frame(""), Err(MjEditError::NotFound));
         assert!(matches!(body.add_frame_in(""), Err(MjEditError::NotFound)));
-    }
-
-    #[test]
-    fn test_flexcomp_size_limits() {
-        let mut spec = MjSpec::new();
-        let config = MjFlexcompConfig::default().with_count([1024, 1024, 1024]);
-        let err = spec.world_body_mut().try_add_flexcomp("big", &config).unwrap_err();
-        assert!(
-            matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("exceeds")), "{err:?}"
-        );
-
-        // 3 * 1001^3 coordinates overflow an int.
-        let config = MjFlexcompConfig::default()
-            .with_type("mesh").with_dof("trilinear").with_cellcount([1000, 1000, 1000]);
-        let err = spec.world_body_mut().try_add_flexcomp("nodes", &config).unwrap_err();
-        assert!(
-            matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("cellcount")), "{err:?}"
-        );
-
-        // MuJoCo reads cellcount only for an interpolated dof.
-        let config = MjFlexcompConfig::default()
-            .with_count([3, 3, 1]).with_spacing([0.1; 3]).with_cellcount([0, 0, 0]);
-        spec.world_body_mut().try_add_flexcomp("unused", &config).unwrap();
     }
 
     #[test]

@@ -104,8 +104,8 @@ impl<M: ModelType> MjData<M> {
     /// Use [`MjData::try_swap_model`] for a fallible alternative.
     /// 
     /// # Notes
-    /// If `model` changes the Jacobian type (dense or sparse) or the friction cone,
-    /// this method also calls [`MjData::forward`], which recomputes the derived quantities
+    /// If `model` changes the Jacobian type (dense or sparse), the friction cone, the integrator or the
+    /// stiffness of a flex, this method also calls [`MjData::forward`], which recomputes the derived quantities
     /// (e.g., contacts, constraints, accelerations and sensor data).
     ///
     /// This method only validates the model memory layout.
@@ -146,9 +146,13 @@ impl<M: ModelType> MjData<M> {
             });
         }
 
+        // The two flex tables also hold row counts and joint ids.
         let same_constraint_form =
             self.model.is_sparse() == model.is_sparse() &&
-            self.model.opt().cone == model.opt().cone;
+            self.model.opt().cone == model.opt().cone &&
+            self.model.opt().integrator == model.opt().integrator &&
+            self.model.flex_stiffness() == model.flex_stiffness() &&
+            self.model.flex_bending() == model.flex_bending();
 
         // SAFETY: the two models have an equal layout. Required constraints are recomputed in
         // .forward() below.
@@ -1125,7 +1129,8 @@ impl<M: ModelType> MjData<M> {
     /// The caller must ensure `con` is a valid contact for the model in this data. MuJoCo later
     /// indexes several of the stored contact's fields without any bounds check (when building
     /// constraints and when reading contact forces), so a malformed contact can cause out-of-bounds
-    /// access.
+    /// access. The `efc_address` of `con` must also be -1, which is not always the case for
+    /// contacts copied from [`MjData::contact`].
     pub unsafe fn add_contact(&mut self, con: &MjContact) -> Result<(), MjDataError> {
         match unsafe { mj_addContact(self.model.ffi(), self.ffi_mut(), con) } {
             0 => Ok(()),
@@ -1955,9 +1960,9 @@ impl<M: ModelType> MjData<M> {
     /// Copy [`MjData`] to `destination` in full.
     /// Wraps [`mj_copyData`].
     ///
-    /// If the Jacobian type (dense or sparse) or the friction cone of the two models differs,
-    /// this method also calls [`MjData::forward`] on `destination`, which recomputes some
-    /// derived quantities (e.g., contacts, constraints, accelerations and sensor data).
+    /// If the Jacobian type (dense or sparse), the friction cone, the integrator or the stiffness of a flex
+    /// differs between the two models, this method also calls [`MjData::forward`] on `destination`,
+    /// which recomputes some derived quantities (e.g., contacts, constraints, accelerations and sensor data).
     ///
     /// # Note
     /// MuJoCo reports an error and stops the process when this data's stack is in use.
@@ -1975,9 +1980,13 @@ impl<M: ModelType> MjData<M> {
         unsafe {
             mj_copyData(destination.ffi_mut(), self.model.ffi(), self.ffi());
         }
-        // The copied constraints have the form of the source options.
+        // The copied constraints have the form of the source options. The two flex tables also hold
+        // row counts and joint ids.
         if self.model.is_sparse() != destination.model.is_sparse() ||
-            self.model.opt().cone != destination.model.opt().cone
+            self.model.opt().cone != destination.model.opt().cone ||
+            self.model.opt().integrator != destination.model.opt().integrator ||
+            self.model.flex_stiffness() != destination.model.flex_stiffness() ||
+            self.model.flex_bending() != destination.model.flex_bending()
         {
             destination.forward();
         }
@@ -2166,9 +2175,14 @@ impl<M: ModelTypeMut> MjData<M> {
     /// Can be used to modify the physics parameters. Use [`MjData::set_model_opt`] for a safe alternative.
     ///
     /// # Safety
-    /// After a change of `jacobian` or `cone`, the caller must call [`MjData::step`], [`MjData::step1`] or
-    /// [`MjData::forward`] before any other method that uses the contacts or the constraints.
-    /// Otherwise memory can be accessed out-of-bounds. Other options have no requirements.
+    /// After a change of `jacobian`, `cone` or `integrator`, the caller must call [`MjData::step`],
+    /// [`MjData::step1`] or [`MjData::forward`] before any other method that uses the contacts or the constraints.
+    /// Otherwise memory can be accessed out-of-bounds.
+    /// 
+    /// Also make sure to not enable sleep (if disabled).
+    /// Also, while sleep is enabled, make sure to not change the integrator
+    /// or the solver while sleep, between [`MjData::step1`] and [`MjData::step2`] calls.
+    /// Other options have no requirements.
     ///
     /// # Example
     /// ```rust
@@ -2186,8 +2200,8 @@ impl<M: ModelTypeMut> MjData<M> {
 
     /// Replaces the model physics options with `opt`.
     ///
-    /// If `opt` changes the Jacobian type (dense or sparse) or the friction cone, this method also calls
-    /// [`MjData::forward`], which recomputes the derived quantities
+    /// If `opt` changes the Jacobian type (dense or sparse), the friction cone or the integrator,
+    /// this method also calls [`MjData::forward`], which recomputes the derived quantities
     /// (e.g., contacts, constraints, accelerations and sensor data).
     ///
     /// # Example
@@ -2202,9 +2216,11 @@ impl<M: ModelTypeMut> MjData<M> {
     /// assert_eq!(data.model_opt().timestep, 0.001);
     /// ```
     pub fn set_model_opt(&mut self, opt: MjOption) {
-        let (old_sparse, old_cone) = (self.model.is_sparse(), self.model.opt().cone);
+        let old = self.model.opt();
+        let (old_sparse, old_cone, old_integrator) = (self.model.is_sparse(), old.cone, old.integrator);
         *self.model.opt_mut() = opt;
-        if self.model.is_sparse() != old_sparse || self.model.opt().cone != old_cone {
+        let new = self.model.opt();
+        if self.model.is_sparse() != old_sparse || new.cone != old_cone || new.integrator != old_integrator {
             self.forward();
         }
     }

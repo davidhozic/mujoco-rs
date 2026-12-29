@@ -335,36 +335,37 @@ macro_rules! model_layout {
     }};
 }
 
-// Left out: the name, path, text and buffer size fields, which only their own model reads; the mesh content,
-// polygon table, hull, bvh node and octree fields, which a vertex can change; and the values derived from floats.
+// Every size in `MJMODEL_SIZES_LAYOUT` is compared, even when other fields already determine it.
+// Left out: tables with names, paths, text and mesh content, and values derived from floats or the solver.
 model_layout! {
     asset_sizes: [
         nmesh,         nmeshvert,     nmeshnormal,   nmeshtexcoord,
-        nmeshface,     nmeshgraph,    nmeshpoly,     nmeshpolyvert,
-        nmeshpolymap,  nhfield,       nhfielddata,   ntex,
-        ntexdata
+        nmeshface,     nmeshgraph,    nmeshhullvert, nmeshhullblk,
+        nmeshpoly,     nmeshpolyvert, nmeshpolymap,  nhfield,
+        nhfielddata,   ntex,          ntexdata
     ],
     sizes: [
         nq,             nv,             nu,             nactuator,
         nout,           na,             nbody,          nbvh,
-        nbvhstatic,     nbvhdynamic,    njnt,           ntree,
-        nM,             nB,             nC,             nD,
-        ngeom,          nsite,          ncam,           nlight,
-        nflex,          nflexnode,      nflexvert,      nflexedge,
-        nflexelem,      nflexelemdata,  nflexstiffness, nflexbending,
-        nefmCvert,      nflexelemedge,  nflexshelldata, nflexcell,
-        nflexcagevert,  nflextexcoord,  nJfe,           nskin,
-        nskinvert,      nskintexvert,   nskinface,      nskinbone,
-        nskinbonevert,  nmat,           npair,          nexclude,
-        neq,            ntendon,        nJten,          nwrap,
-        ncap,           nJtenslip,      nsensor,        nnumeric,
-        nnumericdata,   ntext,          ntextdata,      ntuple,
-        ntupledata,     nkey,           nmocap,         nplugin,
-        npluginattr,    nuser_body,     nuser_jnt,      nuser_geom,
-        nuser_site,     nuser_cam,      nuser_tendon,   nuser_actuator,
-        nuser_sensor,   nplastic,       nnames_map,     nJmom,
-        nemax,          njmax,          nconmax,        nuserdata,
-        nsensordata,    npluginstate,   nhistory,       narena
+        nbvhstatic,     nbvhdynamic,    noct,           njnt,
+        ntree,          nM,             nB,             nC,
+        nD,             ngeom,          nsite,          ncam,
+        nlight,         nflex,          nflexnode,      nflexvert,
+        nflexedge,      nflexelem,      nflexelemdata,  nflexstiffness,
+        nflexbending,   nefmCvert,      nflexelemedge,  nflexshelldata,
+        nflexcell,      nflexcagevert,  nflextexcoord,  nJfe,
+        nskin,          nskinvert,      nskintexvert,   nskinface,
+        nskinbone,      nskinbonevert,  nmat,           npair,
+        nexclude,       neq,            ntendon,        nJten,
+        nwrap,          ncap,           nJtenslip,      nsensor,
+        nnumeric,       nnumericdata,   ntext,          ntextdata,
+        ntuple,         ntupledata,     nkey,           nmocap,
+        nplugin,        npluginattr,    nuser_body,     nuser_jnt,
+        nuser_geom,     nuser_site,     nuser_cam,      nuser_tendon,
+        nuser_actuator, nuser_sensor,   nnames,         npaths,
+        nplastic,       nnames_map,     nJmom,          nemax,
+        njmax,          nconmax,        nuserdata,      nsensordata,
+        npluginstate,   nhistory,       narena
     ],
     asset_tables: [
         mesh_vertadr,      mesh_vertnum,      mesh_faceadr,      mesh_facenum,
@@ -391,11 +392,11 @@ model_layout! {
         flex_edgenum,        flex_elemadr,        flex_elemnum,        flex_elemdataadr,
         flex_stiffnessadr,   flex_elemedgeadr,    flex_bendingadr,     flex_plasticadr,
         flex_plasticmode,    flex_shellnum,       flex_shelldataadr,   flex_texcoordadr,
-        flex_nodebodyid,     flex_vertbodyid,     flex_vertcell,       flex_vertnode,
+        flex_nodebodyid,     flex_vertbodyid,
         flex_edge,           flex_edgeflap,       flex_elem,           flex_elemtexcoord,
-        flex_elemedge,       flex_elemlayer,      flex_shell,          efmC_perm,
+        flex_elemedge,       flex_elemlayer,      flex_shell,
         flex_rigid,          flexedge_rigid,      flex_bvhadr,         flex_bvhnum,
-        flexedge_J_rownnz,   flexedge_J_rowadr,   flexedge_J_colind,   mesh_bvhadr,
+        mesh_bvhadr,
         mesh_bvhnum,         skin_matid,          skin_vertadr,        skin_vertnum,
         skin_texcoordadr,    skin_faceadr,        skin_facenum,        skin_boneadr,
         skin_bonenum,        skin_face,           skin_bonevertadr,    skin_bonevertnum,
@@ -496,7 +497,7 @@ impl MjModel {
         assert_mujoco_version();
 
         let mut vfs = MjVfs::new();
-        let filename = "model.xml";
+        let filename = "__mujoco_rs_from_xml_string__.xml";
 
         // Add the file into a virtual file system
         vfs.add_from_buffer(filename, data.as_bytes())?;
@@ -1643,7 +1644,7 @@ impl MjModel {
         (mut = unsafe) tree_bodynum: &[i32; "number of bodies in tree"; ffi().ntree],
         (mut = unsafe) tree_dofadr: &[i32; "start addr of dofs"; ffi().ntree],
         (mut = unsafe) tree_dofnum: &[i32; "number of dofs in tree"; ffi().ntree],
-        tree_sleep_policy: &[MjtSleepPolicy [force]; "sleep policy"; ffi().ntree],
+        (mut = unsafe) tree_sleep_policy: &[MjtSleepPolicy [force]; "sleep policy"; ffi().ntree],
         (mut = unsafe) geom_type: &[MjtGeomBase [force]; "geometric type"; ffi().ngeom],
         geom_contype: &[i32; "geom contact type"; ffi().ngeom],
         geom_conaffinity: &[i32; "geom contact affinity"; ffi().ngeom],
@@ -1787,7 +1788,7 @@ impl MjModel {
         flex_yield: &[[MjtNum; 2] [force]; "yield strain (stretch, bend); 0: elastic"; ffi().nflex],
         flex_edgestiffness: &[MjtNum; "edge stiffness"; ffi().nflex],
         flex_edgedamping: &[MjtNum; "edge damping"; ffi().nflex],
-        flex_edgeequality: &[i32; "0:none, 1:edges, 3:strain"; ffi().nflex],
+        (mut = unsafe) flex_edgeequality: &[i32; "0:none, 1:edges, 3:strain"; ffi().nflex],
         (mut = unsafe) flex_rigid: &[MjtBool; "are all vertices in the same body"; ffi().nflex],
         (mut = unsafe) flexedge_rigid: &[MjtBool; "are both edge vertices in same body"; ffi().nflexedge],
         flex_centered: &[MjtBool; "are all vertex coordinates (0,0,0)"; ffi().nflex],
@@ -1943,7 +1944,7 @@ impl MjModel {
         tendon_rgba: &[[f32; 4] [force]; "rgba when material is omitted"; ffi().ntendon],
         (mut = unsafe) wrap_type: &[MjtWrap [force]; "wrap object type"; ffi().nwrap],
         (mut = unsafe) wrap_objid: &[i32; "object id: geom, site, joint"; ffi().nwrap],
-        (mut = unsafe) wrap_prm: &[MjtNum; "divisor, coef, site id, winding"; ffi().nwrap],
+        wrap_prm: &[MjtNum; "divisor, coef, site id, winding"; ffi().nwrap],
         wrap_capstan: &[MjtNum; "capstan friction coefficient"; ffi().nwrap],
         (mut = unsafe) cap_tendonid: &[i32; "tendon id of frictional bend"; ffi().ncap],
         (mut = unsafe) actuator_trntype: &[MjtTrn [force]; "transmission type"; ffi().nactuator],

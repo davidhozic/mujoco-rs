@@ -441,8 +441,7 @@ impl MjBatch {
         // The layout does not include these extra size fields. However, MuJoCo's batching API does
         // compare them and stops the process when they are not equal in value.
         let sizes = |m: &mjModel| [
-            m.nnames, m.npaths, m.noct, m.ngravcomp, m.nbuffer, m.npolygonmax, m.nmeshdegmax,
-            m.nmeshhullvert, m.nmeshhullblk,
+            m.ngravcomp, m.nbuffer, m.npolygonmax, m.nmeshdegmax,
         ];
         if self.layout != *model.layout() || sizes(source) != sizes(destination) {
             return Err(MjBatchError::IncompatibleModel {
@@ -557,8 +556,8 @@ impl MjBatch {
     /// batch, copies the whole [`MjData`] instead.
     /// Wraps [`mjb_getData`].
     ///
-    /// If the batch is persistent and the Jacobian type (dense or sparse) or the friction cone of the
-    /// two models differs or is [expanded](MjBatch::expand), this method also calls
+    /// If the batch is persistent and the Jacobian type (dense or sparse), the friction cone or the
+    /// integrator of the two models differs or is [expanded](MjBatch::expand), this method also calls
     /// [`MjData::forward`] on `data`, which recomputes some derived quantities
     /// (e.g., contacts, constraints, accelerations and sensor data).
     ///
@@ -595,8 +594,10 @@ impl MjBatch {
         if self.persistent() && (
             source_sparse != data.model().is_sparse() ||
             source.opt.cone != data.model().opt().cone ||
+            source.opt.integrator != data.model().opt().integrator ||
             self.expanded::<i32>("opt.jacobian").is_ok() ||
-            self.expanded::<i32>("opt.cone").is_ok()
+            self.expanded::<i32>("opt.cone").is_ok() ||
+            self.expanded::<i32>("opt.integrator").is_ok()
         ) {
             data.forward();
         }
@@ -670,8 +671,13 @@ impl MjBatch {
     /// The type `T` is enforced the same way as in [`output`](MjBatch::output).
     ///
     /// # Safety
-    /// MuJoCo uses some [`MjModel`] fields as indices, addresses or counts (e.g., `body_parentid`,
-    /// `jnt_qposadr`). Values written to such a field must stay valid for the model.
+    /// Some [`MjModel`] fields are used by MuJoCo as indices, addresses, counts, booleans, enums
+    /// or NUL-terminated text (e.g., `body_parentid`, `jnt_qposadr`, `jnt_limited`,
+    /// `jnt_type`, `names`). When writing to such fields, make sure the values are valid for the model.
+    ///
+    /// Additionally, when using [`copy_data_into`](MjBatch::copy_data_into) or
+    /// [`copy_model_into`](MjBatch::copy_model_into), make sure the simulation was run with the same
+    /// values of the [`MjModelLayout`] fields (e.g., `eq_type`) as the batch's model has.
     ///
     /// # Errors
     /// - Returns [`MjBatchError::InvalidExpand`] if `name` is not an [`MjModel`] field or is an

@@ -210,6 +210,8 @@ which can be configured at the top of the model's XML like so:
     /// # Panics
     /// - Panics if the GL display reports no framebuffer configuration for the fallback window
     ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the fallback window is initialized outside the main thread
+    ///   (feature `renderer-winit-fallback`).
     /// - Panics if the total number of geoms (the model's and the additional ones) exceeds
     ///   [`i32::MAX`].
     pub fn build(self, model: &MjModel) -> Result<MjRenderer, RendererError> {
@@ -351,6 +353,8 @@ impl MjRenderer {
     ///
     /// # Panics
     /// - Panics if the GL display reports no framebuffer configuration for the fallback window
+    ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the fallback window is initialized outside the main thread
     ///   (feature `renderer-winit-fallback`).
     /// - Panics if the total number of geoms (the model's and the additional ones) exceeds
     ///   [`i32::MAX`].
@@ -628,7 +632,6 @@ impl MjRenderer {
             let new_ngeom = data.model().ffi().ngeom as usize;
             self.scene = MjvScene::new(data.model(), new_ngeom + self.extra_geom);
             self.user_scene = MjvScene::new(data.model(), user_geom_cap);
-            (self.near, self.far) = model_near_far(data.model());
 
             // Recreate the rendering context so that GPU resources (textures,
             // meshes, heightfields, skins) match the new model.
@@ -638,6 +641,7 @@ impl MjRenderer {
             self.context.change_font(self.font_scale);
         }
 
+        (self.near, self.far) = model_near_far(data.model());
         self.scene.update(data, &self.option, &MjvPerturb::default(), &mut self.camera);
         Ok(())
     }

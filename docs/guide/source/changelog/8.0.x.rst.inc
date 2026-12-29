@@ -25,13 +25,19 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>threadlock` is internal state of MuJoCo.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut` is now an ``unsafe fn``,
   and :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` now also compares this array.
+- (runtime-breaking) ``MjModelLayout`` now contains every size that MuJoCo uses to allocate the model,
+  thus models whose names or asset paths differ in total length are now incompatible.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tree_sleep_policy_mut` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut` are now ``unsafe fn``,
+  because MuJoCo checks the values only during model compilation.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_swap_model` now also call
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` when the new model
-  changes the Jacobian type (dense or sparse) or the friction cone.
+  changes the Jacobian type (dense or sparse), the friction cone, the integrator or the stiffness of a flex.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_to` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_visual_to` now also call
   ``forward`` on the destination when the Jacobian type or the friction cone of the two models differs.
+  ``copy_to`` also does this for a different integrator or flex stiffness.
   :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>copy_data_into` does the same
   for a persistent batch.
 - The following |mj_data| methods now panic when the results (from prior MuJoCo pipeline stages)
@@ -68,10 +74,11 @@
     appends a new material to the list. This should be used when setting materials with **spaces** in their name.
   - ``with_material`` has been removed.
 
-- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsGeom::<method>plugin_mut` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsActuator::<method>plugin_mut` are no longer available
-  for members inside a tree of a default class. MJCF does not support this in any case, thus this is
-  simultaneously a bug fix. Set the plugin on each element instead.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsGeom::<method>plugin_mut`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>plugin_mut` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsActuator::<method>plugin_mut`
+  (and their getters ``plugin``) are no longer available for members inside a tree of a default class.
+  MJCF does not support this in any case, thus this is simultaneously a bug fix. Set the plugin on each element instead.
 
 - The fields
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>radius`,
@@ -110,6 +117,8 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>overlay` now returns a ``Result``.
   For a text that is not ASCII or that contains DEL, it returns
   :docs-rs:`~~mujoco_rs::error::<enum>MjrContextError::<variant>NonAsciiText` :sup:`new` instead of a panic.
+- (runtime-breaking) :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvFigure::<method>draw` no longer
+  panics for a negative ``legendoffset``. This is now a safety requirement of the call.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>set_scale` now returns a ``Result``.
   :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>with_scale`
   panics under conditions where ``set_scale`` would return an error.
@@ -215,7 +224,8 @@
 
 *Model*
 
-- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_centered_mut` is no longer ``unsafe``.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_centered_mut` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>wrap_prm_mut` are no longer ``unsafe``.
 
 *Prelude*
 
@@ -227,11 +237,16 @@
 
 - The physics panel can now select the friction mixing rule and the solver parameter mixing rule.
 - The physics panel now accepts ``0`` to ``3`` for "SDF Iter" and no longer shows "SDF Init", which MuJoCo ignores.
+- Copying and pasting text in the user interface now uses the system clipboard.
 
 .. rubric:: Bug fixes
 
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
   refuses a model with equal assets but different bodies or geoms.
+- :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data` now updates the near and far planes
+  for a compatible model too, thus the depth is correct when the new model has a different extent.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>from_xml_string` can now load XML
+  that refers to a file named ``model.xml``.
 - Dropping a |mj_renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
 - :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_rgb`,
   :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth` and
@@ -241,6 +256,10 @@
   from the display server (which never arrived on X11).
 - |mj_viewer|:
 
+  - Dropping the viewer on Wayland no longer hangs or crashes when another crate enables the ``clipboard`` feature
+    of ``egui-winit``.
+  - A click made when the viewer opens, but the scene is not yet updated, no longer stops the process.
+  - Updating a mesh in the viewer can no longer corrupt memory when the viewer later recomputes its passive data.
   - Physics and visualization panels can no longer revert model changes made by another sync
     (performed in a separate thread).
   - If states contain NaN, comparison no longer evaluates to false, thus avoiding copying over NaNs
@@ -253,8 +272,11 @@
 - The ``cpp-viewer`` Cargo feature now links with archives that GCC made with link-time optimization.
 - :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables
   and the text content, making a model with differing text of equal length now compatible.
+  It also no longer contains the flex fields that depend on numeric values or the solver, thus a changed
+  flex damping no longer makes a model incompatible.
 - :docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjCppViewerSharedState::<method>sync` now also calls
-  ``MjData::forward`` when the user changes the Jacobian type or the friction cone in the C++ viewer.
+  ``MjData::forward`` when the user changes the Jacobian type, the friction cone or the integrator
+  in the C++ viewer.
 
 .. rubric:: Other changes
 
@@ -267,7 +289,7 @@
   - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>move_` does nothing for an
     out-of-range ``select``, instead of a panic.
   - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>encode` and
-    :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>encode` return an error for an empty
-    path, instead of a panic.
+    :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>encode` (and their
+    ``encode_with_vfs`` variants) return an error for an empty path, instead of a panic.
   - :docs-rs:`~~mujoco_rs::wrappers::fun::utility::<fn>mju_normalize` returns 0 for an empty slice, instead of a
     panic.
