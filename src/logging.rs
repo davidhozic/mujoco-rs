@@ -35,7 +35,9 @@
 //! log_warning("the handler receives this, and the `log` backend receives nothing");
 //! ```
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::ffi::{CStr, c_char};
 use std::{mem, process, ptr};
+use std::borrow::Cow;
 use std::sync::Once;
 
 use log::{Level, Metadata, Record};
@@ -201,23 +203,37 @@ fn send_to_log(message: &MjLogMessage) {
 
     // MuJoCo reports an unknown location as line 0, and prints the file only with a line.
     let line = u32::try_from(message.line()).ok().filter(|&line| line != 0);
-    // Invalid UTF-8 in the text fields panics, which aborts the process at this `extern "C"`
-    // boundary. Only caller-supplied text can be invalid; MuJoCo formats its own with ASCII.
-    let function = message.func().unwrap_or_default();
-    let body = message.body().unwrap_or_default();
+    // MuJoCo can cut its text inside a character, and names from a model file can hold any bytes.
+    // A panic would abort the process at this `extern "C"` boundary, so replace the invalid bytes.
+    // SAFETY: each pointer is null or a C string that stays valid for the handler call.
+    let (function, body, file) = unsafe {
+        (lossy_text(message.func), lossy_text(message.body), lossy_text(message.file))
+    };
     let function_separator = if function.is_empty() { "" } else { ": " };
     let body_separator = if body.is_empty() { "" } else { "\n" };
-    let subject = message.subject();
-    let file = message.file();
+    // SAFETY: MuJoCo and the setter of the subject both end it with NUL.
+    let subject = unsafe { lossy_text(message.subject.as_ptr()) };
 
     logger.log(
         &Record::builder()
             .metadata(metadata)
-            .file(line.and(file))
+            .file(line.map(|_| &*file).filter(|file| !file.is_empty()))
             .line(line)
             .args(format_args!("{function}{function_separator}{subject}{body_separator}{body}"))
             .build(),
     );
+}
+
+/// Returns the text at `ptr` with invalid UTF-8 replaced, or an empty text for a null pointer.
+///
+/// # Safety
+/// `ptr` must be null or point to a NUL-terminated string that lives for `'a`.
+unsafe fn lossy_text<'a>(ptr: *const c_char) -> Cow<'a, str> {
+    if ptr.is_null() {
+        return Cow::Borrowed("");
+    }
+    // SAFETY: the caller upholds the requirements.
+    unsafe { CStr::from_ptr(ptr) }.to_string_lossy()
 }
 
 /// Returns the [`log`] target of a message topic.

@@ -232,11 +232,13 @@ replaces the model's physics options, while the accessors
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_vis_mut` and
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_stat_mut`
 give direct mutable access to the visualization settings and statistics, respectively.
-If the new options change the Jacobian type (dense or sparse), the friction cone or the integrator,
+If the new options enable sleep, change the ``jacobian`` option or the friction cone, or change the integrator
+from or to discrete,
 ``set_model_opt`` also calls :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward`,
 which recomputes the derived quantities. The ``unsafe``
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` gives direct
 mutable access to the physics options, without calling ``forward``.
+If sleep is enabled, the call to ``forward`` in ``set_model_opt`` also wakes all trees.
 
 .. code-block:: rust
     :linenos:
@@ -278,8 +280,8 @@ When ``M`` does not implement ``ModelTypeMut`` (e.g., ``Arc<MjModel>``), or when
 swap in an entirely different model instance, use the ``swap_model`` method
 or the ``try_swap_model`` method,
 which swap the |mj_model| owned by |mj_data| for the |mj_model| given as parameter.
-If the new model changes the Jacobian type (dense or sparse), the friction cone, the integrator or the
-stiffness of a flex, both also call ``forward``, which recomputes the derived quantities.
+If the new model enables sleep, changes the ``jacobian`` option, the friction cone or the stiffness of a flex,
+or changes the integrator from or to discrete, both also call ``forward``, which recomputes the derived quantities.
 
 .. code-block:: rust
     :linenos:

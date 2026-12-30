@@ -121,7 +121,7 @@ macro_rules! writable_tables {
 }
 
 writable_tables! {
-    body_sameframe,        body_contype,          body_conaffinity,      jnt_group,
+    body_contype,          body_conaffinity,      jnt_group,
     jnt_limited,           jnt_actfrclimited,     jnt_actgravcomp,       dof_simplenum,
     geom_contype,          geom_conaffinity,      geom_group,
     geom_priority,         geom_sameframe,        site_group,            site_sameframe,
@@ -149,7 +149,7 @@ fn is_left_out_field(field: &str) -> bool {
         || matches!(field, "npolygonmax" | "nmeshdegmax")
         || field.starts_with("flexedge_J_") || matches!(field, "flex_vertcell" | "flex_vertnode" | "efmC_perm")
         || matches!(field, "bvh_child" | "bvh_nodeid" | "oct_child" | "mesh_octadr" | "mesh_octnum")
-        || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple")
+        || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple" | "body_sameframe")
         || matches!(field, "mesh_face" | "mesh_facenormal" | "mesh_facetexcoord" | "mesh_graph")
         || matches!(field, "mesh_hullvertadr" | "mesh_hullblk" | "mesh_hulledge_id")
 }

@@ -531,8 +531,6 @@ impl ViewerSharedState {
         let vert = vert_adr..vert_adr + vert_num;
         // SAFETY: no model swap happens here; only mesh values change.
         let passive = unsafe { self.data_passive.model_mut() };
-        passive.mesh_vert_mut()[vert_adr..vert_adr + vert_num]
-            .copy_from_slice(&model.mesh_vert()[vert_adr..vert_adr + vert_num]);
         passive.mesh_normal_mut()[normal_adr..normal_adr + normal_num]
             .copy_from_slice(&model.mesh_normal()[normal_adr..normal_adr + normal_num]);
         if texcoord_adr >= 0 {
@@ -541,6 +539,8 @@ impl ViewerSharedState {
                 .copy_from_slice(&model.mesh_texcoord()[texcoord_adr..texcoord_adr + texcoord_num]);
         }
         unsafe {
+            passive.mesh_vert_mut()[vert_adr..vert_adr + vert_num]
+                .copy_from_slice(&model.mesh_vert()[vert_adr..vert_adr + vert_num]);
             passive.mesh_face_mut()[face_adr..face_adr + face_num]
                 .copy_from_slice(&model.mesh_face()[face_adr..face_adr + face_num]);
             passive.mesh_facenormal_mut()[face_adr..face_adr + face_num]
@@ -584,10 +584,10 @@ impl ViewerSharedState {
         self.check_asset_compatible(model)?;
         // SAFETY: no model swap happens here; only mesh values change.
         let passive = unsafe { self.data_passive.model_mut() };
-        passive.mesh_vert_mut().copy_from_slice(model.mesh_vert());
         passive.mesh_normal_mut().copy_from_slice(model.mesh_normal());
         passive.mesh_texcoord_mut().copy_from_slice(model.mesh_texcoord());
         unsafe {
+            passive.mesh_vert_mut().copy_from_slice(model.mesh_vert());
             passive.mesh_face_mut().copy_from_slice(model.mesh_face());
             passive.mesh_facenormal_mut().copy_from_slice(model.mesh_facenormal());
             passive.mesh_facetexcoord_mut().copy_from_slice(model.mesh_facetexcoord());

@@ -23,28 +23,49 @@
 - The methods ``set_threadlock`` and ``with_threadlock`` of
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData` have been removed, because
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>threadlock` is internal state of MuJoCo.
+- The method ``solver_niter_mut`` of :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData` has been removed, because
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>solver_niter` is an output of the solver.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut` is now an ``unsafe fn``,
   and :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` now also compares this array.
 - (runtime-breaking) ``MjModelLayout`` now contains every size that MuJoCo uses to allocate the model,
   thus models whose names or asset paths differ in total length are now incompatible.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_vert_mut` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_polynormal_mut` are now ``unsafe fn``.
+  MuJoCo requires finite vertices and convex mesh faces with matching normals.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffness_mut`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffnesspoly_mut`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_damping_mut` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_dampingpoly_mut` are now ``unsafe fn``.
+  These fields are also read-only in the mutable tendon view.
+  After changing them from or to zero, call
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_const`.
+  That call overwrites the simulation state, so restore the state or reset the data afterwards.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>body_sameframe_mut` is now an ``unsafe fn``.
+  This field is also read-only in the mutable body view.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tree_sleep_policy_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut` are now ``unsafe fn``,
   because MuJoCo checks the values only during model compilation.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_swap_model` now also call
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` when the new model
-  changes the Jacobian type (dense or sparse), the friction cone, the integrator or the stiffness of a flex.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` when the new model:
+
+  - enables sleep;
+  - changes the ``jacobian`` option, the friction cone or the stiffness of a flex;
+  - changes the integrator from or to discrete.
+
+  If the new model has sleep enabled, this also wakes all trees.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_to` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_visual_to` now also call
-  ``forward`` on the destination when the Jacobian type or the friction cone of the two models differs.
-  ``copy_to`` also does this for a different integrator or flex stiffness.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_visual_to` now do the same on the destination.
+  Here, the model of the destination counts as the new model.
+  ``copy_visual_to`` checks the flex stiffness only when the destination enables sleep and uses the discrete integrator.
   :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>copy_data_into` does the same
   for a persistent batch.
 - The following |mj_data| methods now panic when the results (from prior MuJoCo pipeline stages)
   that they need are missing, or when old results that they do not reset are still present
   (``make_constraint``, ``island``). See :ref:`the migration guide <migrate_8_0_stages>`:
 
-  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step2`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step2` (also when the options
+    do not support an enabled IPC flex contact);
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward_skip`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>inverse_skip`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>fwd_velocity`;
@@ -55,6 +76,7 @@
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>inv_constraint`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>compare_fwd_inv`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>transmission`;
+  - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>island`;
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>project_constraint`;
@@ -155,6 +177,10 @@
 
 .. rubric:: Error handling
 
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_state` now writes nothing when it returns
+  :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>InvalidHistoryCursor`.
+- A negative ``linepnt`` of a :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvFigure` now counts
+  as an empty plot instead of causing a panic.
 - The following methods now return an error instead of letting MuJoCo stop the process (i.e., explicit checks were added):
 
   - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>init_ctrl_history` and
@@ -221,6 +247,11 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efm_fluid`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efm_ts` and their ``_mut`` variants
   are no longer ``unsafe``.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_rownnz`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_rowadr`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_rowsuper` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_colind` are no longer ``unsafe``.
+  They now return an empty slice when the constraint Jacobian is dense. Their ``_mut`` variants remain ``unsafe``.
 
 *Model*
 
@@ -241,6 +272,8 @@
 
 .. rubric:: Bug fixes
 
+- :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>actuator_input_name` now returns ``None``
+  for all out-of-range indices, including those that don't fit in an ``i32``.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
   refuses a model with equal assets but different bodies or geoms.
 - :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data` now updates the near and far planes
@@ -270,14 +303,26 @@
   - MuJoCo's font of overlay text is now scaled with the window's scaling correctly (e.g., on high-DPI displays).
   - Screenshots now save with millisecond timestamps thus preventing overwrites of each other when they were taken
     in the same second.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step2` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>euler` no longer cause an out-of-bounds read
+  when called after ``collision`` or ``inverse``.
+  This happened with the discrete integrator, sleep enabled and an elastic flex.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>kinematics` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward_kinematics` now drop
+  the constraint islands when they wake a tree.
+  This prevents an out-of-bounds read in later steps, and applies only to the discrete integrator
+  with sleep enabled.
 - The ``cpp-viewer`` Cargo feature now links with archives that GCC made with link-time optimization.
 - :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables
   and the text content, making a model with differing text of equal length now compatible.
   It also no longer contains the flex fields that depend on numeric values or the solver, thus a changed
   flex damping no longer makes a model incompatible.
 - :docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjCppViewerSharedState::<method>sync` now also calls
-  ``MjData::forward`` when the user changes the Jacobian type, the friction cone or the integrator
-  in the C++ viewer.
+  ``MjData::forward`` when the user changes the ``jacobian`` option or the friction cone in the C++ viewer,
+  or changes the integrator from or to discrete.
+- A MuJoCo warning that contains invalid UTF-8 (e.g., text that MuJoCo cut inside a character) no longer
+  stops the process when
+  :docs-rs:`~~mujoco_rs::logging::<fn>install_logging_hook` is used.
 
 .. rubric:: Other changes
 

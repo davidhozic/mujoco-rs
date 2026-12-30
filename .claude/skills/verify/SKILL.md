@@ -203,10 +203,20 @@ UNCERTAIN.
 Each agent returns structured findings:
 `{ findings: [{ id, status ("OK"|"BUG"|"UNCERTAIN"), location, code_says, reference_says, severity, description }] }`
 
-### Phase 3 -- RESOLUTION (pipeline, per disputed finding)
+Follow the chain in the C code. Check also what the value affects (flags, counts, sizes, sparsity, poses, fields that C
+derives from it), and if those affected values can cause UB or an access out of bounds.
 
-For each `BUG` or `UNCERTAIN` finding, spawn a small batch (3 agents) to confirm or reject it.
-Keep a finding only if a majority confirms it. Drop items confirmed as false positives.
+### Phase 3 -- RESOLUTION (pipeline, per finding)
+
+Give the `BUG` and `UNCERTAIN` findings of each concern group to four agents:
+- Two provers and two disprovers work separately. None of them sees the answer of another. A prover must reproduce
+  the finding with its own code. A disprover must refute it with its own code.
+- A finding is confirmed only when all four agree that it is real, and rejected only when all four agree that it
+  is not. If they disagree, or if a vote is missing, the main agent checks it with its own program and its own
+  reading of the C code.
+- Each reproduction needs a control: a similar case that must pass, and that passes.
+- Reject a finding by a run, not by reasoning alone. A finding without a reproduction is "unproved": do not keep it,
+  and do not use it to reject another one. Compile-level evidence counts for a type-level claim.
 
 ### Phase 4 -- EVALUATION (parallel, 3 agents)
 

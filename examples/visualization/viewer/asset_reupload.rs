@@ -108,7 +108,8 @@ fn main() {
 
             /* Mesh: sinusoidal Z deformation based on radial distance + time */
             // `mesh_vert_mut()` returns `&mut [[f32; 3]]`; each entry is one vertex [x, y, z].
-            let verts = m.mesh_vert_mut();
+            // SAFETY: the values are finite, and the mesh geom does not collide.
+            let verts = unsafe { m.mesh_vert_mut() };
             for k in 0..mesh_count {
                 let x = verts[mesh_adr + k][0];
                 let y = verts[mesh_adr + k][1];
@@ -246,6 +247,8 @@ fn create_model() -> MjModel {
         .add_geom()
         .with_type(MjtGeomBase::mjGEOM_MESH)
         .with_meshname("wave")
+        .with_contype(0)
+        .with_conaffinity(0)
         .with_rgba([0.3, 0.7, 1.0, 1.0]);
 
     spec.compile().unwrap()

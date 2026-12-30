@@ -532,9 +532,12 @@ impl MjvFigure {
     /// `xformat`, `yformat`, `minwidth`, `title`, `xlabel` and each used `linename` row must be
     /// NUL-terminated and can only contain bytes below `0x7F`, because the renderer uses them as
     /// indices into a table of 127 character widths. `xformat` and `yformat` must each be a `printf`
-    /// format with exactly one floating-point conversion (e.g., `%.1f`) and no other conversions.
+    /// format that consumes exactly one `double` argument (e.g., `%.1f`).
     ///
     /// `legendoffset` must not be negative if `flg_legend` is set.
+    ///
+    /// If `flg_selection` is set, the highlighted line must have at least one point. A line is highlighted
+    /// through `highlightid` and also when the `highlight` position is over its legend entry.
     pub unsafe fn draw(&mut self, viewport: MjrRectangle, context: &MjrContext) {
         // SAFETY: the caller upholds the `# Safety` contract.
         unsafe { mjr_figure(viewport, self, context.ffi()) };
@@ -578,7 +581,7 @@ impl MjvFigure {
     /// Checks if the buffer is full for plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative.
+    /// Panics if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::try_full`] for a fallible alternative.
     pub fn full(&self, plot_index: usize) -> bool {
@@ -587,24 +590,18 @@ impl MjvFigure {
 
     /// Checks if the buffer is full for plot with `plot_index`.
     ///
-    /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative.
-    ///
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::full`] for a panicking alternative.
     pub fn try_full(&self, plot_index: usize) -> Result<bool, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        Ok(self.point_count(plot_index) >= self.linedata[plot_index].len() / 2)
+        Ok(self.point_count(plot_index)? >= self.linedata[plot_index].len() / 2)
     }
 
     /// Checks if the buffer is empty for plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative.
+    /// Panics if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::try_empty`] for a fallible alternative.
     pub fn empty(&self, plot_index: usize) -> bool {
@@ -613,34 +610,22 @@ impl MjvFigure {
 
     /// Checks if the buffer is empty for plot with `plot_index`.
     ///
-    /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative.
-    ///
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::empty`] for a panicking alternative.
     pub fn try_empty(&self, plot_index: usize) -> Result<bool, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        Ok(self.point_count(plot_index) == 0)
+        Ok(self.point_count(plot_index)? == 0)
     }
 
     /// Pushes a new data point to buffer for the specific plot with `plot_index`.
-    ///
-    /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative.
     ///
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     /// Returns [`MjSceneError::FigureBufferFull`] if the buffer for
     /// `plot_index` is already at capacity.
     pub fn push(&mut self, plot_index: usize, x: f32, y: f32) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let point_index = self.point_count(plot_index);
+        let point_index = self.point_count(plot_index)?;
         let plot = &mut self.linedata[plot_index];
         let capacity = plot.len() / 2;
         if point_index >= capacity {
@@ -648,7 +633,7 @@ impl MjvFigure {
         }
         plot[2 * point_index] = x;
         plot[2 * point_index + 1] = y;
-        self.linepnt[plot_index] += 1;
+        self.linepnt[plot_index] = point_index as i32 + 1;
         Ok(())
     }
 
@@ -670,11 +655,7 @@ impl MjvFigure {
         x: f32,
         y: f32,
     ) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        // Clamped because a negative entry would cast to usize::MAX and pass the test below.
-        let current_len = self.linepnt[plot_index].max(0) as usize;
+        let current_len = self.point_count(plot_index)?;
         if point_index >= current_len {
             return Err(MjSceneError::FigureIndexOutOfBounds {
                 plot_index,
@@ -707,7 +688,7 @@ impl MjvFigure {
     /// Returns `Some((x, y))` when the plot contains any elements, otherwise `None` is returned.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative or above the
+    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is above the
     /// plot capacity of `linedata[plot_index].len() / 2` points.
     ///
     /// Use [`MjvFigure::try_pop_front`] for a fallible alternative.
@@ -718,7 +699,7 @@ impl MjvFigure {
     /// Pops the first element from the plot data of plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative or above the plot capacity of
+    /// Panics if `linepnt[plot_index]` is above the plot capacity of
     /// `linedata[plot_index].len() / 2` points.
     ///
     /// # Errors
@@ -728,10 +709,7 @@ impl MjvFigure {
     ///
     /// Use [`MjvFigure::pop_front`] for a panicking alternative.
     pub fn try_pop_front(&mut self, plot_index: usize) -> Result<Option<(f32, f32)>, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let len = self.point_count(plot_index);
+        let len = self.point_count(plot_index)?;
         if len == 0 {
             return Ok(None);
         }
@@ -748,7 +726,7 @@ impl MjvFigure {
     /// Returns `Some((x, y))` when the plot contains any elements, otherwise `None` is returned.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative or above the
+    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is above the
     /// plot capacity of `linedata[plot_index].len() / 2` points.
     ///
     /// Use [`MjvFigure::try_pop_back`] for a fallible alternative.
@@ -759,7 +737,7 @@ impl MjvFigure {
     /// Pops the last element from the plot data of plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative or above the plot capacity of
+    /// Panics if `linepnt[plot_index]` is above the plot capacity of
     /// `linedata[plot_index].len() / 2` points.
     ///
     /// # Errors
@@ -769,10 +747,7 @@ impl MjvFigure {
     ///
     /// Use [`MjvFigure::pop_back`] for a panicking alternative.
     pub fn try_pop_back(&mut self, plot_index: usize) -> Result<Option<(f32, f32)>, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let old_len = self.point_count(plot_index);
+        let old_len = self.point_count(plot_index)?;
         if old_len == 0 {
             return Ok(None);
         }
@@ -793,15 +768,12 @@ impl MjvFigure {
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     pub fn cut_front(&mut self, plot_index: usize, n: usize) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let len = self.linepnt[plot_index];
-        if len < 0 || (len as usize) < n {
+        let len = self.point_count(plot_index)?;
+        if len < n {
             return Ok(());
         }
 
-        self.linedata[plot_index].copy_within(2 * n..(len as usize * 2), 0);
+        self.linedata[plot_index].copy_within(2 * n..len * 2, 0);
         self.linepnt[plot_index] -= n as i32;
         Ok(())
     }
@@ -813,25 +785,19 @@ impl MjvFigure {
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     pub fn cut_end(&mut self, plot_index: usize, n: usize) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let len = self.linepnt[plot_index];
-        if len < 0 || (len as usize) < n {
+        let len = self.point_count(plot_index)?;
+        if len < n {
             return Ok(());
         }
         self.linepnt[plot_index] -= n as i32;
         Ok(())
     }
 
-    /// Returns `linepnt[plot_index]` as a point count.
-    ///
-    /// # Panics
-    /// Panics if the entry is negative.
-    fn point_count(&self, plot_index: usize) -> usize {
-        // A negative count would make the buffer look full and non-empty at once.
-        usize::try_from(self.linepnt[plot_index])
-            .unwrap_or_else(|_| panic!("linepnt[{plot_index}] must not be negative"))
+    /// Returns `linepnt[plot_index]` as a point count. A negative entry counts as 0.
+    fn point_count(&self, plot_index: usize) -> Result<usize, MjSceneError> {
+        self.linepnt.get(plot_index)
+            .map(|&count| count.max(0) as usize)
+            .ok_or(MjSceneError::InvalidPlotIndex { plot_index, max_plots: self.linepnt.len() })
     }
 }
 

@@ -19,10 +19,13 @@ Constraint update has no cone Hessian flag
     data.constraint_update(&jar, Some(&mut cost)).unwrap();
 
 
-Read-only ``threadlock``
-------------------------
+Read-only ``threadlock`` and ``solver_niter``
+---------------------------------------------
 ``MjData::set_threadlock`` and ``MjData::with_threadlock`` have been removed, because
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>threadlock` is internal state of MuJoCo.
+
+``MjData::solver_niter_mut`` has been removed, because
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>solver_niter` is an output of the solver.
 
 .. _migrate_8_0_stages:
 
@@ -63,7 +66,10 @@ in order to recompute the necessary derived quantities
 (e.g., contacts, constraints, accelerations and sensor data).
 
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and ``set_model_opt``
-already do this when the Jacobian type (dense or sparse), the friction cone or the integrator changes.
+already recompute these quantities when the ``jacobian`` option or the friction cone changes,
+or when the integrator changes from or to discrete.
+They also recompute them when sleep becomes enabled.
+If sleep is enabled, this also wakes all trees.
 
 .. code-block:: rust
 
@@ -80,12 +86,19 @@ already do this when the Jacobian type (dense or sparse), the friction cone or t
     unsafe { data.model_opt_mut() }.timestep = 0.001;
 
 
-Sleep and flex edge arrays are unsafe to mutate
------------------------------------------------
+Sleep, flex edge, mesh, tendon and frame arrays are unsafe to mutate
+--------------------------------------------------------------------
 
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tree_sleep_policy_mut`,
-:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut` and
-:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut` are now ``unsafe fn``.
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_vert_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_polynormal_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>body_sameframe_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffness_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffnesspoly_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_damping_mut` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_dampingpoly_mut` are now ``unsafe fn``.
 
 .. code-block:: rust
 
@@ -278,7 +291,8 @@ you should update your code to import either from the prelude or directly from r
 
 
 Due to Rust's limits, we can't deprecate imports without causing breaking changes.
-Specifically, the following circumstances will now result in a compiler error:
+Specifically, the following circumstances will now result in a compiler error
+(a ``pub use`` glob counts as a glob import):
 
 - Using a deprecated name while its owning module is also glob-imported. The name is then ambiguous.
 
@@ -307,6 +321,27 @@ Specifically, the following circumstances will now result in a compiler error:
       // After
       use mujoco_rs::prelude::*;
       let model = MjModel::from_xml("model.xml").unwrap();
+
+- Glob-importing both a parent module and the prelude (or :docs-rs:`mujoco_rs::wrappers`), when the
+  parent already imports the same name. This is common in test modules. Remove the second glob import:
+
+  .. code-block:: rust
+
+      use mujoco_rs::wrappers::mj_data::MjJointDataView;
+      use mujoco_rs::prelude::*;
+
+      // Before
+      mod tests {
+          use super::*;
+          use mujoco_rs::prelude::*;
+          fn check(view: &MjJointDataView) {}  // error: `MjJointDataView` is ambiguous
+      }
+
+      // After
+      mod tests {
+          use super::*;
+          fn check(view: &MjJointDataView) {}
+      }
 
 - Importing the variants of an enum through its deprecated path. Use the path of the owning module:
 

@@ -227,6 +227,10 @@ pub type MjsAuthored = mjsAuthored;
 ///
 /// Model editing is single-threaded. MuJoCo's C++ implementation shares unsynchronized state
 /// between a specification and its elements, so this type is neither [`Send`] nor [`Sync`].
+///
+/// # Safety
+/// MuJoCo does not validate every spec value. The caller must provide valid values before the spec
+/// is compiled, saved or processed in another way. See [`MjSpec::compile`] for details.
 pub struct MjSpec {
     /// The specification that MuJoCo owns.
     ffi: NonNull<mjSpec>,
@@ -503,9 +507,13 @@ impl MjSpec {
     }
 
     /// Saves the spec to an XML file.
+    /// 
+    /// The spec must contain valid values, see [`MjSpec`].
+    /// 
     /// # Errors
     /// - [`MjEditError::InvalidUtf8Path`] if the path contains invalid UTF-8.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message if saving fails.
+    /// 
     /// # Panics
     /// When `filename` contains interior `\0` characters.
     pub fn save_xml<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjEditError> {
@@ -531,11 +539,15 @@ impl MjSpec {
 
     /// Saves the spec to an XML string.
     /// `buffer_size` controls how many bytes are allocated for the output, at most [`i32::MAX`].
+    /// 
+    /// The spec must contain valid values, see [`MjSpec`].
+    /// 
     /// # Errors
     /// - [`MjEditError::XmlBufferTooSmall`] when `buffer_size` is too small.
     ///   The `required_size` field uses `snprintf`-style semantics (bytes to write, excluding NUL),
     ///   so retry with `required_size as usize + 1` bytes.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message on any other failure.
+    /// 
     /// # Panics
     /// Panics if MuJoCo reports success but returns XML that is not NUL-terminated
     /// within the allocated output buffer.
@@ -565,6 +577,8 @@ impl MjSpec {
     /// The inertia of the body is added to that of the parent. The compiled model has the same
     /// kinematics and dynamics, with fewer bodies. Bodies which cannot be fused without changing
     /// the model are kept.
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// Wraps [`mjs_fuseStatic`].
     ///
@@ -606,6 +620,8 @@ impl MjSpec {
     /// do not collide, and meshes which are then not used. An element which another element
     /// refers to by name is kept. Inertia, which a body infers from discarded geoms, becomes its
     /// explicit inertial.
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// Wraps [`mjs_discardVisual`].
     ///
@@ -679,6 +695,8 @@ impl MjSpec {
     /// 
     /// The spec must be compiled first. Changes made without recompilations
     /// don't reflect in the encoded file.
+    /// 
+    /// The spec must contain valid values, see [`MjSpec`].
     /// 
     /// This is a wrapper for [`mj_encode`].
     /// 
@@ -2557,16 +2575,20 @@ impl MjsBody {
 /// ```
 #[derive(Debug, Clone)]
 pub struct MjFlexcompConfig<'a> {
-    /// Flexcomp type: "grid", "box", "cylinder", "ellipsoid", "square", "disc", "circle", "mesh",
-    /// "gmsh" or "direct". MuJoCo falls back to "grid" for `None` and for any other string, but
+    /// Flexcomp type: "grid", "box", "cylinder", "ellipsoid", "square", "disc", "circle", "mesh"
+    /// or "gmsh". MuJoCo falls back to "grid" for `None` and for any other string, but
     /// can use "mesh" for `None` when `file` names a mesh asset of the specification.
+    /// The type "direct" is not supported and results in an error.
     pub r#type: Option<&'a str>,
-    /// Dimensionality of the flex object (1, 2, or 3); ignored for types that imply it.
-    /// Defaults to MuJoCo's default (2).
+    /// Dimensionality of the flex object (1, 2, or 3); ignored for "square" and "disc".
+    /// It must be 1 for "circle". For a "gmsh" file, it must be 2 with triangles and 3 with
+    /// tetrahedra. Defaults to MuJoCo's default (2).
     pub dim: u8,
     /// Dof parametrization: "full", "radial", "trilinear", "quadratic", or "2d" (default "full").
     pub dof: Option<&'a str>,
-    /// Number of generated points in each dimension (grid/box/cylinder/ellipsoid).
+    /// Number of generated points in each dimension. Defaults to MuJoCo's default (10, 10, 10).
+    /// The last value must be 1 for "square", "disc" and a two-dimensional "grid".
+    /// Not used by types that load a file.
     pub count: Option<[u16; 3]>,
     /// Number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).
     pub cellcount: Option<[u16; 3]>,
@@ -2636,10 +2658,10 @@ impl Default for MjFlexcompConfig<'_> {
 impl<'a> MjFlexcompConfig<'a> {
     getter_setter! {
         with, [
-            r#type: &'a str;            "the flexcomp type: \"grid\", \"box\", \"cylinder\", \"ellipsoid\", \"square\", \"disc\", \"circle\", \"mesh\", \"gmsh\", or \"direct\" (default \"grid\").";
-            dim: u8;                    "the dimensionality of the flex object (1, 2, or 3); ignored for types that imply it.";
+            r#type: &'a str;            "the flexcomp type: \"grid\", \"box\", \"cylinder\", \"ellipsoid\", \"square\", \"disc\", \"circle\", \"mesh\", or \"gmsh\" (default \"grid\").";
+            dim: u8;                    "the dimensionality of the flex object (1, 2, or 3); see [`MjFlexcompConfig::dim`].";
             dof: &'a str;               "the dof parametrization: \"full\", \"radial\", \"trilinear\", \"quadratic\", or \"2d\" (default \"full\").";
-            count: [u16; 3];            "the number of generated points in each dimension (grid/box/cylinder/ellipsoid).";
+            count: [u16; 3];            "the number of generated points in each dimension; see [`MjFlexcompConfig::count`].";
             cellcount: [u16; 3];        "the number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).";
             spacing: [f64; 3];          "the spacing between generated points in each dimension.";
             scale: [f64; 3];            "the scaling of all point coordinates (applied before the pose transformation).";
@@ -2667,6 +2689,8 @@ impl MjsBody {
     /// programmatic equivalent of the `flexcomp` element, configured via
     /// [`MjFlexcompConfig`]. Wraps [`mjs_makeFlexDefault`].
     ///
+    /// The spec must contain valid values, see [`MjSpec`].
+    ///
     /// # Panics
     /// Panics if MuJoCo fails to create the flex, if [`MjSpec`] does not have a default class  with name
     /// [`MjFlexcompConfig::default_class`], or if strings in [`MjFlexcompConfig`] contain NULL bytes.
@@ -2679,6 +2703,8 @@ impl MjsBody {
     }
 
     /// Fallible version of [`Self::add_flexcomp`]. Wraps [`mjs_makeFlexDefault`].
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// # Errors
     /// Returns [`MjEditError::InvalidParameter`] with MuJoCo's error message when MuJoCo fails to
@@ -2770,6 +2796,8 @@ impl MjsBody {
 
     /// Compute the body's mass, inertial frame and diagonal inertia from its geoms, and write
     /// them into the spec. A body that already has an explicit inertial is left unchanged.
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// Wraps [`mjs_adoptInertial`].
     ///

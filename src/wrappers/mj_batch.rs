@@ -44,7 +44,7 @@ use crate::mujoco_c::{
     mjBatch, mjBatchConfig, mjBatchRecord, mjModel, mj_stateSize, mjb_defaultConfig, mjb_deleteBatch,
     mjb_error, mjb_expand, mjb_expanded, mjb_forward, mjb_getData, mjb_getModel, mjb_model,
     mjb_makeBatch, mjb_nstate, mjb_nthread, mjb_output, mjb_persistent, mjb_reset, mjb_rollout,
-    mjb_setConst, mjb_state, mjb_status, mjb_step, mjb_warning, mj_isSparse
+    mjb_setConst, mjb_state, mjb_status, mjb_step, mjb_warning
 };
 use crate::wrappers::mj_model::{MjModel, MjModelLayout, MjtStage};
 use crate::util::{ERROR_BUF_LEN, checked_c_len, string_from_c};
@@ -309,6 +309,13 @@ impl MjBatch {
     /// `num_ids` is the length of the slice in `maybe_ids`, or [`num_sim`](MjBatch::num_sim) for
     /// [`None`].
     ///
+    /// # Note
+    /// When a simulation raises a warning (for example, when it becomes unstable), it stops early,
+    /// while the others continue. The rest of its records are then copies of its last record.
+    /// The return value does not count warnings, thus check [`warnings`](MjBatch::warnings) to find
+    /// such simulations. Call [`reset`](MjBatch::reset) on them before the next rollout,
+    /// otherwise they may not stop when they become unstable again.
+    ///
     /// # Returns
     /// Number of simulations in which MuJoCo raised an error.
     ///
@@ -556,10 +563,15 @@ impl MjBatch {
     /// batch, copies the whole [`MjData`] instead.
     /// Wraps [`mjb_getData`].
     ///
-    /// If the batch is persistent and the Jacobian type (dense or sparse), the friction cone, the
-    /// integrator or the stiffness of a flex differs between the two models or is [expanded](MjBatch::expand),
-    /// this method also calls [`MjData::forward`] on `data`, which recomputes some derived quantities
-    /// (e.g., contacts, constraints, accelerations and sensor data).
+    /// If the batch is persistent, this method also calls [`MjData::forward`] on `data` when:
+    /// - the `jacobian` option, the friction cone or the stiffness of a flex differs between the two models;
+    /// - only one of the two models uses the discrete integrator;
+    /// - one of these options or the stiffness is [expanded](MjBatch::expand);
+    /// - the model of `data` enables sleep, but the simulation does not.
+    ///
+    /// This recomputes the derived quantities (e.g., contacts, constraints, accelerations and sensor data).
+    ///
+    /// If the model of `data` enables sleep, this also wakes all trees of `data`.
     ///
     /// # Errors
     /// Returns [`MjBatchError::IncompatibleModel`] if `data` was created from a model that is not
@@ -586,30 +598,33 @@ impl MjBatch {
         }
 
         // SAFETY: the batch's model is valid while this MjBatch exists.
-        let (source, source_sparse) = unsafe {
-            let source = mjb_model(self.handle.as_ptr());
-            (&*source, mj_isSparse(source) == 1)
-        };
+        let source = unsafe { &*mjb_model(self.handle.as_ptr()) };
 
-        // The two flex tables also hold row counts and joint ids.
-        let same_table = |source: *const f64, table: &[f64]| {
-            // SAFETY: the batch's model has the layout of the data's model, thus an equal table length.
-            table.is_empty() || unsafe { std::slice::from_raw_parts(source, table.len()) } == table
-        };
+        if !self.persistent() {
+            return Ok(());
+        }
 
-        if self.persistent() && (
-            source_sparse != data.model().is_sparse() ||
-            source.opt.cone != data.model().opt().cone ||
-            source.opt.integrator != data.model().opt().integrator ||
-            !same_table(source.flex_stiffness, data.model().flex_stiffness()) ||
-            !same_table(source.flex_bending, data.model().flex_bending()) ||
-            self.expanded::<i32>("opt.jacobian").is_ok() ||
-            self.expanded::<i32>("opt.cone").is_ok() ||
-            self.expanded::<i32>("opt.integrator").is_ok() ||
-            self.expanded::<f64>("flex_stiffness").is_ok() ||
-            self.expanded::<f64>("flex_bending").is_ok()
-        ) {
-            data.forward();
+        let source_table = |table: *const MjtNum, len| if len == 0 { &[][..] } else {
+            // SAFETY: the batch's model holds `len` values in this table while the batch exists.
+            unsafe { std::slice::from_raw_parts(table, len as usize) }
+        };
+        let source_stiffness = source_table(source.flex_stiffness, source.nflexstiffness);
+        let source_bending = source_table(source.flex_bending, source.nflexbending);
+
+        let model = data.model();
+        let mut options = source.opt.clone();
+        if let Ok(flags) = self.expanded("opt.enableflags") {
+            options.enableflags = flags[index];
+        }
+        if model.options_need_recompute(&options) ||
+            // The two flex tables also hold row counts and joint ids.
+            source_stiffness != model.flex_stiffness() ||
+            source_bending != model.flex_bending() ||
+            // An expanded value can be newer than the results of the simulation.
+            ["opt.jacobian", "opt.cone", "opt.integrator"].iter().any(|name| self.expanded::<i32>(name).is_ok()) ||
+            ["flex_stiffness", "flex_bending"].iter().any(|name| self.expanded::<f64>(name).is_ok())
+        {
+            data.wake_and_forward();
         }
 
         Ok(())
@@ -688,6 +703,13 @@ impl MjBatch {
     /// Additionally, when using [`copy_data_into`](MjBatch::copy_data_into) or
     /// [`copy_model_into`](MjBatch::copy_model_into), make sure the simulation was run with the same
     /// values of the [`MjModelLayout`] fields (e.g., `eq_type`) as the batch's model has.
+    ///
+    /// Some changes require an extra call before you can use the changed simulations again:
+    /// - Call [`reset`](MjBatch::reset) after enabling sleep. While sleep is enabled, also call it after
+    ///   changing the integrator or the stiffness of a flex.
+    /// - Call [`set_const`](MjBatch::set_const) after changing `tree_sleep_policy`, or after changing
+    ///   the stiffness or damping of a tendon from or to zero (including the polynomial coefficients).
+    ///   For tendons, this is also needed when sleep is disabled.
     ///
     /// # Errors
     /// - Returns [`MjBatchError::InvalidExpand`] if `name` is not an [`MjModel`] field or is an

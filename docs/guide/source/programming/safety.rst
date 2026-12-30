@@ -52,8 +52,8 @@ The measures we apply for improving safety are:
   which compare the :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` of both models.
 - **Automatic recomputation:** When a change would leave old results in an incompatible form, we recompute them.
   For example, :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt` calls
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` when the Jacobian type,
-  the friction cone or the integrator changes.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` when the ``jacobian``
+  option or the friction cone changes, when the integrator changes from or to discrete, or when sleep becomes enabled.
 - **Version check:** Loading a model or creating a specification panics when the linked MuJoCo version does not
   match the version MuJoCo-rs was built for.
 

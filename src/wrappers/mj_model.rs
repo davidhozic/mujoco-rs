@@ -1239,6 +1239,34 @@ impl MjModel {
         unsafe { mj_isDual(self.ffi()) == 1 }
     }
 
+    /// Returns `true` when data that was computed with this model must be recomputed before use with `new` model.
+    pub(crate) fn needs_recompute(&self, new: &MjModel) -> bool {
+        !ptr::eq(self.ffi(), new.ffi()) && (  // check ptr first for faster performance when model is directly edited
+            new.options_need_recompute(self.opt()) ||
+            self.flex_stiffness() != new.flex_stiffness() || self.flex_bending() != new.flex_bending()
+        )
+    }
+
+    /// Returns `true` when data must be recomputed after the options of this model changed from `old`.
+    pub(crate) fn options_need_recompute(&self, old: &MjOption) -> bool {
+        let discrete = MjtIntegrator::mjINT_DISCRETE as i32;
+        self.opt().jacobian != old.jacobian ||
+            self.opt().cone != old.cone ||
+            // The other integrators use the same constraints.
+            (self.opt().integrator == discrete) != (old.integrator == discrete) ||
+            (self.sleep_enabled() && old.enableflags & MjtEnableBit::mjENBL_SLEEP as i32 == 0)
+    }
+
+    /// Returns `true` when sleep is enabled.
+    pub(crate) fn sleep_enabled(&self) -> bool {
+        self.opt().enableflags & MjtEnableBit::mjENBL_SLEEP as i32 != 0
+    }
+
+    /// Returns `true` when sleep is enabled and the integrator is discrete.
+    pub(crate) fn sleeps_with_discrete(&self) -> bool {
+        self.sleep_enabled() && self.opt().integrator == MjtIntegrator::mjINT_DISCRETE as i32
+    }
+
     /// Get name of object with the specified [`MjtObjBase`] type and id, returns `None` if name not found.
     /// Wraps [`mj_id2name`].
     /// # Panics
@@ -1271,9 +1299,8 @@ impl MjModel {
 
     /// Return the maximum number of contacts that can be generated between two geoms.
     /// 
-    /// To pull margin from model, set `has_margin` to [`None`], otherwise pass `true` or `false`
-    /// inside [`Some`] (true indicating a present margin). 
-    /// 
+    /// MuJoCo currently ignores `has_margin`.
+    ///
     /// Wraps [`mj_maxContact`].
     /// # Panics
     /// Panics when either `geom1` or `geom2` are equal or greater than [`MjModel::ngeom`].
@@ -1310,17 +1337,21 @@ impl MjModel {
     /// Returns the name that the type of actuator `id` gives to its control input `input`, an
     /// index into the control block of the actuator. For example, an orientation servo on the
     /// exponential-map chart names its first input `"rx"`.
+    /// 
     /// Wraps [`mj_actuatorInputName`].
+    /// 
     /// # Returns
-    /// [`None`] when the actuator type defines no input names, or when `id` or `input` is out of
-    /// range.
+    /// [`None`] when the actuator type defines no input names, or when `id` or `input` is out of range.
+    /// 
     /// # Panics
     /// Panics if the reported name is not valid UTF-8.
     pub fn actuator_input_name(&self, id: usize, input: usize) -> Option<&'static str> {
+        let (id, input) = (i32::try_from(id).ok()?, i32::try_from(input).ok()?);
+
         // SAFETY: id and input are checked inside the function. When c_ptr is not null, it is
         // always an ASCII static C string constant, so the UTF-8 check cannot fail.
         unsafe {
-            let c_ptr = mj_actuatorInputName(self.ffi(), id as i32, input as i32);
+            let c_ptr = mj_actuatorInputName(self.ffi(), id, input);
             (!c_ptr.is_null()).then(|| CStr::from_ptr(c_ptr).to_str().unwrap())
         }
     }
@@ -1581,7 +1612,7 @@ impl MjModel {
         (mut = unsafe) body_geomnum: &[i32; "number of geoms"; ffi().nbody],
         (mut = unsafe) body_geomadr: &[i32; "start addr of geoms; -1: no geoms"; ffi().nbody],
         (mut = unsafe) body_simple: &[MjtByte; "1: diag M; 2: diag M, sliders only"; ffi().nbody],
-        body_sameframe: &[MjtSameFrame [force]; "same frame as inertia"; ffi().nbody],
+        (mut = unsafe) body_sameframe: &[MjtSameFrame [force]; "same frame as inertia"; ffi().nbody],
         body_pos: &[[MjtNum; 3] [force]; "position offset rel. to parent body"; ffi().nbody],
         body_quat: &[[MjtNum; 4] [force]; "orientation offset rel. to parent body"; ffi().nbody],
         body_ipos: &[[MjtNum; 3] [force]; "local position of center of mass"; ffi().nbody],
@@ -1815,7 +1846,7 @@ impl MjModel {
         (mut = unsafe) mesh_graphadr: &[i32; "graph data address; -1: no graph"; ffi().nmesh],
         (mut = unsafe) mesh_hullvertadr: &[i32; "hull vertex address; -1: no hull blocks"; ffi().nmesh],
         (mut = unsafe) mesh_extrema: &[[i32; 27] [force]; "extremum vertices in 3x3x3 directions"; ffi().nmesh],
-        mesh_vert: &[[f32; 3] [force]; "vertex positions for all meshes"; ffi().nmeshvert],
+        (mut = unsafe) mesh_vert: &[[f32; 3] [force]; "vertex positions for all meshes"; ffi().nmeshvert],
         mesh_normal: &[[f32; 3] [force]; "normals for all meshes"; ffi().nmeshnormal],
         mesh_texcoord: &[[f32; 2] [force]; "vertex texcoords for all meshes"; ffi().nmeshtexcoord],
         (mut = unsafe) mesh_face: &[[i32; 3] [force]; "vertex face data"; ffi().nmeshface],
@@ -1831,7 +1862,7 @@ impl MjModel {
         (mut = unsafe) mesh_pathadr: &[i32; "address of asset path for mesh; -1: none"; ffi().nmesh],
         (mut = unsafe) mesh_polynum: &[i32; "number of polygons per mesh"; ffi().nmesh],
         (mut = unsafe) mesh_polyadr: &[i32; "first polygon address per mesh"; ffi().nmesh],
-        mesh_polynormal: &[[MjtNum; 3] [force]; "all polygon normals"; ffi().nmeshpoly],
+        (mut = unsafe) mesh_polynormal: &[[MjtNum; 3] [force]; "all polygon normals"; ffi().nmeshpoly],
         (mut = unsafe) mesh_polyvertadr: &[i32; "polygon vertex start address"; ffi().nmeshpoly],
         (mut = unsafe) mesh_polyvertnum: &[i32; "number of vertices per polygon"; ffi().nmeshpoly],
         (mut = unsafe) mesh_polyvert: &[i32; "all polygon vertices"; ffi().nmeshpolyvert],
@@ -1931,10 +1962,10 @@ impl MjModel {
         tendon_range: &[[MjtNum; 2] [force]; "tendon length limits"; ffi().ntendon],
         tendon_actfrcrange: &[[MjtNum; 2] [force]; "range of total actuator force"; ffi().ntendon],
         tendon_margin: &[MjtNum; "min distance for limit detection"; ffi().ntendon],
-        tendon_stiffness: &[MjtNum; "linear stiffness coefficient"; ffi().ntendon],
-        tendon_stiffnesspoly: &[[MjtNum; mjNPOLY as usize] [force]; "high-order stiffness coefficients"; ffi().ntendon],
-        tendon_damping: &[MjtNum; "linear damping coefficient"; ffi().ntendon],
-        tendon_dampingpoly: &[[MjtNum; mjNPOLY as usize] [force]; "high-order damping coefficients"; ffi().ntendon],
+        (mut = unsafe) tendon_stiffness: &[MjtNum; "linear stiffness coefficient"; ffi().ntendon],
+        (mut = unsafe) tendon_stiffnesspoly: &[[MjtNum; mjNPOLY as usize] [force]; "high-order stiffness coefficients"; ffi().ntendon],
+        (mut = unsafe) tendon_damping: &[MjtNum; "linear damping coefficient"; ffi().ntendon],
+        (mut = unsafe) tendon_dampingpoly: &[[MjtNum; mjNPOLY as usize] [force]; "high-order damping coefficients"; ffi().ntendon],
         tendon_armature: &[MjtNum; "inertia associated with tendon velocity"; ffi().ntendon],
         tendon_frictionloss: &[MjtNum; "loss due to friction"; ffi().ntendon],
         tendon_lengthspring: &[[MjtNum; 2] [force]; "spring resting length range"; ffi().ntendon],
@@ -2122,8 +2153,7 @@ info_with_view!(Model, actuator,
 	[]);
 
 info_with_view!(Model, body,
-	[[body_] sameframe: MjtSameFrame [force],
-	 [body_] pos: MjtNum,
+	[[body_] pos: MjtNum,
 	 [body_] quat: MjtNum, [body_] ipos: MjtNum,
 	 [body_] iquat: MjtNum, [body_] mass: MjtNum,
 	 [body_] subtreemass: MjtNum, [body_] inertia: MjtNum,
@@ -2131,7 +2161,8 @@ info_with_view!(Model, body,
 	 [body_] margin: MjtNum,
 	 [body_] contype: i32, [body_] conaffinity: i32,
 	 [body_] user: MjtNum],
-	[[body_] parentid: i32, [body_] rootid: i32,
+	[[body_] sameframe: MjtSameFrame [force],
+	 [body_] parentid: i32, [body_] rootid: i32,
 	 [body_] weldid: i32, [body_] mocapid: i32,
 	 [body_] jntnum: i32, [body_] jntadr: i32,
 	 [body_] dofnum: i32, [body_] dofadr: i32,
@@ -2368,10 +2399,6 @@ info_with_view!(Model, tendon,
 	 [tendon_] solref_lim: MjtNum, [tendon_] solimp_lim: MjtNum,
 	 [tendon_] solref_fri: MjtNum, [tendon_] solimp_fri: MjtNum,
 	 [tendon_] range: MjtNum, [tendon_] actfrcrange: MjtNum, [tendon_] margin: MjtNum,
-	 [tendon_] stiffness: MjtNum,
-	 [tendon_] stiffnesspoly: MjtNum,
-	 [tendon_] damping: MjtNum,
-	 [tendon_] dampingpoly: MjtNum,
 	 [tendon_] armature: MjtNum,
 	 [tendon_] frictionloss: MjtNum, [tendon_] lengthspring: MjtNum,
 	 [tendon_] springyield: MjtNum,
@@ -2381,6 +2408,8 @@ info_with_view!(Model, tendon,
 	 [tendon_] adr: i32, [tendon_] num: i32,
 	 [tendon_] capadr: i32, [tendon_] capnum: i32,
 	 [tendon_] slipadr: i32, [tendon_] plasticadr: i32,
+	 [tendon_] stiffness: MjtNum, [tendon_] stiffnesspoly: MjtNum,
+	 [tendon_] damping: MjtNum, [tendon_] dampingpoly: MjtNum,
      [ten_] J_rownnz: i32, [ten_] J_rowadr: i32, [ten_] J_colind: i32],
 	[]);
 
