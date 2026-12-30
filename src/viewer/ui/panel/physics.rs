@@ -106,7 +106,7 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
             let state = shared_viewer_state.lock_unpoison();
             (
                 state.last_opt_sync_time().elapsed() < MODEL_SYNC_MESSAGE_TIMEOUT,
-                state.data_passive.model().opt().clone(),
+                state.edited_opt.clone(),
             )
         };
         let mut options_old = options.clone();
@@ -293,10 +293,8 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
         }
 
         // Perform three-way merge with the purpose of only copying fields that changed since last lock,
-        // instead of everything. Doing otherwise would erase any changes made to `data_passive` (e.g., external sync)
+        // instead of everything. Doing otherwise would erase any changes made to `edited_opt` (e.g., external sync)
         // while the viewer is processing UI components.
-        let mut passive_opt = lock.data_passive.model_opt().clone();
-        ThreeWayMerge::merge(&mut passive_opt, &mut options, &mut options_old);
-        lock.data_passive.set_model_opt(passive_opt);
+        ThreeWayMerge::merge(&mut lock.edited_opt, &mut options, &mut options_old);
     });
 }

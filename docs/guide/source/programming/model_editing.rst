@@ -215,8 +215,8 @@ as described in the :ref:`basic_sim` chapter. The swap keeps the existing |mj_da
 only a compatible model, which can be checked by
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_compatible_with_model`.
 A compatible model shares the same element tree, type of each element (joint, geom, site, etc.),
-material of each element, and every size that fixes an |mj_data| buffer, such as
-``nuserdata``, ``na`` and ``nout``. Most numeric attribute changes therefore keep compatibility,
+material of each element, total length of names and asset paths, and every size that fixes
+an |mj_data| buffer, such as ``nuserdata``, ``na`` and ``nout``. Most numeric attribute changes therefore keep compatibility,
 while structural changes (e.g., an added or deleted element, a changed joint type, etc.) break compatibility.
 
 

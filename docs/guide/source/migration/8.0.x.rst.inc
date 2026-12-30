@@ -99,6 +99,8 @@ Sleep, flex edge, mesh, tendon and frame arrays are unsafe to mutate
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffnesspoly_mut`,
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_damping_mut` and
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_dampingpoly_mut` are now ``unsafe fn``.
+The tendon fields and ``sameframe`` are also read-only in the mutable views.
+To change them through a view, use the unsafe ``as_mut_slice`` method of the field.
 
 .. code-block:: rust
 
@@ -112,6 +114,24 @@ Sleep, flex edge, mesh, tendon and frame arrays are unsafe to mutate
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>tree_awake_mut`,
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>body_awake_mut` and ``awake`` of the mutable body view
 are now also unsafe to mutate. These are outputs which are not to be changed, thus remove such writes.
+
+
+Models with different lengths of names are incompatible
+-------------------------------------------------------
+
+Two models are now compatible only when their names have an equal total length. The same applies to their asset paths.
+This affects every method that needs a compatible model, for example
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_to`.
+If you rename an element or change the path of an asset, create a new |mj_data| from the new model.
+
+.. code-block:: rust
+
+    // Before
+    data.swap_model(renamed_model);
+
+    // After
+    let mut data = MjData::new(renamed_model);
 
 
 A flex has a list of materials

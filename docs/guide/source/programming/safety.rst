@@ -43,7 +43,7 @@ The measures we apply for improving safety are:
   values MuJoCo uses as indices without checking them
   (:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>geom_bodyid_mut`) and arrays that MuJoCo
   leaves uninitialized until some pipeline stage
-  (:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_D`).
+  (:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_d`).
 - **Runtime checks:** For very specific, easy-to-maintain and runtime-check-cheap things, we perform extra checks
   and either return ``Result`` or perform an assert (which panics when invalid) otherwise.
   One example of the latter would be pipeline-stage methods inside |mj_data|, some of which require a prior stage

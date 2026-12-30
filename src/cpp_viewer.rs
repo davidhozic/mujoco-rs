@@ -105,6 +105,10 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     pub fn sync(&mut self) -> bool {
         if let Some(simulate) = self.simulate && self.running() {
             let old_options = self.data.model().opt().clone();
+            // The viewer copies the data and draws the copy.
+            if self.data.has_undrawable_islands() {
+                self.data.drop_islands();
+            }
 
             // SAFETY: `simulate` is valid until `close()`, which runs before it is destroyed.
             // Simulate locks its own mutex against the render thread, and `&mut self` ensures

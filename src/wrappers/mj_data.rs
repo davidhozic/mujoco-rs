@@ -46,6 +46,11 @@ pub type MjtTimer = mjtTimer;
 pub type MjtSleepState = mjtSleepState;
 /*******************************************/
 
+/// MuJoCo does not print a sparse matrix or its pattern above this size.
+const MAX_PRINTED_COLUMNS: i64 = 300;
+// The limit is internal to MuJoCo: on an upgrade, compare it with `engine_print.c` first.
+const _: () = assert!(mjVERSION_HEADER == 4_002_000);
+
 
 /**************************************************************************************************/
 // MjData
@@ -539,15 +544,26 @@ impl<M: ModelType> MjData<M> {
         }
     }
 
+    /// Returns `true` when islands exist without the constraint table of the tendons. A scene update
+    /// reads that table without a NULL check. Islands that are built without constraints have no table.
+    pub(crate) fn has_undrawable_islands(&self) -> bool {
+        self.ffi().nisland > 0 && self.model.ffi().ntendon > 0 && self.ffi().tendon_efcadr.is_null()
+    }
+
+    /// Drops the islands, so that MuJoCo does not read their arrays.
+    pub(crate) fn drop_islands(&mut self) {
+        // SAFETY: MuJoCo does not read the island arrays when their counts are zero.
+        let data = unsafe { self.ffi_mut() };
+        data.nisland = 0;
+        data.nidof = 0;
+    }
+
     /// Drops the islands when the kinematics woke a tree. `ntree_awake` is the count before the call.
     fn drop_islands_after_wake(&mut self, ntree_awake: i32) {
         // The old islands do not contain the woken trees, so trees of one flex would fall asleep
         // separately. Without islands, MuJoCo puts no tree to sleep while constraints exist.
         if self.ffi().ntree_awake > ntree_awake && self.model.sleeps_with_discrete() {
-            // SAFETY: MuJoCo does not read the island arrays when their counts are zero.
-            let data = unsafe { self.ffi_mut() };
-            data.nisland = 0;
-            data.nidof = 0;
+            self.drop_islands();
         }
     }
 
@@ -580,7 +596,17 @@ impl<M: ModelType> MjData<M> {
 
     /// Panics when MuJoCo would print a sparse matrix that is missing.
     fn assert_printable(&self) {
-        if self.model.is_sparse() {
+        if !self.model.is_sparse() {
+            return;
+        }
+
+        let data = self.ffi();
+        if self.model.ffi().nv <= MAX_PRINTED_COLUMNS ||
+            (data.nisland > 0 && i64::from(data.nidof) <= MAX_PRINTED_COLUMNS)
+        {
+            self.assert_jacobian();
+        }
+        if self.model.is_dual() && i64::from(data.nefc) <= MAX_PRINTED_COLUMNS {
             self.assert_projected();
         }
     }

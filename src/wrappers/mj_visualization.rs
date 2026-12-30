@@ -947,12 +947,23 @@ impl MjvScene {
         // MuJoCo does no bound checking for pert->select, thus invalid IDs leads to out-of-bound reads.
         assert!((perturb.select as MjtSize) < data.model().nbody(), "selected perturbated body ID is outside the valid range");
 
+        // Hide such islands during the call. Later steps still need them.
+        let (nisland, nidof) = (data.ffi().nisland, data.ffi().nidof);
+        if data.has_undrawable_islands() {
+            data.drop_islands();
+        }
+
         unsafe {
             mjv_updateScene(
                 data.model().ffi(), data.ffi_mut(), opt, perturb,
                 cam, catmask, self.ffi.as_mut()
             );
         }
+
+        // SAFETY: the scene update does not change the islands, so these are their counts.
+        let data = unsafe { data.ffi_mut() };
+        data.nisland = nisland;
+        data.nidof = nidof;
     }
 
     /// Updates the scene from the current simulation state in `data`, including all geom categories.
