@@ -636,7 +636,7 @@ impl MjSpec {
         self.operation_count(n_deduped)
     }
 
-    /// Converts the count that a C spec operation returns, treating negative counts is a failure.
+    /// Converts the count that a C spec operation returns, treating negative counts as a failure.
     fn operation_count(&self, count: c_int) -> Result<u32, MjEditError> {
         if count < 0 {
             // SAFETY: the spec pointer is valid for the lifetime of self.

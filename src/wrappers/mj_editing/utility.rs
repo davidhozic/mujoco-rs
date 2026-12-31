@@ -357,7 +357,7 @@ macro_rules! find_x_method {
                 "When the `name` contains '\\0' characters, a panic occurs."
             )]
             pub fn $item(&self, name: &str) -> Option<&[<Mjs $item:camel>]> {
-                // SAFETY: the pointer is either null and checked for nulls or valid for the lifetime of self.
+                // SAFETY: the pointer is either null (checked by from_ffi_ptr) or valid for the lifetime of self.
                 unsafe { [<Mjs $item:camel>]::from_ffi_ptr([<mjs_as $item:camel>](self.find_element(MjtObj::[<mjOBJ_ $item:upper>], name))) }
             }
 
@@ -367,7 +367,7 @@ macro_rules! find_x_method {
                 "When the `name` contains '\\0' characters, a panic occurs."
             )]
             pub fn [<$item _mut>](&mut self, name: &str) -> Option<&mut [<Mjs $item:camel>]> {
-                // SAFETY: the pointer is either null and checked for nulls or valid for the lifetime of self.
+                // SAFETY: the pointer is either null (checked by from_ffi_ptr_mut) or valid for the lifetime of self.
                 unsafe { [<Mjs $item:camel>]::from_ffi_ptr_mut([<mjs_as $item:camel>](self.find_element(MjtObj::[<mjOBJ_ $item:upper>], name))) }
             }
         )*

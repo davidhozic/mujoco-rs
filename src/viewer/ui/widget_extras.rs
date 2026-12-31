@@ -135,8 +135,8 @@ impl<'p> WidgetPage<'p> {
         })
     }
 
-    /// Updates the internal count by adding a`num_widgets` widgets.
-    /// 
+    /// Updates the internal count by adding `num_widgets` widgets.
+    ///
     /// # Returns
     /// The range of widgets on the currently selected page.
     pub(super) fn visible_range(&mut self, num_widgets: usize) -> Range<usize> {
