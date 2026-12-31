@@ -267,9 +267,6 @@ pub struct ViewerSharedState {
     last_stat_sync_time: Instant,
 
     /* Model parameter change tracking */
-    /// Physics options that the user interface edits. They reach `data_passive` only in
-    /// [`ViewerSharedState::sync_model_opt`], because MuJoCo can reject them and stop the process.
-    pub(crate) edited_opt: MjOption,
     prev_opt: MjOption,
     prev_vis: MjVisual,
     prev_stat: MjStatistic,
@@ -306,7 +303,6 @@ impl ViewerSharedState {
             last_vis_sync_time: Instant::now(),
             last_stat_sync_time: Instant::now(),
             /* Model parameter change tracking */
-            edited_opt: MjOption::default(),
             prev_opt: MjOption::default(),
             prev_vis: MjVisual::default(),
             prev_stat: MjStatistic::default(),
@@ -354,7 +350,6 @@ impl ViewerSharedState {
         self.data_passive_state = data_passive_state;
         self.data_passive = data_passive;
         self.user_scene = user_scene;
-        self.edited_opt = prev_opt.clone();
         self.prev_opt = prev_opt;  // opt, vis and state would be resyced using the three-way-merge.
         self.prev_vis = prev_vis;
         self.prev_stat = prev_stat;
@@ -406,9 +401,13 @@ impl ViewerSharedState {
 
     /// Performs a bidirectional three-way merge of [`MjModel::opt`] between the viewer's
     /// passive model and the provided option struct.
+    ///
+    /// When `opt` comes from [`MjData::model_opt_mut`], the requirements of that method also apply to
+    /// the changes that the user makes in the viewer.
     pub fn sync_model_opt(&mut self, opt: &mut MjOption) {
-        ThreeWayMerge::merge(opt, &mut self.edited_opt, &mut self.prev_opt);
-        self.data_passive.set_model_opt(self.edited_opt.clone());
+        // After `cone` changes from elliptic to pyramidal, `mj_contactForce` can read past the contact's
+        // old forces until recomputed results are synced. This is a MuJoCo bug.
+        ThreeWayMerge::merge(opt, unsafe { self.data_passive.model_opt_mut() }, &mut self.prev_opt);
         self.last_opt_sync_time = Instant::now();
     }
 
@@ -1053,8 +1052,8 @@ impl MjViewer {
     /// passive model and the provided option struct.
     /// This is a proxy to [`ViewerSharedState::sync_model_opt`].
     ///
-    /// This allows updating physics options without requiring `unsafe` access via
-    /// [`MjData::model_mut`] or manipulating the viewer's shared state directly.
+    /// When `opt` comes from [`MjData::model_opt_mut`], the requirements of that method also apply to
+    /// the changes that the user makes in the viewer.
     pub fn sync_model_opt(&mut self, opt: &mut MjOption) {
         self.shared_state.lock_unpoison().sync_model_opt(opt);
     }

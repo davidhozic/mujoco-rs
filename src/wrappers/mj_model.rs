@@ -1239,34 +1239,6 @@ impl MjModel {
         unsafe { mj_isDual(self.ffi()) == 1 }
     }
 
-    /// Returns `true` when data that was computed with this model must be recomputed before use with `new` model.
-    pub(crate) fn needs_recompute(&self, new: &MjModel) -> bool {
-        !ptr::eq(self.ffi(), new.ffi()) && (  // check ptr first for faster performance when model is directly edited
-            new.options_need_recompute(self.opt()) ||
-            self.flex_stiffness() != new.flex_stiffness() || self.flex_bending() != new.flex_bending()
-        )
-    }
-
-    /// Returns `true` when data must be recomputed after the options of this model changed from `old`.
-    pub(crate) fn options_need_recompute(&self, old: &MjOption) -> bool {
-        let discrete = MjtIntegrator::mjINT_DISCRETE as i32;
-        self.opt().jacobian != old.jacobian ||
-            self.opt().cone != old.cone ||
-            // The other integrators use the same constraints.
-            (self.opt().integrator == discrete) != (old.integrator == discrete) ||
-            (self.sleep_enabled() && old.enableflags & MjtEnableBit::mjENBL_SLEEP as i32 == 0)
-    }
-
-    /// Returns `true` when sleep is enabled.
-    pub(crate) fn sleep_enabled(&self) -> bool {
-        self.opt().enableflags & MjtEnableBit::mjENBL_SLEEP as i32 != 0
-    }
-
-    /// Returns `true` when sleep is enabled and the integrator is discrete.
-    pub(crate) fn sleeps_with_discrete(&self) -> bool {
-        self.sleep_enabled() && self.opt().integrator == MjtIntegrator::mjINT_DISCRETE as i32
-    }
-
     /// Get name of object with the specified [`MjtObjBase`] type and id, returns `None` if name not found.
     /// Wraps [`mj_id2name`].
     /// # Panics

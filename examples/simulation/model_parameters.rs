@@ -1,7 +1,7 @@
 //! Modifying [`MjModel`] physics parameters at runtime.
 //!
 //! Shows two ways to change the gravity of a model already attached to
-//! [`MjData`]: in-place via [`MjData::set_model_opt`] and by swapping via
+//! [`MjData`]: in-place via [`MjData::model_opt_mut`] and by swapping via
 //! [`MjData::swap_model`].
 //!
 //! Not all model parameters are safe to change at runtime.
@@ -46,22 +46,20 @@ fn main() {
     let z_baseline = data.qpos()[2];
     log::info!("baseline   z={z_baseline:.4}  (gravity={default_gravity:.2})");
 
-    // set_model_opt: replace the physics options (requires M: ModelTypeMut).
+    // model_opt_mut: direct in-place mutation (requires M: ModelTypeMut).
     data.reset();
     let half_gravity = default_gravity / 2.0;
-    let mut opt = data.model_opt().clone();
-    opt.gravity[2] = half_gravity;
-    data.set_model_opt(opt);
+    // SAFETY: the gravity has no requirements.
+    unsafe { data.model_opt_mut() }.gravity[2] = half_gravity;
     for _ in 0..STEPS {
         data.step();
     }
-    let z_set = data.qpos()[2];
-    log::info!("set_model_opt z={z_set:.4}  (gravity={half_gravity:.2})");
+    let z_mut = data.qpos()[2];
+    log::info!("model_opt_mut z={z_mut:.4}  (gravity={half_gravity:.2})");
 
     // Restore gravity for the next method.
-    let mut opt = data.model_opt().clone();
-    opt.gravity[2] = default_gravity;
-    data.set_model_opt(opt);
+    // SAFETY: the gravity has no requirements.
+    unsafe { data.model_opt_mut() }.gravity[2] = default_gravity;
     data.reset();
 
     // swap_model: swap in a modified model (works with any M).

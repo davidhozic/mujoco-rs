@@ -223,22 +223,20 @@ such as physics parameters --- part of |mj_model|.
     See `MuJoCo's documentation <https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes>`_
     for a list of parameters that are safe to change.
 
-Changes with ``set_model_opt`` / ``model_vis_mut`` / ``model_stat_mut``
------------------------------------------------------------------------
+Direct mutation with ``model_opt_mut`` / ``model_vis_mut`` / ``model_stat_mut``
+-------------------------------------------------------------------------------
 
 When the model-handle type ``M`` implements ``ModelTypeMut``
-(e.g., ``Box<MjModel>``), :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt`
-replaces the model's physics options, while the accessors
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_vis_mut` and
+(e.g., ``Box<MjModel>``), the accessors
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_vis_mut`, and
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_stat_mut`
-give direct mutable access to the visualization settings and statistics, respectively.
-If the new options enable sleep, change the ``jacobian`` option or the friction cone, or change the integrator
-from or to discrete,
-``set_model_opt`` also calls :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward`,
-which recomputes the derived quantities. The ``unsafe``
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` gives direct
-mutable access to the physics options, without calling ``forward``.
-If sleep is enabled, the call to ``forward`` in ``set_model_opt`` also wakes all trees.
+give direct mutable access to the model's physics options, visualization settings,
+and statistics respectively.
+``model_opt_mut`` is ``unsafe``, because some options must match the results that |mj_data| already holds.
+After changing the ``jacobian``, the ``cone`` or the ``integrator``, call
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step` or
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before using any contact or constraint results.
 
 .. code-block:: rust
     :linenos:
@@ -249,10 +247,10 @@ If sleep is enabled, the call to ``forward`` in ``set_model_opt`` also wakes all
     fn main() {
         let model = Box::new(MjModel::from_xml("model.xml").expect("could not load the model"));
         let mut data = MjData::new(model);
-        let mut opt = data.model_opt().clone();
-        opt.timestep = 0.004;
-        opt.gravity[2] = -5.0;
-        data.set_model_opt(opt);
+        // SAFETY: the timestep and the gravity have no requirements.
+        let option = unsafe { data.model_opt_mut() };
+        option.timestep = 0.004;
+        option.gravity[2] = -5.0;
     }
 
 .. note::
@@ -263,7 +261,7 @@ If sleep is enabled, the call to ``forward`` in ``set_model_opt`` also wakes all
     It requires ``M: ModelTypeMut`` and is unsafe because swapping to an
     incompatible model can violate internal invariants.
 
-    ``set_model_opt`` and its siblings are **not** available when ``M`` is a shared-ownership
+    ``model_opt_mut`` and its siblings are **not** available when ``M`` is a shared-ownership
     type (e.g., ``Arc<MjModel>``, ``&MjModel``). In those cases,
     use :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model`
     or its fallible twin :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_swap_model`
@@ -271,7 +269,7 @@ If sleep is enabled, the call to ``forward`` in ``set_model_opt`` also wakes all
     or in a returned error, respectively.
 
 See the :gh-example:`simulation/model_parameters.rs` example for a complete runnable comparison of both
-approaches (``set_model_opt`` and ``swap_model``).
+approaches (``model_opt_mut`` and ``swap_model``).
 
 Swapping models with ``swap_model``
 --------------------------------------
@@ -280,8 +278,8 @@ When ``M`` does not implement ``ModelTypeMut`` (e.g., ``Arc<MjModel>``), or when
 swap in an entirely different model instance, use the ``swap_model`` method
 or the ``try_swap_model`` method,
 which swap the |mj_model| owned by |mj_data| for the |mj_model| given as parameter.
-If the new model enables sleep, changes the ``jacobian`` option, the friction cone or the stiffness of a flex,
-or changes the integrator from or to discrete, both also call ``forward``, which recomputes the derived quantities.
+If the new model changes the ``jacobian``, the ``cone`` or the ``integrator``, also call
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before using any contact or constraint results.
 
 .. code-block:: rust
     :linenos:

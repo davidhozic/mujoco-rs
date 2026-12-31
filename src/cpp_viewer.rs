@@ -99,25 +99,16 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     /// Syncs the simulation state with the C++ viewer.
     /// Returns `true` when the viewer is still open.
     ///
-    /// This method also calls [`MjData::forward`] when the user enabled sleep, changed the `jacobian`
-    /// option or the friction cone, or changed the integrator from or to discrete in the viewer.
-    /// If sleep is enabled, this also wakes all trees.
+    /// # Note
+    /// This also applies the physics options that the user changed in the viewer, without checking them.
+    /// The requirements of [`MjData::model_opt_mut`] apply to these changes: call [`MjData::step`] or
+    /// [`MjData::forward`] before using the results, and [`MjData::reset`] after sleep was enabled.
     pub fn sync(&mut self) -> bool {
         if let Some(simulate) = self.simulate && self.running() {
-            let old_options = self.data.model().opt().clone();
-            // The viewer copies the data and draws the copy.
-            if self.data.has_undrawable_islands() {
-                self.data.drop_islands();
-            }
-
             // SAFETY: `simulate` is valid until `close()`, which runs before it is destroyed.
             // Simulate locks its own mutex against the render thread, and `&mut self` ensures
             // no Rust reference into the model or data is alive while C++ writes to them.
             unsafe { mujoco_cSimulate_Sync(simulate, 0) };
-
-            if self.data.model().options_need_recompute(&old_options) {
-                self.data.wake_and_forward();
-            }
             true
         } else { false }
     }

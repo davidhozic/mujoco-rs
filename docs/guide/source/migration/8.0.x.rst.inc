@@ -50,26 +50,19 @@ directly before it.
     data.collision();
     data.make_constraint();
 
-
 .. _migrate_8_0_unsafe_options:
 
 Changes of physics options on existing data
------------------------------------------------
+-------------------------------------------
 
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``.
-Use :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt` instead.
-If you use ``model_opt_mut``, and change the ``jacobian``, the ``cone`` or the ``integrator``,
-you must also call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step`,
+After changing the ``jacobian``, the ``cone`` or the ``integrator``, call
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step`,
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step1` or
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before calling other methods,
-in order to recompute the necessary derived quantities
-(e.g., contacts, constraints, accelerations and sensor data).
-
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and ``set_model_opt``
-already recompute these quantities when the ``jacobian`` option or the friction cone changes,
-or when the integrator changes from or to discrete.
-They also recompute them when sleep becomes enabled.
-If sleep is enabled, this also wakes all trees.
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before using any contact or constraint results.
+After enabling sleep, or after changing the integrator while sleep is enabled, call
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>reset`.
+Other options (e.g., ``timestep`` and ``gravity``) have no such requirement.
 
 .. code-block:: rust
 
@@ -77,12 +70,7 @@ If sleep is enabled, this also wakes all trees.
     data.model_opt_mut().timestep = 0.001;
 
     // After
-    let mut opt = data.model_opt().clone();
-    opt.timestep = 0.001;
-    data.set_model_opt(opt);
-
-    // Or, without the copy
-    // SAFETY: only the timestep changes.
+    // SAFETY: the timestep has no requirements.
     unsafe { data.model_opt_mut() }.timestep = 0.001;
 
 

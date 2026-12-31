@@ -563,19 +563,14 @@ impl MjBatch {
     /// batch, copies the whole [`MjData`] instead.
     /// Wraps [`mjb_getData`].
     ///
-    /// If the batch is persistent, this method also calls [`MjData::forward`] on `data` when:
-    /// - the `jacobian` option, the friction cone or the stiffness of a flex differs between the two models;
-    /// - only one of the two models uses the discrete integrator;
-    /// - one of these options or the stiffness is [expanded](MjBatch::expand);
-    /// - the model of `data` enables sleep, but the simulation does not.
-    ///
-    /// This recomputes the derived quantities (e.g., contacts, constraints, accelerations and sensor data).
-    ///
-    /// If the model of `data` enables sleep, this also wakes all trees of `data`.
-    ///
     /// # Errors
     /// Returns [`MjBatchError::IncompatibleModel`] if `data` was created from a model that is not
     /// compatible with the batch's model.
+    ///
+    /// # Note
+    /// If the batch is persistent and the model of `data` differs from the simulation in the `jacobian`,
+    /// `cone` or `integrator` option, call [`MjData::forward`] on `data` before using contact or
+    /// constraint results.
     ///
     /// # Panics
     /// Panics if `index` is not less than [`num_sim`](MjBatch::num_sim).
@@ -595,36 +590,6 @@ impl MjBatch {
         //         `mjb_getData` only reads the batch, under its internal mutex.
         unsafe {
             mjb_getData(self.handle.as_ptr(), index as i32, data.ffi_mut());
-        }
-
-        // SAFETY: the batch's model is valid while this MjBatch exists.
-        let source = unsafe { &*mjb_model(self.handle.as_ptr()) };
-
-        if !self.persistent() {
-            return Ok(());
-        }
-
-        let source_table = |table: *const MjtNum, len| if len == 0 { &[][..] } else {
-            // SAFETY: the batch's model holds `len` values in this table while the batch exists.
-            unsafe { std::slice::from_raw_parts(table, len as usize) }
-        };
-        let source_stiffness = source_table(source.flex_stiffness, source.nflexstiffness);
-        let source_bending = source_table(source.flex_bending, source.nflexbending);
-
-        let model = data.model();
-        let mut options = source.opt.clone();
-        if let Ok(flags) = self.expanded("opt.enableflags") {
-            options.enableflags = flags[index];
-        }
-        if model.options_need_recompute(&options) ||
-            // The two flex tables also hold row counts and joint ids.
-            source_stiffness != model.flex_stiffness() ||
-            source_bending != model.flex_bending() ||
-            // An expanded value can be newer than the results of the simulation.
-            ["opt.jacobian", "opt.cone", "opt.integrator"].iter().any(|name| self.expanded::<i32>(name).is_ok()) ||
-            ["flex_stiffness", "flex_bending"].iter().any(|name| self.expanded::<f64>(name).is_ok())
-        {
-            data.wake_and_forward();
         }
 
         Ok(())

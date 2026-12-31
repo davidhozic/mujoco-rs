@@ -90,7 +90,7 @@ the model as a parameter.
 
 The model can be passed to |mj_data| as a reference (``&MjModel``) or inside a container, such as ``Box<MjModel>``
 and ``Arc<MjModel>`` (see :ref:`basic_sim`). For changing the model after |mj_data| was already created,
-methods like :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt` and
+methods like :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` and
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` exist.
 For more details, see :ref:`changing_model_parameters`.
 

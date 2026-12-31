@@ -106,7 +106,7 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
             let state = shared_viewer_state.lock_unpoison();
             (
                 state.last_opt_sync_time().elapsed() < MODEL_SYNC_MESSAGE_TIMEOUT,
-                state.edited_opt.clone(),
+                state.data_passive.model().opt().clone(),
             )
         };
         let mut options_old = options.clone();
@@ -293,8 +293,10 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
         }
 
         // Perform three-way merge with the purpose of only copying fields that changed since last lock,
-        // instead of everything. Doing otherwise would erase any changes made to `edited_opt` (e.g., external sync)
+        // instead of everything. Doing otherwise would erase any changes made to `data_passive` (e.g., external sync)
         // while the viewer is processing UI components.
-        ThreeWayMerge::merge(&mut lock.edited_opt, &mut options, &mut options_old);
+        // After `cone` changes from elliptic to pyramidal, `mj_contactForce` can read past the contact's
+        // old forces until recomputed results are synced. This is a MuJoCo bug.
+        ThreeWayMerge::merge(unsafe { lock.data_passive.model_opt_mut() }, &mut options, &mut options_old);
     });
 }

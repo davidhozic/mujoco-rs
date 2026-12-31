@@ -13,8 +13,8 @@
   See :ref:`the migration guide <migrate_8_0_prelude>`.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>constraint_update` no longer has the
   ``flg_cone_hessian`` parameter.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``.
-  Use :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_model_opt` :sup:`new` instead.
+- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``,
+  because some options must match the existing results.
   See :ref:`the migration guide <migrate_8_0_unsafe_options>`.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>tree_awake_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>body_awake_mut` are now ``unsafe fn``,
@@ -45,21 +45,6 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tree_sleep_policy_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut` are now ``unsafe fn``,
   because MuJoCo checks the values only during model compilation.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_swap_model` now also call
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` when the new model:
-
-  - enables sleep;
-  - changes the ``jacobian`` option, the friction cone or the stiffness of a flex;
-  - changes the integrator from or to discrete.
-
-  If the new model has sleep enabled, this also wakes all trees.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_to` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_visual_to` now do the same on the destination.
-  Here, the model of the destination counts as the new model.
-  ``copy_visual_to`` checks the flex stiffness only when the destination enables sleep and uses the discrete integrator.
-  :docs-rs:`~~mujoco_rs::wrappers::mj_batch::<struct>MjBatch::<method>copy_data_into` does the same
-  for a persistent batch.
 - The following |mj_data| methods now panic when the results (from prior MuJoCo pipeline stages)
   that they need are missing, or when old results that they do not reset are still present
   (``make_constraint``, ``island``). See :ref:`the migration guide <migrate_8_0_stages>`:
@@ -303,26 +288,11 @@
   - MuJoCo's font of overlay text is now scaled with the window's scaling correctly (e.g., on high-DPI displays).
   - Screenshots now save with millisecond timestamps thus preventing overwrites of each other when they were taken
     in the same second.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step2` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>euler` no longer cause an out-of-bounds read
-  when called after ``collision`` or ``inverse``.
-  This happened with the discrete integrator, sleep enabled and an elastic flex.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>kinematics` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward_kinematics` now drop
-  the constraint islands when they wake a tree.
-  This prevents an out-of-bounds read in later steps, and applies only to the discrete integrator
-  with sleep enabled.
 - The ``cpp-viewer`` Cargo feature now links with archives that GCC made with link-time optimization.
 - :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables
   and the text content, making a model with differing text of equal length now compatible.
   It also no longer contains the flex fields that depend on numeric values or the solver, thus a changed
   flex damping no longer makes a model incompatible.
-- :docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjCppViewerSharedState::<method>sync` now also calls
-  ``MjData::forward`` when the user changes the ``jacobian`` option or the friction cone in the C++ viewer,
-  or changes the integrator from or to discrete.
-- A MuJoCo warning that contains invalid UTF-8 (e.g., text that MuJoCo cut inside a character) no longer
-  stops the process when
-  :docs-rs:`~~mujoco_rs::logging::<fn>install_logging_hook` is used.
 
 .. rubric:: Other changes
 

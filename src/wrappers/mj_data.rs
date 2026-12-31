@@ -109,13 +109,11 @@ impl<M: ModelType> MjData<M> {
     /// Use [`MjData::try_swap_model`] for a fallible alternative.
     /// 
     /// # Notes
-    /// This method also calls [`MjData::forward`] when `model` enables sleep, changes the `jacobian` option,
-    /// the friction cone or the stiffness of a flex, or changes the integrator from or to discrete.
-    /// This recomputes the derived quantities (e.g., contacts, constraints, accelerations and sensor data).
-    ///
-    /// If `model` has sleep enabled, this also wakes all trees.
-    ///
     /// This method only validates the model memory layout.
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// after the swap, before using contact or constraint results.
+    /// If `model` enables sleep, call [`MjData::reset`] instead.
+    ///
     /// **Not all model parameters are safe (for correct simulation) to change at runtime.**
     /// See [here](https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes)
     /// to see what parameters can be changed.
@@ -145,6 +143,9 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `model` is not compatible with the model
     /// this data belongs to (see [`MjModel::is_compatible_with_model`]).
+    ///
+    /// # Note
+    /// The notes of [`MjData::swap_model`] also apply.
     pub fn try_swap_model(&mut self, model: M) -> Result<M, MjDataError> {
         if !self.model.is_compatible_with_model(&model) {
             return Err(MjDataError::IncompatibleModel {
@@ -153,10 +154,8 @@ impl<M: ModelType> MjData<M> {
             });
         }
 
-        // SAFETY: the two models have an equal layout. Required constraints are recomputed below.
-        let old_model = unsafe { self.swap_model_unchecked(model) };
-        if old_model.needs_recompute(&self.model) { self.wake_and_forward(); }
-        Ok(old_model)
+        // SAFETY: the two models have an equal layout.
+        Ok(unsafe { self.swap_model_unchecked(model) })
     }
 
     /// Unchecked version of [`MjData::swap_model`].
@@ -168,7 +167,8 @@ impl<M: ModelType> MjData<M> {
     /// structure is preserved for the needed use. Each plugin instance must also keep its plugin
     /// (an equal `plugin` table), because this data holds the state that plugin created.
     ///
-    /// The requirements of [`MjData::model_opt_mut`] also apply.
+    /// The requirements of [`MjData::model_opt_mut`] also apply. They include a changed flex stiffness
+    /// while sleep is enabled, which has the same requirement as a changed integrator.
     pub unsafe fn swap_model_unchecked(&mut self, model: M) -> M {
         std::mem::replace(&mut self.model, model)
     }
@@ -276,11 +276,9 @@ impl<M: ModelType> MjData<M> {
     pub fn step2(&mut self) {
         self.assert_projected();
         self.assert_ipc_supported();
-        self.rebuild_dropped_islands();
         unsafe {
             mj_step2(self.model.ffi(), self.ffi_mut());
         }
-        self.clear_sleeping_acceleration();
     }
 
     /// Forward dynamics: same as [`mj_step`] but do not integrate in time. Wraps [`mj_forward`].
@@ -303,7 +301,6 @@ impl<M: ModelType> MjData<M> {
         unsafe {
             mj_forwardSkip(self.model.ffi(), self.ffi_mut(), skipstage as i32, skipsensor as i32);
         }
-        self.clear_sleeping_acceleration();
     }
 
     /// Inverse dynamics: qacc must be set before calling this function. Wraps [`mj_inverse`].
@@ -517,79 +514,11 @@ impl<M: ModelType> MjData<M> {
         );
     }
 
-    /// Wakes all sleeping trees and calls [`MjData::forward`]. Without sleep, it only calls the latter.
-    pub(crate) fn wake_and_forward(&mut self) {
-        if self.model.sleep_enabled() {
-            // MuJoCo wakes all trees and computes the poses of static bodies only while sleep is disabled.
-            let mut awake_model = self.model.ffi().clone();  // only clone struct like with C (no heap copies).
-            awake_model.opt.enableflags &= !(MjtEnableBit::mjENBL_SLEEP as i32);  // disable sleep
-            // SAFETY: the ffi model is only borrowed.
-            unsafe { mj_fwdKinematics(&awake_model, self.ffi_mut()) };
-        }
-        self.forward();
-    }
-
-    /// Rebuilds the islands that [`MjData::collision`] and [`MjData::inverse`] drop,
-    /// and the islands that contain a sleeping tree.
-    fn rebuild_dropped_islands(&mut self) {
-        // Without islands, the trees of one flex fall asleep separately. A later partial wake
-        // then makes the discrete integrator read out of bounds.
-        // MuJoCo also stops the process when an island contains a sleeping tree.
-        if self.model.sleeps_with_discrete() && self.ffi().nefc == 0 &&
-            (self.ffi().nisland == 0 || self.tree_island().iter().zip(self.tree_asleep())
-                .any(|(&island, &asleep)| island >= 0 && asleep >= 0))
-        {
-            // SAFETY: without constraints, MuJoCo reads only the model and the sleep state of the trees.
-            unsafe { mj_island(self.model.ffi(), self.ffi_mut()) };
-        }
-    }
-
-    /// Returns `true` when islands exist without the constraint table of the tendons. A scene update
-    /// reads that table without a NULL check. Islands that are built without constraints have no table.
-    pub(crate) fn has_undrawable_islands(&self) -> bool {
-        self.ffi().nisland > 0 && self.model.ffi().ntendon > 0 && self.ffi().tendon_efcadr.is_null()
-    }
-
-    /// Drops the islands, so that MuJoCo does not read their arrays.
-    pub(crate) fn drop_islands(&mut self) {
-        // SAFETY: MuJoCo does not read the island arrays when their counts are zero.
-        let data = unsafe { self.ffi_mut() };
-        data.nisland = 0;
-        data.nidof = 0;
-    }
-
-    /// Drops the islands when the kinematics woke a tree. `ntree_awake` is the count before the call.
-    fn drop_islands_after_wake(&mut self, ntree_awake: i32) {
-        // The old islands do not contain the woken trees, so trees of one flex would fall asleep
-        // separately. Without islands, MuJoCo puts no tree to sleep while constraints exist.
-        if self.ffi().ntree_awake > ntree_awake && self.model.sleeps_with_discrete() {
-            self.drop_islands();
-        }
-    }
-
-    /// Sets the acceleration of sleeping trees to zero after the solver ran without islands.
-    fn clear_sleeping_acceleration(&mut self) {
-        let data = self.ffi();
-        if data.nisland > 0 || data.nefc == 0 || data.ntree_awake as i64 == self.model.ffi().ntree ||
-            !self.model.sleeps_with_discrete()
-        {
-            return;
-        }
-
-        // Without islands, the solver also uses the old forces of sleeping trees.
-        for dof in 0..self.model.ffi().nv as usize {
-            if self.tree_asleep()[self.model.dof_treeid()[dof] as usize] >= 0 {
-                self.qacc_mut()[dof] = 0.0;
-                self.qacc_warmstart_mut()[dof] = 0.0;
-            }
-        }
-    }
-
     /// Panics when an integrator would reuse constraint results that are missing.
     fn assert_sleep_ready(&self) {
         // If no islands exist, even with sleep enabled, MuJoCo does not read any jacobians or
         // projected constraints data.
-        if self.model.sleep_enabled() && self.ffi().nisland > 0 {
+        if self.model.opt().enableflags & MjtEnableBit::mjENBL_SLEEP as i32 != 0 && self.ffi().nisland > 0 {
             self.assert_projected();
         }
     }
@@ -644,7 +573,6 @@ impl<M: ModelType> MjData<M> {
     pub fn fwd_constraint(&mut self) {
         self.assert_projected();
         unsafe { mj_fwdConstraint(self.model.ffi(), self.ffi_mut()) }
-        self.clear_sleeping_acceleration();
     }
 
     /// Euler integrator, semi-implicit in velocity.
@@ -655,7 +583,6 @@ impl<M: ModelType> MjData<M> {
     /// - the constraint Jacobian is missing.
     pub fn euler(&mut self) {
         self.assert_sleep_ready();
-        self.rebuild_dropped_islands();
         unsafe { mj_Euler(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -753,14 +680,8 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run forward kinematics.
-    ///
-    /// When this method wakes a sleeping tree, it also drops the constraint islands. This happens
-    /// only when sleep is enabled and the integrator is discrete.
-    /// [`MjData::fwd_position`] builds the islands again.
     pub fn kinematics(&mut self) {
-        let ntree_awake = self.ffi().ntree_awake;
         unsafe { mj_kinematics(self.model.ffi(), self.ffi_mut()) }
-        self.drop_islands_after_wake(ntree_awake);
     }
 
     /// Map inertias and motion dofs to global frame centered at CoM.
@@ -1512,14 +1433,8 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run all kinematics-like computations (kinematics, comPos, camlight, flex, tendon).
-    ///
-    /// When this method wakes a sleeping tree, it also drops the constraint islands. This happens
-    /// only when sleep is enabled and the integrator is discrete.
-    /// [`MjData::fwd_position`] builds the islands again.
     pub fn forward_kinematics(&mut self) {
-        let ntree_awake = self.ffi().ntree_awake;
         unsafe { mj_fwdKinematics(self.model.ffi(), self.ffi_mut()) }
-        self.drop_islands_after_wake(ntree_awake);
     }
 
     /// Compute object 6D velocity (rot:lin) in object-centered frame, world/local orientation.
@@ -2040,20 +1955,11 @@ impl<M: ModelType> MjData<M> {
     /// `qLU`) and the constraint Jacobian and its projections (`efc_J*`, `efc_Y*`, `efc_AR*`).
     /// Wraps [`mjv_copyData`].
     ///
-    /// This method also calls [`MjData::forward`] on `destination` when:
-    /// - the `jacobian` option or the friction cone differs between the two models;
-    /// - only one of the two models uses the discrete integrator;
-    /// - only the model of `destination` enables sleep;
-    /// - the model of `destination` enables sleep with the discrete integrator, and the stiffness of
-    ///   a flex differs.
-    ///
-    /// This recomputes the derived quantities (e.g., contacts, constraints, accelerations and sensor data).
-    ///
-    /// If the model of `destination` enables sleep, this also wakes all its trees.
-    /// To keep them asleep, use the same options in both models.
-    ///
     /// # Note
     /// MuJoCo reports an error and stops the process when this data's stack is in use.
+    ///
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// on `destination` before using contact or constraint results.
     ///
     /// Methods that need the omitted constraint Jacobian (e.g., [`MjData::fwd_velocity`])
     /// panic when called on `destination`, unless [`MjData::step`], [`MjData::step1`] or
@@ -2075,32 +1981,17 @@ impl<M: ModelType> MjData<M> {
         unsafe {
             mjv_copyData(destination.ffi_mut(), self.model.ffi(), self.ffi());
         }
-        // This runs on each viewer sync, so it does not call forward for a harmless difference:
-        // another flex stiffness when connected trees cannot sleep.
-        let (source, target) = (&self.model, &destination.model);
-        if target.options_need_recompute(source.opt()) ||
-            (target.sleeps_with_discrete() && source.needs_recompute(target))
-        {
-            destination.wake_and_forward();
-        }
         Ok(())
     }
 
     /// Copy [`MjData`] to `destination` in full.
     /// Wraps [`mj_copyData`].
     ///
-    /// This method also calls [`MjData::forward`] on `destination` when:
-    /// - the `jacobian` option, the friction cone or the stiffness of a flex differs between the two models;
-    /// - only one of the two models uses the discrete integrator;
-    /// - only the model of `destination` enables sleep.
-    ///
-    /// This recomputes the derived quantities (e.g., contacts, constraints, accelerations and sensor data).
-    ///
-    /// If the model of `destination` enables sleep, this also wakes all its trees.
-    /// To keep them asleep, use the same options in both models.
-    ///
     /// # Note
     /// MuJoCo reports an error and stops the process when this data's stack is in use.
+    ///
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// on `destination` before using contact or constraint results.
     ///
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `destination` was created from a model that
@@ -2115,7 +2006,6 @@ impl<M: ModelType> MjData<M> {
         unsafe {
             mj_copyData(destination.ffi_mut(), self.model.ffi(), self.ffi());
         }
-        if self.model.needs_recompute(&destination.model) { destination.wake_and_forward(); }
         Ok(())
     }
 
@@ -2310,21 +2200,21 @@ impl<M: ModelTypeMut> MjData<M> {
     /// 
     /// Immutable references can be made through [`MjData::model_opt`].
     /// 
-    /// Can be used to modify the physics parameters. Use [`MjData::set_model_opt`] for a safe alternative.
+    /// Can be used to modify the physics parameters.
     ///
     /// # Safety
     /// After a change of `jacobian`, `cone` or `integrator`, the caller must call [`MjData::step`],
-    /// [`MjData::step1`] or [`MjData::forward`] before any other method that uses contact or
-    /// constraint arrays.
-    /// 
-    /// The caller must not enable sleep when it is disabled.
+    /// [`MjData::step1`] or [`MjData::forward`] before any other use of contact or constraint results,
+    /// including rendering.
     ///
-    /// While sleep is enabled, the caller must not change:
-    /// - the integrator;
-    /// - the solver between [`MjData::step1`] and [`MjData::step2`].
+    /// After enabling sleep, or after a change of the integrator while sleep is enabled, the caller
+    /// must call [`MjData::reset`] before any other method.
+    ///
+    /// While sleep is enabled, the caller must not change the solver between [`MjData::step1`] and
+    /// [`MjData::step2`].
     ///
     /// Violating these rules can result in memory being accessed out-of-bounds.
-    /// 
+    ///
     /// # Example
     /// ```rust
     /// # use mujoco_rs::prelude::{MjModel, MjData};
@@ -2337,30 +2227,6 @@ impl<M: ModelTypeMut> MjData<M> {
     /// ```
     pub unsafe fn model_opt_mut(&mut self) -> &mut MjOption {
         self.model.opt_mut()
-    }
-
-    /// Replaces the model physics options with `opt`.
-    ///
-    /// This method also calls [`MjData::forward`] when `opt` enables sleep, changes the `jacobian` option
-    /// or the friction cone, or changes the integrator from or to discrete.
-    /// This recomputes the derived quantities (e.g., contacts, constraints, accelerations and sensor data).
-    ///
-    /// If `opt` has sleep enabled, this also wakes all trees.
-    ///
-    /// # Example
-    /// ```rust
-    /// # use mujoco_rs::prelude::{MjModel, MjData};
-    /// let model = Box::new(MjModel::from_xml_string("<mujoco/>").unwrap());
-    /// let mut data = MjData::new(model);
-    /// let mut opt = data.model_opt().clone();
-    /// opt.timestep = 0.001;
-    /// opt.gravity[2] = -5.0;
-    /// data.set_model_opt(opt);
-    /// assert_eq!(data.model_opt().timestep, 0.001);
-    /// ```
-    pub fn set_model_opt(&mut self, opt: MjOption) {
-        let old = std::mem::replace(self.model.opt_mut(), opt);
-        if self.model.options_need_recompute(&old) { self.wake_and_forward(); }
     }
 
     /// Returns a mutable reference to [`MjModel::vis_mut`] without allowing unsafe
