@@ -31,20 +31,16 @@
   thus models whose names or asset paths differ in total length are now incompatible.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_vert_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_polynormal_mut` are now ``unsafe fn``.
-  MuJoCo requires finite vertices and convex mesh faces with matching normals.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffness_mut`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffnesspoly_mut`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_damping_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_dampingpoly_mut` are now ``unsafe fn``.
   These fields are also read-only in the mutable tendon view.
-  After changing them from or to zero, call
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>set_const`.
-  That call overwrites the simulation state, so restore the state or reset the data afterwards.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>body_sameframe_mut` is now an ``unsafe fn``.
   This field is also read-only in the mutable body view.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tree_sleep_policy_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut` are now ``unsafe fn``,
-  because MuJoCo checks the values only during model compilation.
+  because MuJoCo does not check the values during the simulation.
 - The following |mj_data| methods now panic when the results (from prior MuJoCo pipeline stages)
   that they need are missing, or when old results that they do not reset are still present
   (``make_constraint``, ``island``). See :ref:`the migration guide <migrate_8_0_stages>`:
@@ -92,7 +88,7 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>flatskin` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>elastic2d`
   are now optional, because MuJoCo now separates an unset value from an explicit one.
-  Passing ``None`` results in an inherited default value.
+  Passing ``None`` results in a default value.
 - Removed deprecated methods (see :ref:`migrate_8_0_0` for the replacements):
 
   - ``try_add_*`` of :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec` and
@@ -291,8 +287,7 @@
 - The ``cpp-viewer`` Cargo feature now links with archives that GCC made with link-time optimization.
 - :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModelLayout` no longer contains the mesh polygon tables
   and the text content, making a model with differing text of equal length now compatible.
-  It also no longer contains the flex fields that depend on numeric values or the solver, thus a changed
-  flex damping no longer makes a model incompatible.
+  A changed flex damping also no longer makes a model incompatible.
 
 .. rubric:: Other changes
 

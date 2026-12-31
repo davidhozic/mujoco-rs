@@ -33,11 +33,9 @@ Pipeline stages need their prior stages
 ---------------------------------------
 
 Some |mj_data| methods that run or read a single pipeline stage now panic when the results of the prior stages
-are missing. Call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` or
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step1` first.
+are missing.
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` also panics when old
-constraints are still present. Call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision`
-directly before it.
+constraints are still present.
 
 .. code-block:: rust
 
@@ -56,13 +54,6 @@ Changes of physics options on existing data
 -------------------------------------------
 
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``.
-After changing the ``jacobian``, the ``cone`` or the ``integrator``, call
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step`,
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step1` or
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before using any contact or constraint results.
-After enabling sleep, or after changing the integrator while sleep is enabled, call
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>reset`.
-Other options (e.g., ``timestep`` and ``gravity``) have no such requirement.
 
 .. code-block:: rust
 
@@ -87,7 +78,7 @@ Sleep, flex edge, mesh, tendon and frame arrays are unsafe to mutate
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffnesspoly_mut`,
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_damping_mut` and
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_dampingpoly_mut` are now ``unsafe fn``.
-The tendon fields and ``sameframe`` are also read-only in the mutable views.
+The tendon fields and ``sameframe`` of the body are also read-only in the mutable views.
 To change them through a view, use the unsafe ``as_mut_slice`` method of the field.
 
 .. code-block:: rust
@@ -131,7 +122,7 @@ A flex has a list of materials
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex::<method>set_material` replaces the material list
   with the names in a whitespace-separated string.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex::<method>append_material` appends a material name
-  into the list of materials. A flex can take no material, one material or one material per element.
+  into the list of materials.
 
 .. code-block:: rust
 
@@ -211,7 +202,7 @@ Removed deprecated methods and error variants
      - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>default`
    * - ``MjsFrame::set_childclass``, ``with_childclass``
      - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>set_default`
-   * - ``MjsTendon::try_wrap_*``
+   * - ``MjsTendon::try_wrap_*``, except ``try_wrap_mut``
      - ``wrap_*``, for example :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTendon::<method>wrap_site`
    * - ``MjModel::try_clone``, ``MjData::try_clone``
      - ``clone``
