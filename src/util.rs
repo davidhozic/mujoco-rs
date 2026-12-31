@@ -139,26 +139,28 @@ pub(crate) unsafe fn offset_or_null<T>(ptr: *mut T, offset: usize) -> *mut T {
 /// Returns the slice of `len` elements at `ptr`, or an empty slice when `ptr` is null or `len` is 0.
 ///
 /// # Safety
-/// When `ptr` is not null and `len` is not 0, both must satisfy [`std::slice::from_raw_parts`]
-/// for the lifetime `'a`.
+/// When `ptr` is not null and `len` is not 0, they must meet the safety requirements of
+/// [`std::slice::from_raw_parts`] for the lifetime `'a`.
 pub(crate) unsafe fn slice_or_empty<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if ptr.is_null() || len == 0 {
         return &[];
     }
-    // SAFETY: the caller upholds the requirements for a non-null pointer.
+    // SAFETY: ptr is non-null (checked above), and the caller guarantees that it is valid
+    // for len elements.
     unsafe { std::slice::from_raw_parts(ptr, len) }
 }
 
 /// Mutable version of [`slice_or_empty`].
 ///
 /// # Safety
-/// When `ptr` is not null and `len` is not 0, both must satisfy [`std::slice::from_raw_parts_mut`]
-/// for the lifetime `'a`.
+/// When `ptr` is not null and `len` is not 0, they must meet the safety requirements of
+/// [`std::slice::from_raw_parts_mut`] for the lifetime `'a`.
 pub(crate) unsafe fn slice_or_empty_mut<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
     if ptr.is_null() || len == 0 {
         return &mut [];
     }
-    // SAFETY: the caller upholds the requirements for a non-null pointer.
+    // SAFETY: ptr is non-null (checked above), and the caller guarantees that it is valid
+    // for len elements and not aliased.
     unsafe { std::slice::from_raw_parts_mut(ptr, len) }
 }
 
@@ -347,7 +349,10 @@ macro_rules! pointer_view_traits {
 
 pointer_view_traits!(PointerView, PointerViewMut, PointerViewUnsafeMut);
 
-/// Returns `IncompatibleModel` of `$error` when the two `&Arc<MjModelLayout>` are not equal.
+/// Checks that two model layouts (`&Arc<MjModelLayout>`) are equal.
+///
+/// # Returns
+/// `Ok(())` when they are equal, otherwise the `IncompatibleModel` variant of `$error`.
 macro_rules! check_layout {
     ($error:ident, $source:expr, $destination:expr) => {{
         let (source, destination) = ($source, $destination);
@@ -436,8 +441,8 @@ macro_rules! view_creator {
 }
 
 
-/// Resolves the `(start, len)` pair of element `$id` from the `[length]` part of a view field
-/// (see [`info_with_view!`]).
+/// Resolves the `(start, len)` pair of element `$id`, based on the `[length]` part of a field
+/// entry. See [`info_with_view!`] for the supported forms of `[length]`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! element_range {
@@ -480,8 +485,9 @@ macro_rules! element_range {
 ///   - `[N]`: fixed stride; the index range is `(id * N, N)`.
 ///   - `[stride ffi_field (* k)]`: stride taken from `model.ffi_field`, optionally scaled by `k`.
 ///   - `[range nXXX (* k)]`: start and length resolved via [`mj_model_dyn_range!`], where `nXXX`
-///     selects the address array and the total length. The optional `* k` scales both when the
-///     array stores `k` flat values per logical unit (e.g. `dof_dampingpoly (nv x mjNPOLY)`).
+///     is one of the tokens that the macro supports. The optional `* k` scales both the start and
+///     the length. Use it when the array stores `k` flat values per logical unit
+///     (e.g. `dof_dampingpoly (nv x mjNPOLY)`).
 #[doc(hidden)]
 #[macro_export]
 macro_rules! info_with_view {

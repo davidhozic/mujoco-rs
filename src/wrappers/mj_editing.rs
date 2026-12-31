@@ -639,7 +639,7 @@ impl MjSpec {
     /// Converts the count that a C spec operation returns, treating negative counts is a failure.
     fn operation_count(&self, count: c_int) -> Result<u32, MjEditError> {
         if count < 0 {
-            // SAFETY: the spec is live, and MuJoCo records the error of a failed operation in it.
+            // SAFETY: the spec pointer is valid for the lifetime of self.
             return Err(MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) }));
         }
         Ok(count as u32)
@@ -758,7 +758,7 @@ impl MjSpec {
     /// When the `name` contains '\0' characters, a panic occurs.
     fn find_element(&self, kind: MjtObj, name: &str) -> *mut mjsElement {
         let c_name = CString::new(name).unwrap();
-        // SAFETY: the spec is live, and c_name outlives the call.
+        // SAFETY: the spec and c_name pointers are valid for the duration of the call.
         unsafe { mjs_findElement(self.ffi.as_ptr(), kind, c_name.as_ptr()) }
     }
 
@@ -912,7 +912,7 @@ impl MjSpec {
     }
 }
 
-/// Declares an iterator over the items of `$root` that the C pair `$first`/`$next` walks.
+/// Generates an iterator over the items of `$root`, using the C functions `$first` and `$next`.
 macro_rules! item_iterator {
     ($(#[$meta:meta])* $name:ident [$($mutability:tt)?] $as_reference:ident,
      $root:ident <= $raw:ident, $first:ident, $next:ident $(, $recurse:ident)?) => {
@@ -920,7 +920,7 @@ macro_rules! item_iterator {
         pub struct $name<'a, T> {
             /// Raw pointer to the root; a borrow would alias the handles that the iterator yields.
             ffi_ptr: *const $raw,
-            /// Element that the next `next` yields. Null marks the end of the iteration.
+            /// Element that the next call to `next` returns. Null marks the end of the iteration.
             last: *mut mjsElement,
             $($recurse: bool,)?
             item_type: PhantomData<&'a $($mutability)? T>
@@ -2661,7 +2661,7 @@ impl MjsBody {
         let quat_ptr = config.quat.as_ref().map_or(ptr::null(), |a| a as *const [f64; 4]);
         let origin_ptr = config.origin.as_ref().map_or(ptr::null(), |a| a as *const [f64; 3]);
 
-        // SAFETY: the body belongs to a live spec, which outlives this call.
+        // SAFETY: the spec that owns the body is valid for the duration of the call.
         let default = config.default_class
             .map(|name| unsafe { find_default(self.owning_spec(), name) })
             .transpose()?;

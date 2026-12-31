@@ -93,7 +93,7 @@ pub(crate) fn depth_range(depth: &[f32]) -> (f32, f32) {
     depth.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &x| (min.min(x), max.max(x)))
 }
 
-/// Maps `min..=max` to the full `u16` range and returns the samples as big-endian bytes.
+/// Encodes `depth` as big-endian `u16` samples, mapping `min..=max` to the full `u16` range.
 /// An empty range results in all zeros.
 pub(crate) fn encode_depth(depth: &[f32], min: f32, max: f32) -> Box<[u8]> {
     let range = max - min;

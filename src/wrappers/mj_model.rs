@@ -829,14 +829,17 @@ impl MjModel {
         Ok(dst)
     }
 
-    /// Checks the source of a state extraction and returns the number of elements to extract.
+    /// Checks that `src` matches `src_spec` and that `dst_spec` is a subset of `src_spec`.
+    ///
+    /// # Returns
+    /// The number of elements that `dst_spec` selects.
     fn extracted_state_size(&self, src: &[MjtNum], src_spec: u32, dst_spec: u32) -> Result<usize, MjModelError> {
         let expected = self.state_size(src_spec);
         if src.len() != expected {
             return Err(MjModelError::LengthMismatch { name: "src", expected, got: src.len() });
         }
 
-        // This check comes first: state_size panics for an unknown bit in dst_spec.
+        // Check this before calling state_size, which panics when dst_spec contains an unknown bit.
         if (dst_spec & src_spec) != dst_spec {
             return Err(MjModelError::SpecNotSubset);
         }

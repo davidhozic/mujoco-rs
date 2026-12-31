@@ -404,7 +404,7 @@ pub trait AttachTo<P>: sealed::Sealed {
 // A specification is no `SpecItem`, so it carries its own seal for this trait.
 impl sealed::Sealed for MjSpec {}
 
-/// Implements [`AttachTo`] for each permitted pair of a child and a parent.
+/// Implements [`AttachTo`] for all the supported combinations of a child and its parents.
 macro_rules! attach_to {
     ($($child:ty => [$($parent:ty),*], |$this:ident| $element:expr;)*) => {$($(
         impl AttachTo<$parent> for $child {

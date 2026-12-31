@@ -750,8 +750,8 @@ impl Renderer {
     /// - [`RendererError::IoError`] if a file I/O operation fails.
     pub fn save_depth<T: AsRef<Path>>(&self, path: T, normalize: bool) -> Result<(f32, f32), RendererError> {
         if let Some(depth) = &self.depth {
-            // Without normalization, the clip planes are the fixed range: after linearization
-            // (in render()), depth values are in meters within [near, far].
+            // Without normalization, use the model's near/far clip planes as the fixed range.
+            // After linearization (in render()), depth values are in meters within [near, far].
             let (min, max) = if normalize { depth_range(depth) } else { (self.near, self.far) };
             let encoded = encode_depth(depth, min, max);
 

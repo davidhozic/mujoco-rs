@@ -315,7 +315,7 @@ macro_rules! add_x_method {
                 -> Result<&mut [<Mjs $name:camel>], MjEditError>
             {
                 // SAFETY: the element that mjs_addX returns is freshly allocated, thus nothing
-                // aliases it. `find_default` returns a live default.
+                // aliases it. The default is a valid pointer for the duration of the call.
                 unsafe {
                     let default = find_default(self.owning_spec(), class_name)?;
                     let ptr = [<mjs_add $name:camel $($ffi_suffix)?>](self.ffi_mut(), default);

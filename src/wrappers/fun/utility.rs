@@ -5,7 +5,7 @@ use crate::util::checked_c_len;
 use crate::mujoco_c;
 use std::ptr;
 
-/// Generates a safe wrapper for each C function that takes only scalars and fixed-size arrays.
+/// Generates safe wrappers for C functions that only take scalars and fixed-size arrays.
 macro_rules! fixed_size_wrappers {
     ($(
         $(#[$attribute:meta])*
@@ -177,10 +177,14 @@ pub fn mju_dot(vec1: &[MjtNum], vec2: &[MjtNum]) -> MjtNum {
 /// Checks that `mat` holds `nr * nc` elements, and returns both dimensions as C integers.
 ///
 /// # Panics
-/// Panics if the length differs, or if the length or a dimension is larger than [`i32::MAX`].
+/// - Panics if `mat` does not have `nr * nc` elements.
+/// - Panics if `nr`, `nc` or the length of `mat` is larger than [`i32::MAX`].
 #[track_caller]
 fn checked_matrix_size(mat: &[MjtNum], nr: usize, nc: usize) -> (i32, i32) {
-    assert!(mat.len() == nr.strict_mul(nc));
+    assert!(
+        mat.len() == nr.strict_mul(nc),
+        "matrix has {} elements, but {nr} x {nc} were expected", mat.len()
+    );
     checked_c_len::<i32, _>(mat.len());
     (checked_c_len(nr), checked_c_len(nc))
 }

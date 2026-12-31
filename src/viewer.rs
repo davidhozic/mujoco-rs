@@ -1703,7 +1703,7 @@ impl Viewer {
         }
     }
 
-    /// Processes the press of a shortcut key.
+    /// Processes a key press and performs the action assigned to the key.
     fn process_key(&mut self, key: KeyCode) {
         let control = self.modifiers.state().control_key();
         match key {

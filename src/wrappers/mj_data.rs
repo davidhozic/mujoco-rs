@@ -75,7 +75,8 @@ macro_rules! jacobian_methods {
             let required_len = 3 * self.model.ffi().nv as usize;
             let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
             let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-            // SAFETY: the id is in range and each non-null buffer holds the 3 * nv elements that C writes.
+            // SAFETY: the id is in range (checked above), and each buffer is either null
+            // or holds 3 * nv elements.
             unsafe {
                 $c_fn(
                     self.model.ffi(), self.ffi(),
@@ -1443,7 +1444,7 @@ impl<M: ModelType> MjData<M> {
         Ok(())
     }
 
-    /// Returns an error if MuJoCo gives no velocity for `obj_type`, or if `obj_id` is out of bounds.
+    /// Returns an error if `obj_type` is not supported or if `obj_id` is out of bounds.
     fn check_object_id(&self, obj_type: MjtObjBase, obj_id: usize) -> Result<(), MjDataError> {
         let model = self.model.ffi();
         let upper = match obj_type {
@@ -2449,7 +2450,8 @@ mod test {
         assert_slice_relative_eq(&joint_view.qvel[3..], &body_view.cvel[..3], 1e-9);
     }
 
-    /// A model with one body on a slide joint. `sections` holds the other MJCF sections.
+    /// Creates a model with one body on a slide joint.
+    /// `sections` contains additional MJCF sections, which are inserted after the worldbody.
     fn slide_model(sections: &str) -> MjModel {
         MjModel::from_xml_string(&format!(
             "<mujoco><worldbody><body><joint name='slide' type='slide'/><geom size='0.1'/></body>\
@@ -3420,7 +3422,7 @@ mod test {
         }
     }
 
-    /// Dense Jacobian row of the first tendon, from the flat sparse arrays.
+    /// Returns the dense Jacobian row of the first tendon, obtained from the flat sparse arrays.
     fn dense_ten_j(data: &MjData<&MjModel>) -> Vec<MjtNum> {
         let model = data.model();
         let (nnz, adr) = (model.ten_j_rownnz()[0] as usize, model.ten_j_rowadr()[0] as usize);
@@ -3431,7 +3433,7 @@ mod test {
         dense
     }
 
-    /// Dense Jacobian row of the tendon `ten1`, from the views.
+    /// Returns the dense Jacobian row of the tendon `ten1`, obtained from the views.
     fn dense_ten_j_view(data: &MjData<&MjModel>) -> Vec<MjtNum> {
         let model = data.model();
         let ten_view = data.tendon("ten1").unwrap().view(data);
@@ -3443,7 +3445,8 @@ mod test {
         dense
     }
 
-    /// Distance between two sites and its Jacobian row, `dir . (J_site2 - J_site1)`.
+    /// Returns the distance between two sites and the Jacobian row of that distance.
+    /// The Jacobian row is calculated as `dir . (J_site2 - J_site1)`.
     fn site_distance_jacobian(
         data: &MjData<&MjModel>, site1: usize, site2: usize
     ) -> (MjtNum, Vec<MjtNum>)
