@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 
 use egui_winit::egui;
 use egui::RichText;
-use log::info;
 
 use crate::viewer::ui::{UiEvent, HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH, BUTTON_ROUNDING};
 use crate::wrappers::mj_visualization::{MjvOption, MjvCamera, MjtCamera, MjvScene};
@@ -209,9 +208,9 @@ pub fn show(
 
         ui.add_space(5.0);
 
-        // Print the camera state as MJCF to stdout.
+        // Copy the camera state as MJCF to the clipboard.
         if ui.add(egui::Button::new(
-            RichText::new("Print camera").font(MAIN_FONT)
+            RichText::new("Copy camera").font(MAIN_FONT)
         ).corner_radius(BUTTON_ROUNDING)).clicked() {
             let gl_cams = scene.camera();
             let fwd = gl_cams[0].forward;
@@ -231,17 +230,13 @@ pub fn show(
                 (gl_cams[0].pos[2] + gl_cams[1].pos[2]) / 2.0,
             ];
 
-            info!(
+            ui.ctx().copy_text(format!(
                 "<camera pos=\"{:.3} {:.3} {:.3}\" \
                 xyaxes=\"{:.3} {:.3} {:.3} {:.3} {:.3} {:.3}\"/>",
                 pos[0], pos[1], pos[2],
                 right[0], right[1], right[2],
                 up[0], up[1], up[2]
-            );
-            // TODO in the future, when
-            // clipboard copying feature doesn't crash:
-            // ctx.copy_text(xml);
-            // Until then ^^^.
+            ));
         }
 
         // Screenshot

@@ -251,6 +251,8 @@
 - The physics panel can now select the friction mixing rule and the solver parameter mixing rule.
 - The physics panel now accepts ``0`` to ``3`` for "SDF Iter" and no longer shows "SDF Init", which MuJoCo ignores.
 - Copying and pasting text in the user interface now uses the system clipboard.
+- The "Print camera" button is now "Copy camera". It copies the MJCF of the camera to the clipboard
+  instead of logging it.
 
 .. rubric:: Bug fixes
 
