@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::ffi::{CString, c_char};
 use std::any::type_name;
 use std::fmt::Display;
+use std::path::Path;
 
 use crate::mujoco_c::{mj_version, mjVERSION_HEADER};
 
@@ -40,6 +41,14 @@ pub(crate) fn printf_safe_cstring(msg: &str) -> CString {
     CString::new(msg.replace('%', "%%")).unwrap()
 }
 
+/// Returns `path` as a C string, or [`None`] when it is not valid UTF-8.
+///
+/// # Panics
+/// Panics if `path` contains interior `\0` characters.
+pub(crate) fn path_to_c_string(path: &Path) -> Option<CString> {
+    path.to_str().map(|path| CString::new(path).unwrap())
+}
+
 /// Copies the C string at `c_str` into a new [`String`], replacing invalid UTF-8 with
 /// `U+FFFD`.
 ///
@@ -47,6 +56,15 @@ pub(crate) fn printf_safe_cstring(msg: &str) -> CString {
 /// `c_str` must be non-null and point to a NULL-terminated string that is valid for reads.
 pub(crate) unsafe fn string_from_c(c_str: *const c_char) -> String {
     unsafe { CStr::from_ptr(c_str).to_string_lossy().into_owned() }
+}
+
+/// Returns the message that a MuJoCo C function wrote into `buffer`, replacing invalid UTF-8
+/// with `U+FFFD`.
+///
+/// # Panics
+/// Panics if `buffer` contains no NUL byte.
+pub(crate) fn error_buffer_message(buffer: &[c_char]) -> String {
+    CStr::from_bytes_until_nul(bytemuck::cast_slice(buffer)).unwrap().to_string_lossy().into_owned()
 }
 
 /// Returns `Some((start, len))` for item `id` inside a packed data array,
@@ -118,6 +136,33 @@ pub(crate) unsafe fn offset_or_null<T>(ptr: *mut T, offset: usize) -> *mut T {
 }
 
 
+/// Returns the slice of `len` elements at `ptr`, or an empty slice when `ptr` is null or `len` is 0.
+///
+/// # Safety
+/// When `ptr` is not null and `len` is not 0, both must satisfy [`std::slice::from_raw_parts`]
+/// for the lifetime `'a`.
+pub(crate) unsafe fn slice_or_empty<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if ptr.is_null() || len == 0 {
+        return &[];
+    }
+    // SAFETY: the caller upholds the requirements for a non-null pointer.
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
+/// Mutable version of [`slice_or_empty`].
+///
+/// # Safety
+/// When `ptr` is not null and `len` is not 0, both must satisfy [`std::slice::from_raw_parts_mut`]
+/// for the lifetime `'a`.
+pub(crate) unsafe fn slice_or_empty_mut<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
+    if ptr.is_null() || len == 0 {
+        return &mut [];
+    }
+    // SAFETY: the caller upholds the requirements for a non-null pointer.
+    unsafe { std::slice::from_raw_parts_mut(ptr, len) }
+}
+
+
 /// Sets or clears a bit flag based on a boolean value.
 ///
 /// # Examples
@@ -185,9 +230,14 @@ macro_rules! mj_model_dyn_range {
     ($model:expr, $id:expr, ncap) => {
         $crate::util::optional_sparse_addr_range($model.tendon_capadr(), $id, $model.ncap() as usize).unwrap_or((0, 0))
     };
-    // `nplastic` also counts joints and flexes, thus it cannot end the range of the last tendon.
-    // For this purpose, we fix it to two here, as CURRENTLY the C code does the same for TENDONDS.
-    ($model:expr, $id:expr, nplastic) => {
+    // `nplastic` counts joints, tendons and flexes, thus it cannot end the range of the last element.
+    // The plastic state of a joint is a rest position, thus it has the length of the joint's qpos.
+    ($model:expr, $id:expr, jnt_plastic) => {
+        usize::try_from($model.jnt_plasticadr()[$id])
+            .map_or((0, 0), |start| (start, $crate::mj_model_dyn_range!($model, $id, nq).1))
+    };
+    // We fix the length to two here, as CURRENTLY the C code does the same for TENDONDS.
+    ($model:expr, $id:expr, tendon_plastic) => {
         usize::try_from($model.tendon_plasticadr()[$id]).map_or((0, 0), |start| (start, 2))
     };
 }
@@ -212,35 +262,11 @@ impl<'d, T> PointerViewMut<'d, T> {
     }
 }
 
-/// Compares if the two views point to the same data with the same length.
-impl<T> PartialEq for PointerViewMut<'_, T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.ptr == other.ptr && self.len == other.len
-    }
-}
-
-impl<T> Eq for PointerViewMut<'_, T> {}
-
-impl<T> Deref for PointerViewMut<'_, T> {
-    type Target = [T];
-    fn deref(&self) -> &Self::Target {
-        if self.ptr.is_null() {
-            return &[];
-        }
-        // SAFETY: ptr is non-null (checked above), properly aligned, and points to
-        // self.len initialized elements owned by the parent wrapper for lifetime 'd.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-}
-
 impl<T> DerefMut for PointerViewMut<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        if self.ptr.is_null() {
-            return &mut [];
-        }
-        // SAFETY: ptr is non-null (checked above), properly aligned, points to self.len
-        // initialized elements, and &mut self guarantees exclusive access.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+        // SAFETY: a non-null ptr is properly aligned, points to self.len initialized elements,
+        // and &mut self guarantees exclusive access.
+        unsafe { slice_or_empty_mut(self.ptr, self.len) }
     }
 }
 
@@ -271,33 +297,8 @@ impl<'d, T> PointerViewUnsafeMut<'d, T> {
     /// - no other references (shared or mutable) to overlapping memory are alive while the returned slice is used;
     /// - written values preserve Rust type validity and MuJoCo invariants.
     pub unsafe fn as_mut_slice(&mut self) -> &mut [T] {
-        if self.ptr.is_null() {
-            return &mut [];
-        }
         // SAFETY: caller upholds aliasing and validity guarantees (documented above).
-        // ptr is non-null (checked above) and points to self.len elements.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
-    }
-}
-
-/// Compares if the two views point to the same data with the same length.
-impl<T> PartialEq for PointerViewUnsafeMut<'_, T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.ptr == other.ptr && self.len == other.len
-    }
-}
-
-impl<T> Eq for PointerViewUnsafeMut<'_, T> {}
-
-impl<T> Deref for PointerViewUnsafeMut<'_, T> {
-    type Target = [T];
-    fn deref(&self) -> &Self::Target {
-        if self.ptr.is_null() {
-            return &[];
-        }
-        // SAFETY: ptr is non-null (checked above), properly aligned, and points to
-        // self.len initialized elements owned by the parent wrapper for lifetime 'd.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        unsafe { slice_or_empty_mut(self.ptr, self.len) }
     }
 }
 
@@ -321,26 +322,46 @@ impl<'d, T> PointerView<'d, T> {
     }
 }
 
-/// Compares if the two views point to the same data with the same length.
-impl<T> PartialEq for PointerView<'_, T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.ptr == other.ptr && self.len == other.len
-    }
-}
-
-impl<T> Eq for PointerView<'_, T> {}
-
-impl<T> Deref for PointerView<'_, T> {
-    type Target = [T];
-    fn deref(&self) -> &Self::Target {
-        if self.ptr.is_null() {
-            return &[];
+/// Implements the comparison and the immutable deref traits for all different pointer-view types.
+macro_rules! pointer_view_traits {
+    ($($view:ident),*) => {$(
+        /// Compares if the two views point to the same data with the same length.
+        impl<T> PartialEq for $view<'_, T> {
+            fn eq(&self, other: &Self) -> bool {
+                self.ptr == other.ptr && self.len == other.len
+            }
         }
-        // SAFETY: ptr is non-null (checked above), properly aligned, and points to
-        // self.len initialized elements owned by the parent wrapper for lifetime 'd.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
+
+        impl<T> Eq for $view<'_, T> {}
+
+        impl<T> Deref for $view<'_, T> {
+            type Target = [T];
+            fn deref(&self) -> &Self::Target {
+                // SAFETY: a non-null ptr is properly aligned and points to self.len initialized
+                // elements owned by the parent wrapper for lifetime 'd.
+                unsafe { slice_or_empty(self.ptr, self.len) }
+            }
+        }
+    )*};
 }
+
+pointer_view_traits!(PointerView, PointerViewMut, PointerViewUnsafeMut);
+
+/// Returns `IncompatibleModel` of `$error` when the two `&Arc<MjModelLayout>` are not equal.
+macro_rules! check_layout {
+    ($error:ident, $source:expr, $destination:expr) => {{
+        let (source, destination) = ($source, $destination);
+        if *source == *destination {
+            Ok(())
+        } else {
+            Err($crate::error::$error::IncompatibleModel {
+                source: std::sync::Arc::clone(source),
+                destination: std::sync::Arc::clone(destination),
+            })
+        }
+    }};
+}
+pub(crate) use check_layout;
 
 /***************************/
 //  Evaluation helper macro
@@ -415,81 +436,29 @@ macro_rules! view_creator {
 }
 
 
-/// Generates a lookup method `$type_(&self, name: &str) -> Option<Mj{Type}{InfoType}Info>` on
-/// a wrapper. The optional `[$model]` token names the accessor that reaches the model (`[model]`
-/// on `MjData`); omit it when `self` is the model.
-///
-/// The returned `Info` struct stores the name, id, and index ranges needed to
-/// create views into the corresponding `MjData` or `MjModel` arrays.
-///
-/// # Entry formats
-///
-/// - **Fixed stride**: `attr: N`: index range is `(id * N, N)`.
-/// - **FFI stride** (with optional multiplier): `attr: ffi_field (* k)`: stride taken from
-///   `model.ffi_field`, optionally scaled by `k`.
-/// - **Dynamic range**: `attr: nXXX (* k)`: start and length resolved via [`mj_model_dyn_range!`],
-///   where `nXXX` is the total-length field of the packed data array (e.g. `nhfielddata`,
-///   `ntexdata`), which also selects the address array.
-///   The optional `* k` is a stride multiplier: each logical unit occupies `k` flat elements,
-///   so both the start offset and the length are scaled by `k`. Use this when the target array
-///   stores `k` flat values per logical unit (e.g. `dof_dampingpoly (nv x mjNPOLY)` viewed as
-///   a flat `MjtNum` slice: offset = `dof_start * mjNPOLY`, length = `n_dofs * mjNPOLY`).
+/// Resolves the `(start, len)` pair of element `$id` from the `[length]` part of a view field
+/// (see [`info_with_view!`]).
 #[doc(hidden)]
 #[macro_export]
-macro_rules! info_method {
-    (
-        $info_type:ident, $([$model:ident],)?
-        $type_:ident,
-        [$($attr:ident: $len:expr),*],
-        [$($attr_ffi:ident: $len_ffi:ident $(* $multiplier:expr)?),*],
-        [$($attr_dyn:ident: $ffi_len_dyn:ident $(* $offset_mult:expr)?),*]
-    ) => {
-        paste::paste! {
-            #[doc = concat!(
-                "Returns a [`", stringify!([<Mj $type_:camel $info_type Info>]), "`] for the named ", stringify!($type_), ", ",
-                "containing the indices required to create views into [`Mj", stringify!($info_type), "`] arrays, ",
-                "or `None` when the model holds no ", stringify!($type_), " with that name.\n\n",
-                "Call [`view`](", stringify!([<Mj $type_:camel $info_type Info>]), "::view) or ",
-                "[`try_view`](", stringify!([<Mj $type_:camel $info_type Info>]), "::try_view) on the result to obtain the actual view.\n\n",
-                "# Panics\n",
-                "Panics if `name` contains a `\\0` byte."
-            )]
-            #[allow(non_snake_case)]
-            pub fn $type_(&self, name: &str) -> Option<[<Mj $type_:camel $info_type Info>]> {
-                let model_ref = self$(.$model())?;
-                let id = model_ref.name_to_id(MjtObjBase::[<mjOBJ_ $type_:upper>], name)?;
-                #[allow(unused)]
-                let model_ffi = model_ref.ffi();
-
-                let id = id as usize;
-                $(
-                    let $attr = (id * $len, $len);
-                )*
-                $(
-                    let $attr_ffi = (
-                        id * model_ffi.$len_ffi as usize $( * $multiplier)*,
-                        model_ffi.$len_ffi as usize $( * $multiplier)*,
-                    );
-                )*
-                $(
-                    let $attr_dyn = {
-                        let (dyn_start, dyn_len) = $crate::mj_model_dyn_range!(model_ref, id, $ffi_len_dyn);
-                        (dyn_start $(* $offset_mult)?, dyn_len $(* $offset_mult)?)
-                    };
-                )*
-
-                let model_layout = model_ref.layout().clone();
-                Some([<Mj $type_:camel $info_type Info>] { name: name.to_string(), id, model_layout, $($attr,)* $($attr_ffi,)* $($attr_dyn),* })
-            }
-        }
-    }
+macro_rules! element_range {
+    ($model:ident, $id:ident, range $nx:ident $(* $k:expr)?) => {{
+        let (start, len) = $crate::mj_model_dyn_range!($model, $id, $nx);
+        (start $(* $k)?, len $(* $k)?)
+    }};
+    ($model:ident, $id:ident, stride $nx:ident $(* $k:expr)?) => {{
+        let len = $model.ffi().$nx as usize $(* $k)?;
+        ($id * len, len)
+    }};
+    ($model:ident, $id:ident, $len:expr) => { ($id * $len, $len) };
 }
 
 
 /// Generates `Info`, `ViewMut`, and `View` types for a named MuJoCo object, along with
-/// `view`, `try_view`, `view_mut` and `try_view_mut` on the `Info` type and
-/// `zero` on `ViewMut`. A trailing `, Generic: Bound` (`M: ModelType`) is required
-/// when the target wrapper is generic, as `MjData<M>` is.
+/// `view`, `try_view`, `view_mut` and `try_view_mut` on the `Info` type,
+/// `zero` on `ViewMut`, and the lookup method `$name(&self, name: &str) -> Option<Info>` on
+/// the wrapper. A trailing `, Generic: Bound` (`M: ModelType`) is required
+/// when the target wrapper is generic, as `MjData<M>` is. The optional `[model]` token names the
+/// accessor that reaches the model (on `MjData`); omit it when `self` is the model.
 ///
 /// # Field lists
 ///
@@ -501,21 +470,27 @@ macro_rules! info_method {
 /// # Field entry syntax
 ///
 /// ```text
-/// [prefix_] field_name : ElementType [force]
+/// [prefix_] field_name : ElementType [force] = [length]
 /// ```
 ///
 /// - `[prefix_]`: optional prefix prepended to the FFI field name (e.g. `[actuator_]`).
 /// - `[force]`: emit a forced pointer cast via [`maybe_force_cast!`] (needed when the Rust
 ///   element type differs from the C array element type, e.g. `f64` -> `[f64; 3]`).
+/// - `[length]`: number of flat array elements that one MuJoCo element owns:
+///   - `[N]`: fixed stride; the index range is `(id * N, N)`.
+///   - `[stride ffi_field (* k)]`: stride taken from `model.ffi_field`, optionally scaled by `k`.
+///   - `[range nXXX (* k)]`: start and length resolved via [`mj_model_dyn_range!`], where `nXXX`
+///     selects the address array and the total length. The optional `* k` scales both when the
+///     array stores `k` flat values per logical unit (e.g. `dof_dampingpoly (nv x mjNPOLY)`).
 #[doc(hidden)]
 #[macro_export]
 macro_rules! info_with_view {
     (
-        $info_type:ident, $name:ident,
-        [$($([$prefix_attr:ident])? $attr:ident: $type_:ty $([$force:ident])?),*],
-        [$($([$prefix_attr_ro:ident])? $attr_ro:ident: $type_ro:ty $([$force_ro:ident])?),*],
-        [$($([$prefix_opt_attr:ident])? $opt_attr:ident: $type_opt:ty $([$force_opt:ident])?),*]
-        $(,$generics:ty: $bound:ty)?
+        $info_type:ident $([$model:ident])?, $name:ident,
+        [$($([$prefix_attr:ident])? $attr:ident: $type_:ty $([$force:ident])? = [$($len:tt)+]),*],
+        [$($([$prefix_attr_ro:ident])? $attr_ro:ident: $type_ro:ty $([$force_ro:ident])? = [$($len_ro:tt)+]),*],
+        [$($([$prefix_opt_attr:ident])? $opt_attr:ident: $type_opt:ty $([$force_opt:ident])? = [$($len_opt:tt)+]),*]
+        $(,$generics:ident: $bound:ident)?
     ) => {
         paste::paste! {
             #[doc = "Index ranges required to create views into [`Mj" $info_type "`] arrays for a " $name "."]
@@ -538,6 +513,28 @@ macro_rules! info_with_view {
                 )*
             }
 
+            impl$(<$generics: $bound>)? [<Mj $info_type>]$(<$generics>)? {
+                #[doc = concat!(
+                    "Returns a [`", stringify!([<Mj $name:camel $info_type Info>]), "`] for the named ", stringify!($name), ", ",
+                    "containing the indices required to create views into [`Mj", stringify!($info_type), "`] arrays, ",
+                    "or `None` when the model holds no ", stringify!($name), " with that name.\n\n",
+                    "Call [`view`](", stringify!([<Mj $name:camel $info_type Info>]), "::view) or ",
+                    "[`try_view`](", stringify!([<Mj $name:camel $info_type Info>]), "::try_view) on the result to obtain the actual view.\n\n",
+                    "# Panics\n",
+                    "Panics if `name` contains a `\\0` byte."
+                )]
+                pub fn $name(&self, name: &str) -> Option<[<Mj $name:camel $info_type Info>]> {
+                    let model = self$(.$model())?;
+                    let id = model.name_to_id(MjtObjBase::[<mjOBJ_ $name:upper>], name)?;
+                    Some([<Mj $name:camel $info_type Info>] {
+                        name: name.to_string(), id, model_layout: model.layout().clone(),
+                        $($attr: $crate::element_range!(model, id, $($len)+),)*
+                        $($attr_ro: $crate::element_range!(model, id, $($len_ro)+),)*
+                        $($opt_attr: $crate::element_range!(model, id, $($len_opt)+),)*
+                    })
+                }
+            }
+
             impl [<Mj $name:camel $info_type Info>] {
                 #[doc = concat!(
                     "Re-points this `Info` at the layout of `", stringify!([<$info_type:lower>]), "`.\n\n",
@@ -550,12 +547,7 @@ macro_rules! info_with_view {
                 )]
                 pub fn update_layout$(<$generics: $bound>)?(&mut self, [<$info_type:lower>]: &[<Mj $info_type>]$(<$generics>)?) -> Result<(), $crate::error::[<Mj $info_type Error>]> {
                     let destination_layout = [<$info_type:lower>].layout();
-                    if self.model_layout != *destination_layout {
-                        return Err($crate::error::[<Mj $info_type Error>]::IncompatibleModel {
-                            source: std::sync::Arc::clone(&self.model_layout),
-                            destination: std::sync::Arc::clone(destination_layout),
-                        });
-                    }
+                    $crate::util::check_layout!([<Mj $info_type Error>], &self.model_layout, destination_layout)?;
                     self.model_layout = std::sync::Arc::clone(destination_layout);
                     Ok(())
                 }
@@ -573,13 +565,7 @@ macro_rules! info_with_view {
                     "snapshot. Call `update_layout` after a model swap to restore the pointer comparison."
                 )]
                 pub fn try_view_mut<'p $(, $generics: $bound)?>(&self, [<$info_type:lower>]: &'p mut [<Mj $info_type>]$(<$generics>)?) -> Result<[<Mj $name:camel $info_type ViewMut>]<'p>, $crate::error::[<Mj $info_type Error>]> {
-                    let destination_layout = [<$info_type:lower>].layout();
-                    if self.model_layout != *destination_layout {
-                        return Err($crate::error::[<Mj $info_type Error>]::IncompatibleModel {
-                            source: std::sync::Arc::clone(&self.model_layout),
-                            destination: std::sync::Arc::clone(destination_layout),
-                        });
-                    }
+                    $crate::util::check_layout!([<Mj $info_type Error>], &self.model_layout, [<$info_type:lower>].layout())?;
                     Ok(view_creator!(self, [<Mj $name:camel $info_type ViewMut>], [<$info_type:lower>].ffi(),
                         [$($([$prefix_attr])? $attr : $type_ $([$force])?),*],
                         [$($([$prefix_attr_ro])? $attr_ro : $type_ro $([$force_ro])?),*],
@@ -615,13 +601,7 @@ macro_rules! info_with_view {
                     "snapshot. Call `update_layout` after a model swap to restore the pointer comparison."
                 )]
                 pub fn try_view<'p $(, $generics: $bound)?>(&self, [<$info_type:lower>]: &'p [<Mj $info_type>]$(<$generics>)?) -> Result<[<Mj $name:camel $info_type View>]<'p>, $crate::error::[<Mj $info_type Error>]> {
-                    let destination_layout = [<$info_type:lower>].layout();
-                    if self.model_layout != *destination_layout {
-                        return Err($crate::error::[<Mj $info_type Error>]::IncompatibleModel {
-                            source: std::sync::Arc::clone(&self.model_layout),
-                            destination: std::sync::Arc::clone(destination_layout),
-                        });
-                    }
+                    $crate::util::check_layout!([<Mj $info_type Error>], &self.model_layout, [<$info_type:lower>].layout())?;
                     Ok(view_creator!(self, [<Mj $name:camel $info_type View>], [<$info_type:lower>].ffi(),
                         [$($([$prefix_attr])? $attr : $type_ $([$force])?),*],
                         [$($([$prefix_attr_ro])? $attr_ro : $type_ro $([$force_ro])?),*],
@@ -993,20 +973,14 @@ macro_rules! array_slice_dyn {
                 pub $($unsafe_read)? fn [<$name:camel:snake>](&self) -> &[$type] {
                     let length = self.$($len_accessor)* as usize;
                     let ptr = $crate::maybe_force_cast!(self.ffi().$name$(.$as_ptr())?, $type $(, $force)?);
-                    if ptr.is_null() || length == 0 {
-                        return &[];
-                    }
-                    unsafe { std::slice::from_raw_parts(ptr, length) }
+                    unsafe { $crate::util::slice_or_empty(ptr, length) }
                 }
 
                 #[doc = $crate::array_mut_doc!($($unsafe_read,)? $($unsafe_mut,)? $doc)]
                 pub $($unsafe_read)? $($unsafe_mut)? fn [<$name:camel:snake _mut>](&mut self) -> &mut [$type] {
                     let length = self.$($len_accessor)* as usize;
                     let ptr = $crate::maybe_force_cast!(unsafe { self.ffi_mut().$name$(.$as_mut_ptr())? }, $type $(, $force)?);
-                    if ptr.is_null() || length == 0 {
-                        return &mut [];
-                    }
-                    unsafe { std::slice::from_raw_parts_mut(ptr, length) }
+                    unsafe { $crate::util::slice_or_empty_mut(ptr, length) }
                 }
             )*
         }
@@ -1018,44 +992,20 @@ macro_rules! array_slice_dyn {
             $(
                 #[doc = concat!("Immutable slice of the ", $doc," array.")]
                 pub fn [<$name:camel:snake>](&self) -> &[[$type; $multiplier]] {
-                    let length_array_length = self.$($len_array_length)* as usize;
-                    let data_ptr = self.ffi().$name;
-                    let length_ptr = self.$($len_array)*;
-                    if data_ptr.is_null() || length_ptr.is_null() || length_array_length == 0 {
-                        return &[];
-                    }
-
-                    let length = unsafe { std::slice::from_raw_parts(
-                        length_ptr,
-                        length_array_length
-                    ).iter().map(|&x| x as u32).sum::<u32>() as usize };
-
-                    if length == 0 {
-                        return &[];
-                    }
-
-                    unsafe { std::slice::from_raw_parts($crate::maybe_force_cast!(data_ptr, [$type; $multiplier], force), length) }
+                    let length = unsafe {
+                        $crate::util::slice_or_empty(self.$($len_array)*, self.$($len_array_length)* as usize)
+                    }.iter().map(|&x| x as u32).sum::<u32>() as usize;
+                    let ptr = $crate::maybe_force_cast!(self.ffi().$name, [$type; $multiplier], force);
+                    unsafe { $crate::util::slice_or_empty(ptr, length) }
                 }
                 
                 #[doc = $crate::array_mut_doc!($($unsafe_mut,)? $doc)]
                 pub $($unsafe_mut)? fn [<$name:camel:snake _mut>](&mut self) -> &mut [[$type; $multiplier]] {
-                    let length_array_length = self.$($len_array_length)* as usize;
-                    let data_ptr = unsafe { self.ffi_mut().$name };
-                    let length_ptr = self.$($len_array)*;
-                    if data_ptr.is_null() || length_ptr.is_null() || length_array_length == 0 {
-                        return &mut [];
-                    }
-
-                    let length = unsafe { std::slice::from_raw_parts(
-                        length_ptr,
-                        length_array_length
-                    ).iter().map(|&x| x as u32).sum::<u32>() as usize };
-
-                    if length == 0 {
-                        return &mut [];
-                    }
-
-                    unsafe { std::slice::from_raw_parts_mut($crate::maybe_force_cast!(data_ptr, [$type; $multiplier], force), length) }
+                    let length = unsafe {
+                        $crate::util::slice_or_empty(self.$($len_array)*, self.$($len_array_length)* as usize)
+                    }.iter().map(|&x| x as u32).sum::<u32>() as usize;
+                    let ptr = $crate::maybe_force_cast!(unsafe { self.ffi_mut().$name }, [$type; $multiplier], force);
+                    unsafe { $crate::util::slice_or_empty_mut(ptr, length) }
                 }
             )*
         }
@@ -1069,21 +1019,14 @@ macro_rules! array_slice_dyn {
                 pub fn [<$name:camel:snake>](&self) -> &[$type] {
                     let length = self.$($len_accessor)* as usize * (self.$($inner_len_accessor)*) as usize;
                     let ptr = $crate::maybe_force_cast!(self.ffi().$name$(.$as_ptr())?, $type $(, $force)?);
-                    if ptr.is_null() || length == 0 {
-                        return &[];
-                    }
-
-                    unsafe { std::slice::from_raw_parts(ptr, length) }
+                    unsafe { $crate::util::slice_or_empty(ptr, length) }
                 }
 
                 #[doc = $crate::array_mut_doc!($($unsafe_mut,)? $doc)]
                 pub $($unsafe_mut)? fn [<$name:camel:snake _mut>](&mut self) -> &mut [$type] {
                     let length = self.$($len_accessor)* as usize * (self.$($inner_len_accessor)*) as usize;
                     let ptr = $crate::maybe_force_cast!(unsafe { self.ffi_mut().$name$(.$as_mut_ptr())? }, $type $(, $force)?);
-                    if ptr.is_null() || length == 0 {
-                        return &mut [];
-                    }
-                    unsafe { std::slice::from_raw_parts_mut(ptr, length) }
+                    unsafe { $crate::util::slice_or_empty_mut(ptr, length) }
                 }
             )*
         }
@@ -1175,6 +1118,27 @@ macro_rules! c_str_as_str_method {
         $crate::c_str_as_str_method!(with {$($other)*});
     };
 }
+
+/// Implements [`Default`] for `$type`, such that it uses the MuJoCo-provided default initializer.
+///
+/// `$c_default` must initialize all the fields of `$type`.
+macro_rules! default_from_c {
+    ($(#[$attribute:meta])* $type:ty, $c_default:path) => {
+        impl Default for $type {
+            $(#[$attribute])*
+            fn default() -> Self {
+                let mut value = std::mem::MaybeUninit::uninit();
+                // SAFETY: the C function initializes every field, and the pointer is aligned and
+                // writable.
+                unsafe {
+                    $c_default(value.as_mut_ptr());
+                    value.assume_init()
+                }
+            }
+        }
+    };
+}
+pub(crate) use default_from_c;
 
 /// assert_eq!, but with tolerance for floating point rounding.
 #[doc(hidden)]

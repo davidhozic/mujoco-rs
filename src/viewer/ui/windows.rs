@@ -8,6 +8,8 @@ pub(super) mod joint;
 
 use std::ops::RangeInclusive;
 
+use egui_winit::egui;
+
 use crate::wrappers::mj_model::{MjModel, MjtJoint, MjtTrn};
 use crate::wrappers::mj_primitive::MjtNum;
 
@@ -94,4 +96,20 @@ fn actuator_joint_type(model: &MjModel, id: usize) -> Option<MjtJoint> {
         }
         _ => None
     }
+}
+
+/// Returns a scrollable window that is visible while `open` is set.
+fn inspector_window<'open>(title: &'static str, id: &str, open: &'open mut bool) -> egui::Window<'open> {
+    egui::Window::new(title)
+        .id(egui::Id::new(id))
+        .scroll(true)
+        .drag_to_scroll(egui::scroll_area::DragScroll::Always)
+        .open(open)
+}
+
+/// Returns the grid that holds the values of one element.
+fn inspector_grid(id_salt: &str) -> egui::Grid {
+    egui::Grid::new(id_salt)
+        .spacing(egui::vec2(INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y))
+        .min_col_width(0.0)
 }

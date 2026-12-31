@@ -11,7 +11,7 @@ use crate::viewer::ViewerSharedState;
 use crate::util::LockUnpoison;
 
 use super::{
-    ComponentDisplayInfo, ElementDisplayInfo, INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y,
+    ComponentDisplayInfo, ElementDisplayInfo, inspector_window, inspector_grid,
     actuator_joint_type
 };
 
@@ -22,9 +22,7 @@ pub fn display_infos(model: &MjModel) -> impl Iterator<Item = ElementDisplayInfo
         let adr_start = model.actuator_ctrladr()[actuator_id] as usize;
         let num_inputs = model.actuator_ctrlnum()[actuator_id] as usize;
 
-        let name = model.id_to_name(MjtObjBase::mjOBJ_ACTUATOR, actuator_id)
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| format!("Actuator {actuator_id}"));
+        let name = model.display_name(MjtObjBase::mjOBJ_ACTUATOR, "Actuator", actuator_id);
 
         let joint_type = actuator_joint_type(model, actuator_id);
         let is_slide = joint_type == Some(MjtJoint::mjJNT_SLIDE);
@@ -79,12 +77,7 @@ pub fn show(
         search_bar.clear();
     }
 
-    egui::Window::new("Actuator")
-        .id(egui::Id::new("mujoco_rs_actuator_window"))
-        .scroll(true)
-        .drag_to_scroll(egui::scroll_area::DragScroll::Always)
-        .open(open)
-        .show(ui, |ui|
+    inspector_window("Actuator", "mujoco_rs_actuator_window", open).show(ui, |ui|
     {
         let mut lock = shared_viewer_state.lock_unpoison();
         if lock.model_reloaded {
@@ -101,42 +94,34 @@ pub fn show(
                 continue;
             }
 
-            match info {
-                ElementDisplayInfo::NameOnly { name } => {
-                    egui::CollapsingHeader::new(RichText::new(name).font(MAIN_FONT)).id_salt(actuator_id).show(ui, |ui| {
-                        ui.label(RichText::new("unsupported").font(SECONDARY_FONT));
-                    });
+            egui::CollapsingHeader::new(RichText::new(info.name()).font(MAIN_FONT)).id_salt(actuator_id).show(ui, |ui| {
+                let ElementDisplayInfo::Full { adr_start, components, .. } = info else {
+                    ui.label(RichText::new("unsupported").font(SECONDARY_FONT));
+                    return;
+                };
+                let actuator_ctrl = &mut ctrl_mut[*adr_start..*adr_start + components.len()];
+                if components.is_empty() {
+                    ui.label(RichText::new("no inputs").font(SECONDARY_FONT));
+                    return;
                 }
-                ElementDisplayInfo::Full { name, adr_start, components, .. } => {
-                    let actuator_ctrl = &mut ctrl_mut[*adr_start..*adr_start + components.len()];
-                    egui::CollapsingHeader::new(RichText::new(name).font(MAIN_FONT)).id_salt(actuator_id).show(ui, |ui| {
-                        if components.is_empty() {
-                            ui.label(RichText::new("no inputs").font(SECONDARY_FONT));
-                            return;
-                        }
 
-                        egui::Grid::new("actuator_ctrl_ui_grid")
-                            .spacing(egui::vec2(INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y))
-                            .min_col_width(0.0)
-                            .show(ui, |ui|
-                        {
-                            for (component, ctrl) in components.iter().zip(actuator_ctrl) {
-                                if !component.name.is_empty() {
-                                    ui.label(RichText::new(&component.name).font(SECONDARY_FONT));
-                                }
-                                ui.add(
-                                    egui::Slider::new(ctrl, component.range.clone().unwrap())
-                                    .clamping(egui::SliderClamping::Never)
-                                    .update_while_editing(false)
-                                    .suffix(component.unit)
-                                );
-                                ui.add(egui::Separator::default().vertical());
-                            }
-                            ui.end_row();
-                        });
-                    });
-                }
-            }
+                inspector_grid("actuator_ctrl_ui_grid").show(ui, |ui|
+                {
+                    for (component, ctrl) in components.iter().zip(actuator_ctrl) {
+                        if !component.name.is_empty() {
+                            ui.label(RichText::new(&component.name).font(SECONDARY_FONT));
+                        }
+                        ui.add(
+                            egui::Slider::new(ctrl, component.range.clone().unwrap())
+                            .clamping(egui::SliderClamping::Never)
+                            .update_while_editing(false)
+                            .suffix(component.unit)
+                        );
+                        ui.add(egui::Separator::default().vertical());
+                    }
+                    ui.end_row();
+                });
+            });
         }
 
         if ui.button(RichText::new("Clear").font(MAIN_FONT)).clicked() {

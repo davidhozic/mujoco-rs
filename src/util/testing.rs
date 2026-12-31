@@ -2,6 +2,8 @@
 
 use std::hint::black_box;
 
+use crate::wrappers::mj_primitive::MjtNum;
+
 /// A 1x1 RGB PNG image.
 pub(crate) const PNG_1X1: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
@@ -69,6 +71,15 @@ pub(crate) fn touch_slice_ends_mut<T: Clone>(slice: &mut [T]) {
     let last = slice.len() - 1;
     for index in [0, last] {
         slice[index] = black_box(slice[index].clone());
+    }
+}
+
+/// Asserts that two slices have the same length and that their elements differ by at most `epsilon`.
+#[track_caller]
+pub(crate) fn assert_slice_relative_eq(actual: &[MjtNum], expected: &[MjtNum], epsilon: MjtNum) {
+    assert_eq!(actual.len(), expected.len(), "the slices have different lengths");
+    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert!((a - b).abs() <= epsilon, "index {i}: left={a:?} right={b:?} eps={epsilon:?}");
     }
 }
 

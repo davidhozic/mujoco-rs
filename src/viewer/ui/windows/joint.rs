@@ -13,7 +13,7 @@ use crate::viewer::ViewerSharedState;
 use crate::util::LockUnpoison;
 
 use super::{
-    ComponentDisplayInfo, ElementDisplayInfo, INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y,
+    ComponentDisplayInfo, ElementDisplayInfo, inspector_window, inspector_grid,
     QUAT_COMPONENTS, XYZ_COMPONENTS
 };
 
@@ -23,9 +23,7 @@ const JOINT_INPUT_DRAG_SPEED: f64 = 0.01;
 /// Returns the display information of each joint of `model`, in ID order.
 pub fn display_infos(model: &MjModel) -> impl Iterator<Item = ElementDisplayInfo> {
     (0..model.njnt() as usize).map(|joint_id| {
-        let name = model.id_to_name(MjtObjBase::mjOBJ_JOINT, joint_id)
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| format!("Joint {joint_id}"));
+        let name = model.display_name(MjtObjBase::mjOBJ_JOINT, "Joint", joint_id);
 
         let adr_start = model.jnt_qposadr()[joint_id] as usize;
         let limits = model.jnt_range()[joint_id];
@@ -82,12 +80,7 @@ pub fn show(
         search_bar.clear();
     }
 
-    egui::Window::new("Joint")
-        .id(egui::Id::new("mujoco_rs_joint_window"))
-        .scroll(true)
-        .drag_to_scroll(egui::scroll_area::DragScroll::Always)
-        .open(open)
-        .show(ui, |ui|
+    inspector_window("Joint", "mujoco_rs_joint_window", open).show(ui, |ui|
     {
         let mut lock = shared_viewer_state.lock_unpoison();
         if lock.model_reloaded {
@@ -104,55 +97,47 @@ pub fn show(
                 continue;
             }
 
-            match info {
-                ElementDisplayInfo::NameOnly { name } => {
-                    egui::CollapsingHeader::new(RichText::new(name).font(MAIN_FONT)).id_salt(joint_id).show(ui, |ui| {
-                        ui.label(RichText::new("unsupported").font(SECONDARY_FONT));
-                    });
-                }
-                ElementDisplayInfo::Full { name, adr_start, components, .. } => {
-                    let mut rest = &mut qpos[*adr_start..];
-                    egui::CollapsingHeader::new(RichText::new(name).font(MAIN_FONT)).id_salt(joint_id).show(ui, |ui| {
-                        egui::Grid::new("joint_qpos_ui_grid")
-                            .spacing(egui::vec2(INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y))
-                            .min_col_width(0.0)
-                            .show(ui, |ui|
-                        {
-                            for component in components {
-                                let values;
-                                (values, rest) = mem::take(&mut rest).split_at_mut(component.sub_component_names.len());
+            egui::CollapsingHeader::new(RichText::new(info.name()).font(MAIN_FONT)).id_salt(joint_id).show(ui, |ui| {
+                let ElementDisplayInfo::Full { adr_start, components, .. } = info else {
+                    ui.label(RichText::new("unsupported").font(SECONDARY_FONT));
+                    return;
+                };
+                let mut rest = &mut qpos[*adr_start..];
+                inspector_grid("joint_qpos_ui_grid").show(ui, |ui|
+                {
+                    for component in components {
+                        let values;
+                        (values, rest) = mem::take(&mut rest).split_at_mut(component.sub_component_names.len());
 
-                                // Empty labels also take a cell, so that the values of all rows
-                                // share the same columns.
-                                ui.label(RichText::new(&component.name).font(SECONDARY_FONT));
-                                for (sub_name, value) in component.sub_component_names.iter().zip(values) {
-                                    ui.label(RichText::new(*sub_name).font(SECONDARY_FONT));
+                        // Empty labels also take a cell, so that the values of all rows
+                        // share the same columns.
+                        ui.label(RichText::new(&component.name).font(SECONDARY_FONT));
+                        for (sub_name, value) in component.sub_component_names.iter().zip(values) {
+                            ui.label(RichText::new(*sub_name).font(SECONDARY_FONT));
 
-                                    // A slider must not clamp: the simulation reaches values outside
-                                    // the range, for example a hinge that turns past pi.
-                                    match &component.range {
-                                        Some(range) => ui.add(
-                                            egui::Slider::new(value, range.clone())
-                                            .clamping(egui::SliderClamping::Never)
-                                            .update_while_editing(false)
-                                            .suffix(component.unit)
-                                        ),
+                            // A slider must not clamp: the simulation reaches values outside
+                            // the range, for example a hinge that turns past pi.
+                            match &component.range {
+                                Some(range) => ui.add(
+                                    egui::Slider::new(value, range.clone())
+                                    .clamping(egui::SliderClamping::Never)
+                                    .update_while_editing(false)
+                                    .suffix(component.unit)
+                                ),
 
-                                        None => ui.add(
-                                            egui::DragValue::new(value)
-                                            .speed(JOINT_INPUT_DRAG_SPEED)
-                                            .update_while_editing(false)
-                                            .suffix(component.unit)
-                                        )
-                                    };
-                                    ui.add(egui::Separator::default().vertical());
-                                }
-                                ui.end_row();
-                            }
-                        });
-                    });
-                }
-            }
+                                None => ui.add(
+                                    egui::DragValue::new(value)
+                                    .speed(JOINT_INPUT_DRAG_SPEED)
+                                    .update_while_editing(false)
+                                    .suffix(component.unit)
+                                )
+                            };
+                            ui.add(egui::Separator::default().vertical());
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
         }
     });
 }

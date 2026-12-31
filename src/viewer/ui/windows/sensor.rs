@@ -15,7 +15,7 @@ use crate::viewer::ViewerSharedState;
 use crate::util::LockUnpoison;
 
 use super::{
-    ComponentDisplayInfo, ElementDisplayInfo, INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y,
+    ComponentDisplayInfo, ElementDisplayInfo, INSPECTOR_GRID_SPACING_Y, inspector_window, inspector_grid,
     QUAT_COMPONENTS, XYZ_COMPONENTS, actuator_joint_type
 };
 
@@ -133,9 +133,7 @@ struct SensorElementInfo {
 /// Returns the display information of each sensor of `model`, in ID order.
 fn display_infos(model: &MjModel) -> impl Iterator<Item = ElementDisplayInfo> {
     (0..model.nsensor() as usize).map(|sensor_id| {
-        let name = model.id_to_name(MjtObjBase::mjOBJ_SENSOR, sensor_id)
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| format!("Sensor {sensor_id}"));
+        let name = model.display_name(MjtObjBase::mjOBJ_SENSOR, "Sensor", sensor_id);
 
         let adr_start = model.sensor_adr()[sensor_id] as usize;
 
@@ -324,12 +322,7 @@ pub fn show(
         search_bar.clear();
     }
 
-    egui::Window::new("Sensor")
-        .id(egui::Id::new("mujoco_rs_sensor_window"))
-        .open(open)
-        .scroll(true)
-        .drag_to_scroll(egui::scroll_area::DragScroll::Always)
-        .show(ui, |ui|
+    inspector_window("Sensor", "mujoco_rs_sensor_window", open).show(ui, |ui|
     {
         let lock = shared_viewer_state.lock_unpoison();
         if lock.model_reloaded {
@@ -355,90 +348,61 @@ pub fn show(
                 continue;
             }
 
-            match info {
-                ElementDisplayInfo::NameOnly { name } => {
-                    egui::CollapsingHeader::new(RichText::new(name).font(MAIN_FONT)).id_salt(sensor_id).show(ui, |ui| {
-                        ui.label(RichText::new("unsupported").font(SECONDARY_FONT));
-                    });
+            egui::CollapsingHeader::new(RichText::new(info.name()).font(MAIN_FONT)).id_salt(sensor_id).show(ui, |ui| {
+                let ElementDisplayInfo::Full { adr_start, components, n_replicate, .. } = info else {
+                    ui.label(RichText::new("unsupported").font(SECONDARY_FONT));
+                    return;
+                };
+                let n_components = info.replica_len();
+                let sensor_data = &sensordata[*adr_start..*adr_start + n_components * *n_replicate];
+                // A user sensor or a camera with a zero resolution gives dim 0.
+                if sensor_data.is_empty() {
+                    ui.label(RichText::new("no dimension").font(SECONDARY_FONT));
+                    return;
                 }
-                ElementDisplayInfo::Full { name, adr_start, components, n_replicate } => {
-                    let n_components = info.replica_len();
-                    let sensor_data = &sensordata[*adr_start..*adr_start + n_components * *n_replicate];
-                    egui::CollapsingHeader::new(RichText::new(name).font(MAIN_FONT)).id_salt(sensor_id).show(ui, |ui| {
-                        // A user sensor or a camera with a zero resolution gives dim 0.
-                        if sensor_data.is_empty() {
-                            ui.label(RichText::new("no dimension").font(SECONDARY_FONT));
-                            return;
-                        }
 
-                        let mut widget_page = WidgetPage::new(
-                            page,
-                            widgets_per_page
-                        );
+                let mut widget_page = WidgetPage::new(
+                    page,
+                    widgets_per_page
+                );
 
-                        if *n_replicate > 1 {
-                            // Optimization 1: add virtual widgets up to the start of the current page, which was
-                            // configured in prior UI passes.
-                            // This allows us to skip iteration of data replicas assigned to lesser pages, where this
-                            // iteration would only cause the counter to increase, without actually adding real widgets.
-                            // What would happen is the same as with the `paged_empty` call below, but slower.
-                            let available_start = widget_page.page_local_offset();
-                            widget_page.paged_empty(available_start);
-
-                            // Optimization 2: Inclusevly iterate only up to data replica assigned to the current page.
-                            let available = widget_page.available_in_current_page();
-
-                            for (replica_i, replica_data) in sensor_data
-                                .chunks_exact(n_components)
-                                .enumerate()
-                                .skip(available_start)
-                                .take(available)
+                if *n_replicate > 1 {
+                    // Visit only the replicas of the current page.
+                    let visible = widget_page.visible_range(*n_replicate);
+                    for (replica_i, replica_data) in sensor_data
+                        .chunks_exact(n_components)
+                        .enumerate()
+                        .skip(visible.start)
+                        .take(visible.len())
+                    {
+                        ui.collapsing(RichText::new(format!("#{replica_i}")).font(SECONDARY_FONT), |ui| {
+                            inspector_grid("sensor_data_ui_grid").show(ui, |ui|
                             {
-                                widget_page.paged(ui, |ui|
-                                    ui.collapsing(RichText::new(format!("#{replica_i}")).font(SECONDARY_FONT), |ui| {
-                                        egui::Grid::new("sensor_data_ui_grid")
-                                            .spacing(egui::vec2(INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y))
-                                            .min_col_width(0.0)
-                                            .show(ui, |ui|
-                                        {
-                                            let mut rest = replica_data;
-                                            for (row_i, component) in components.iter().enumerate() {
-                                                let values;
-                                                (values, rest) = rest.split_at(component.sub_component_names.len());
-                                                show_sensor_row(ui, component, values, row_i == components.len() - 1, *precision_digits);
-                                            }
-                                        });
-                                    })
-                                );
-                            }
-
-                            // Add fake widgets (increase internal count) such that we simulate above loop iterating
-                            // and repopulating all the pages. This final step is needed to trick the UI into thinking
-                            // we did actually add more widgets. If we don't do this, there will be no buttons displayed.
-                            // Substracted from start
-                            // as we already filled that space and from limit since we added that much above.
-                            widget_page.paged_empty(n_replicate.saturating_sub(available_start + available));
-                        } else {
-                            egui::Grid::new("sensor_data_ui_grid")
-                                .spacing(egui::vec2(INSPECTOR_GRID_SPACING_X, INSPECTOR_GRID_SPACING_Y))
-                                .min_col_width(0.0)
-                                .show(ui, |ui|
-                            {
-                                let mut rest = sensor_data;
+                                let mut rest = replica_data;
                                 for (row_i, component) in components.iter().enumerate() {
                                     let values;
                                     (values, rest) = rest.split_at(component.sub_component_names.len());
-                                    widget_page.paged(ui, |ui| {
-                                        show_sensor_row(ui, component, values, row_i == components.len() - 1, *precision_digits);
-                                    });
+                                    show_sensor_row(ui, component, values, row_i == components.len() - 1, *precision_digits);
                                 }
                             });
+                        });
+                    }
+                } else {
+                    inspector_grid("sensor_data_ui_grid").show(ui, |ui|
+                    {
+                        let mut rest = sensor_data;
+                        for (row_i, component) in components.iter().enumerate() {
+                            let values;
+                            (values, rest) = rest.split_at(component.sub_component_names.len());
+                            widget_page.paged(ui, |ui| {
+                                show_sensor_row(ui, component, values, row_i == components.len() - 1, *precision_digits);
+                            });
                         }
-
-                        ui.add(widget_page);
                     });
                 }
-            }
+
+                ui.add(widget_page);
+            });
         }
     });
 }

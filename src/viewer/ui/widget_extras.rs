@@ -1,11 +1,12 @@
 //! A submodule of the viewer's UI holding extra widget creation helpers.
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use egui::ecolor::{gamma_from_linear, linear_from_gamma};
 use egui::color_picker::Alpha;
 use egui_winit::egui;
+use egui::RichText;
 
-use crate::viewer::ui::MAX_SPAN_WIDTH;
+use crate::viewer::ui::{MAIN_FONT, MAX_SPAN_WIDTH};
 
 /// Default number of widgets to display within a single page of [`WidgetPage`].
 /// The latter is then free to change the default value.
@@ -60,6 +61,20 @@ pub(super) fn name_array_row<const NUM_VALUES: usize, Num: egui::emath::Numeric>
             ui.add_sized([per_element_width, interact_height], drag);
         }
     });
+    ui.end_row();
+}
+
+/// Adds a grid row with a label and a selector that stores the index of the selected name in `value`.
+pub(super) fn name_combo_row(ui: &mut egui::Ui, name: &str, id_salt: &str, value: &mut i32, options: &[&str]) {
+    ui.label(RichText::new(name).font(MAIN_FONT));
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(options.get(*value as usize).copied().unwrap_or("Unknown"))
+        .width(ui.available_width().min(MAX_SPAN_WIDTH))
+        .show_ui(ui, |ui| {
+            for (i, option) in (0..).zip(options) {
+                ui.selectable_value(value, i, *option);
+            }
+        });
     ui.end_row();
 }
 
@@ -120,36 +135,14 @@ impl<'p> WidgetPage<'p> {
         })
     }
 
-    /// Returns the number of elements that can still fit into the current page.
-    ///
-    /// # Example
-    /// In the following example, the page index is 1 (second page), `x` means free space and `o` means taken.
-    /// ```text
-    /// |  o
-    /// |  o
-    /// |  o
-    /// |  ----------- current page (page index == 1; second page)
-    /// |  o
-    /// |  x            <------------- free in this page, thus 2 is returned.
-    /// |  x            <-------------
-    /// |  -----------
-    /// |  x
-    /// |  x
-    /// |  x
-    /// ```
-    pub(super) fn available_in_current_page(&self) -> usize {
-        // Zero once the added widgets pass the end of the current page.
-        ((*self.page + 1) * *self.widgets_per_page).saturating_sub(self.widgets_added)
-    }
-
-    /// Returns the start index of the current page.
-    pub(super) fn page_local_offset(&self) -> usize {
-        *self.page * *self.widgets_per_page
-    }
-
-    /// Increases the internal count of the total number of widgets, effectively adding fake widgets.
-    pub(super) fn paged_empty(&mut self, num_widgets: usize) {
+    /// Updates the internal count by adding a`num_widgets` widgets.
+    /// 
+    /// # Returns
+    /// The range of widgets on the currently selected page.
+    pub(super) fn visible_range(&mut self, num_widgets: usize) -> Range<usize> {
         self.widgets_added += num_widgets;
+        let start = (*self.page * *self.widgets_per_page).min(num_widgets);
+        start..(start + *self.widgets_per_page).min(num_widgets)
     }
 }
 

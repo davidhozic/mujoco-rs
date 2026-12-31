@@ -8,7 +8,9 @@ use crate::wrappers::mj_data::MjData;
 #[cfg(target_os = "linux")]
 use crate::renderer::egl::GlStateEgl;
 
-use crate::vis_common::{sync_geoms, flip_image_vertically, write_png};
+use crate::vis_common::{
+    sync_geoms, flip_image_vertically, write_png, model_near_far, linearize_depth, depth_range, encode_depth
+};
 use crate::builder_setters;
 
 use bitflags::bitflags;
@@ -26,9 +28,6 @@ use std::fs::File;
 /// Exported `png` crate for convenience.
 pub use png;
 
-/// Scale factor for converting normalized [0..1] depth to u16.
-const DEPTH_U16_SCALE: f32 = u16::MAX as f32;
-
 #[cfg(feature = "renderer-winit-fallback")]
 mod universal;
 
@@ -41,13 +40,6 @@ mod egl;
 
 /// Default headroom of internal visual-only geom slots, added on top of the model's `ngeom`.
 const EXTRA_INTERNAL_VISUAL_GEOMS: u32 = 100;
-
-/// Compute the depth near/far clip planes in metres from the model.
-fn model_near_far(model: &MjModel) -> (f32, f32) {
-    let map = &model.vis().map;
-    let extent = model.stat().extent as f32;
-    (map.znear * extent, map.zfar * extent)
-}
 
 
 /// GlState enum wrapper. By default, headless implementation will be used
@@ -758,28 +750,14 @@ impl Renderer {
     /// - [`RendererError::IoError`] if a file I/O operation fails.
     pub fn save_depth<T: AsRef<Path>>(&self, path: T, normalize: bool) -> Result<(f32, f32), RendererError> {
         if let Some(depth) = &self.depth {
-            let (norm, min, max) =
-            if normalize {
-                let max = depth.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let min = depth.iter().cloned().fold(f32::INFINITY, f32::min);
-                let range = max - min;
-                if range == 0.0 {
-                    (vec![0u8; depth.len() * 2].into_boxed_slice(), min, max)
-                } else {
-                    (depth.iter().flat_map(|&x| (((x - min) / range * DEPTH_U16_SCALE).clamp(0.0, DEPTH_U16_SCALE) as u16).to_be_bytes()).collect::<Box<_>>(), min, max)
-                }
-            }
-            else {
-                // Use model's camera near/far clip planes as the fixed normalization range.
-                // After linearization (in render()), depth values are in meters within [near, far].
-                let near = self.near;
-                let far = self.far;
-                (depth.iter().flat_map(|&x| (((x - near) / (far - near) * DEPTH_U16_SCALE).clamp(0.0, DEPTH_U16_SCALE) as u16).to_be_bytes()).collect::<Box<_>>(), near, far)
-            };
+            // Without normalization, the clip planes are the fixed range: after linearization
+            // (in render()), depth values are in meters within [near, far].
+            let (min, max) = if normalize { depth_range(depth) } else { (self.near, self.far) };
+            let encoded = encode_depth(depth, min, max);
 
             write_png(
                 path,
-                &norm,
+                &encoded,
                 self.width as u32,
                 self.height as u32,
                 png::ColorType::Grayscale,
@@ -858,12 +836,7 @@ impl Renderer {
         /* Make depth values be the actual distance in meters and flip them vertically */
         if let Some(depth) = self.depth.as_deref_mut() {
             flip_image_vertically(depth, self.height, self.width);
-
-            let near = self.near;
-            let far = self.far;
-            for value in depth {
-                *value = near / (1.0 - *value * (1.0 - near / far));
-            }
+            linearize_depth(depth, self.near, self.far);
         }
 
         Ok(())

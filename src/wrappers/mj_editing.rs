@@ -33,7 +33,7 @@ use crate::getter_setter;
 
 // Re-export with lowercase 'f' to fix method generation
 use crate::mujoco_c::{mjs_addHField as mjs_addHfield, mjs_asHField as mjs_asHfield};
-use crate::util::{assert_mujoco_version, string_from_c, ERROR_BUF_LEN};
+use crate::util::{ERROR_BUF_LEN, assert_mujoco_version, error_buffer_message, path_to_c_string};
 
 /* Validation helpers */
 /// Validates that a `nuser_*` count is at least `-1` (-1 meaning automatic).
@@ -190,9 +190,6 @@ impl MjsCompiler {
         [ffi, ffi_mut] boundmass: f64;                "enforce minimum body mass.";
         [ffi, ffi_mut] boundinertia: f64;             "enforce minimum body diagonal inertia.";
         [ffi, ffi_mut] settotalmass: f64;             "(deprecated) rescale masses and inertias; <=0: ignore.";
-    ]}
-
-    getter_setter! {[&] with, get, set, [
         [ffi, ffi_mut] inertiafromgeom: MjtInertiaFromGeom [force];  "use geom inertias.";
         [ffi, ffi_mut] conflict: MjtConflict [force];                "conflict resolution for attach.";
         [ffi, ffi_mut] passthrough: MjtPassthrough [force];          "assets left by reference (bitmask).";
@@ -329,11 +326,9 @@ impl MjSpec {
 
         let mut error_buffer = [0; ERROR_BUF_LEN];
         unsafe {
-            let path_str = path.as_ref().to_str()
-                .ok_or(MjEditError::InvalidUtf8Path)?;
-            let path = CString::new(path_str).unwrap();
+            let c_path = path_to_c_string(path.as_ref()).ok_or(MjEditError::InvalidUtf8Path)?;
             let raw_ptr = mj_parseXML(
-                path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi()),
+                c_path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi()),
                 error_buffer.as_mut_ptr(), error_buffer.len() as c_int
             );
 
@@ -395,10 +390,7 @@ impl MjSpec {
         assert_mujoco_version();
         let mut error_buffer = [0; ERROR_BUF_LEN];
         unsafe {
-            let c_filename = CString::new(
-                filename.as_ref().to_str()
-                .ok_or(MjEditError::InvalidUtf8Path)?
-            ).unwrap();
+            let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjEditError::InvalidUtf8Path)?;
             let c_content_type = CString::new(content_type).unwrap();
             let ptr = mj_parse(
                 c_filename.as_ptr(), c_content_type.as_ptr(),
@@ -412,10 +404,7 @@ impl MjSpec {
     /// Handles spec pointer input.
     fn check_spec(spec_ptr: *mut mjSpec, error_buffer: &[c_char]) -> Result<Self, MjEditError> {
         if spec_ptr.is_null() {
-            // SAFETY: error_buffer is zero-initialised and MuJoCo always
-            // NUL-terminates the message it writes into it.
-            let message = unsafe { string_from_c(error_buffer.as_ptr()) };
-            Err(MjEditError::ParseFailed(message))
+            Err(MjEditError::ParseFailed(error_buffer_message(error_buffer)))
         }
         else {
             // SAFETY: spec_ptr is confirmed non-null by the guard above.
@@ -518,22 +507,14 @@ impl MjSpec {
     /// When `filename` contains interior `\0` characters.
     pub fn save_xml<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjEditError> {
         let mut error_buff = [0; ERROR_BUF_LEN];
-        let cname = CString::new(
-            filename.as_ref().to_str()
-            .ok_or(MjEditError::InvalidUtf8Path)?
-        ).unwrap();  // filename is always UTF-8
+        let cname = path_to_c_string(filename.as_ref()).ok_or(MjEditError::InvalidUtf8Path)?;
         let result = unsafe { mj_saveXML(
             self.ffi(), cname.as_ptr(),
             error_buff.as_mut_ptr(), error_buff.len() as i32
         ) };
         match result {
             0 => Ok(()),
-            _ => {
-                // SAFETY: error_buff is zero-initialised and MuJoCo always
-                // NUL-terminates the message it writes into it.
-                let message = unsafe { string_from_c(error_buff.as_ptr()) };
-                Err(MjEditError::SaveFailed(message))
-            }
+            _ => Err(MjEditError::SaveFailed(error_buffer_message(&error_buff))),
         }
     }
 
@@ -562,12 +543,7 @@ impl MjSpec {
         match result {
             0 => Ok(CStr::from_bytes_until_nul(&result_buff).unwrap().to_string_lossy().into_owned()),
             r if r > 0 => Err(MjEditError::XmlBufferTooSmall { required_size: r as usize }),
-            _ => {
-                // SAFETY: error_buff is zero-initialised and MuJoCo always
-                // NUL-terminates the message it writes into it.
-                let message = unsafe { string_from_c(error_buff.as_ptr()) };
-                Err(MjEditError::SaveFailed(message))
-            }
+            _ => Err(MjEditError::SaveFailed(error_buffer_message(&error_buff))),
         }
     }
 
@@ -605,15 +581,7 @@ impl MjSpec {
             self.ffi_mut(),
             vfs.map_or(ptr::null(), |vfs| vfs.ffi())
         ) };
-
-        if n_fused_bodies < 0 {
-            // SAFETY: error is guaranteed (by C code) to be set.
-            return Err(MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) }));
-        }
-
-        // n_fused_bodies is either -1 or >=0, guaranteed by MuJoCo..
-        debug_assert!(n_fused_bodies >= 0, "MuJoCo should return either -1 or >= 0");
-        Ok(n_fused_bodies as u32)
+        self.operation_count(n_fused_bodies)
     }
 
     /// Discard the elements of the spec which are only visual: materials, textures, geoms which
@@ -648,15 +616,7 @@ impl MjSpec {
             self.ffi_mut(),
             vfs.map_or(ptr::null(), |vfs| vfs.ffi())
         ) };
-
-        if n_discarded_visual < 0 {
-            // SAFETY: error is guaranteed (by C code) to be set.
-            return Err(MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) }));
-        }
-
-        // n_discarded_visual is either -1 or >=0, guaranteed by MuJoCo.
-        debug_assert!(n_discarded_visual >= 0, "MuJoCo should return either -1 or >= 0");
-        Ok(n_discarded_visual as u32)
+        self.operation_count(n_discarded_visual)
     }
 
     /// Deduplicates assets such that the first asset's name of its group (textures and meshes) is used,
@@ -673,16 +633,16 @@ impl MjSpec {
     pub fn dedup_assets(&mut self) -> Result<u32, MjEditError> {
         // SAFETY: the ffi pointer is always valid while MjSpec exists and only safe API is used by the user.
         let n_deduped = unsafe { mjs_dedupAssets(self.ffi.as_mut()) };
+        self.operation_count(n_deduped)
+    }
 
-        // Error, set via C++ API.
-        if n_deduped < 0 {
-            // SAFETY: the ffi pointer is always valid as said above. The error is guaranteed to be set in the C++ API.
-            let error = unsafe { read_spec_error(self.ffi.as_ptr()) };
-            return Err(MjEditError::OperationFailed(error))
+    /// Converts the count that a C spec operation returns, treating negative counts is a failure.
+    fn operation_count(&self, count: c_int) -> Result<u32, MjEditError> {
+        if count < 0 {
+            // SAFETY: the spec is live, and MuJoCo records the error of a failed operation in it.
+            return Err(MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) }));
         }
-
-        // SAFETY: n_deduped is guaranteed here to be >= 0.
-        Ok(n_deduped as u32)
+        Ok(count as u32)
     }
 
     /// Encode [`MjSpec`] to `filepath` using an encoder registered for encoding `content_type`.
@@ -760,9 +720,7 @@ pub(crate) fn encode(
 
     // == -1 means error, >= 0 mean the number of bytes written
     if result == -1 {
-        // SAFETY: MuJoCo NUL-terminates the error buffer.
-        let message = unsafe { string_from_c(error_buff.as_ptr()) };
-        return Err(message);
+        return Err(error_buffer_message(&error_buff));
     }
 
     Ok(())
@@ -775,7 +733,34 @@ impl MjSpec {
         numeric, text, tuple, key, mesh, hfield, skin, texture, material, plugin
     }
 
-    find_x_method_direct! { default }
+    /// Obtains an immutable reference to the default with the given `name`.
+    /// # Panics
+    /// When the `name` contains '\0' characters, a panic occurs.
+    pub fn default(&self, name: &str) -> Option<&MjsDefault> {
+        let c_name = CString::new(name).unwrap();
+        // SAFETY: the pointer is either null or valid for the lifetime of self.
+        unsafe { MjsDefault::from_ffi_ptr(mjs_findDefault(self.ffi.as_ptr(), c_name.as_ptr())) }
+    }
+
+    /// Obtains a mutable reference to the default with the given `name`.
+    /// # Panics
+    /// When the `name` contains '\0' characters, a panic occurs.
+    pub fn default_mut(&mut self, name: &str) -> Option<&mut MjsDefault> {
+        let c_name = CString::new(name).unwrap();
+        // SAFETY: as above, and &mut self guarantees exclusive access.
+        unsafe { MjsDefault::from_ffi_ptr_mut(mjs_findDefault(self.ffi.as_ptr(), c_name.as_ptr())) }
+    }
+
+    /// Returns the element of kind `kind` named `name`.
+    /// When not found, null is returned.
+    /// 
+    /// # Panics
+    /// When the `name` contains '\0' characters, a panic occurs.
+    fn find_element(&self, kind: MjtObj, name: &str) -> *mut mjsElement {
+        let c_name = CString::new(name).unwrap();
+        // SAFETY: the spec is live, and c_name outlives the call.
+        unsafe { mjs_findElement(self.ffi.as_ptr(), kind, c_name.as_ptr()) }
+    }
 
     /// Returns an immutable reference to the world body.
     pub fn world_body(&self) -> &MjsBody {
@@ -843,11 +828,6 @@ impl MjSpec {
             [ffi, ffi_mut] memory: MjtSize;          "number of bytes in arena+stack memory.";
             [ffi, ffi_mut] nuserdata: i32;                   "number of mjtNums in userdata.";
             [ffi, ffi_mut] nkey: i32;                                  "number of keyframes.";
-        ]
-    }
-
-    getter_setter! {
-        get, set, [
             [ffi, ffi_mut] nuser_body: i32     { check_nuser, "[`MjEditError::InvalidParameter`] when the count is below -1" } => MjEditError;     "number of mjtNums in body_user.";
             [ffi, ffi_mut] nuser_jnt: i32      { check_nuser, "[`MjEditError::InvalidParameter`] when the count is below -1" } => MjEditError;      "number of mjtNums in jnt_user.";
             [ffi, ffi_mut] nuser_geom: i32     { check_nuser, "[`MjEditError::InvalidParameter`] when the count is below -1" } => MjEditError;     "number of mjtNums in geom_user.";
@@ -932,77 +912,58 @@ impl MjSpec {
     }
 }
 
-/// Mutable iterator over items in [`MjSpec`].
-#[derive(Debug)]
-pub struct MjsSpecItemIterMut<'a, T> {
-    /// Raw pointer to the spec; a borrow would alias the handles that the iterator yields.
-    ffi_ptr: *mut mjSpec,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *mut mjsElement,
-    item_type: PhantomData<&'a mut T>
-}
-
-/// Immutable iterator over items in [`MjSpec`].
-#[derive(Debug, Clone)]
-pub struct MjsSpecItemIter<'a, T> {
-    ffi_ptr: *const mjSpec,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *mut mjsElement,
-    item_type: PhantomData<&'a T>
-}
-
-impl<'a, T: SpecObject> MjsSpecItemIterMut<'a, T> {
-    fn new(root: &'a mut MjSpec) -> Self {
-        let last = unsafe { mjs_firstElement(root.ffi.as_ptr(), T::OBJ_TYPE) };
-        Self { ffi_ptr: root.ffi.as_ptr(), last, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject> MjsSpecItemIter<'a, T> {
-    fn new(root: &'a MjSpec) -> Self {
-        // SAFETY: mjs_firstElement takes a *const mjSpec; the borrow of root keeps the spec
-        // alive for the call.
-        let last = unsafe { mjs_firstElement(root.ffi.as_ptr(), T::OBJ_TYPE) };
-        Self { ffi_ptr: root.ffi.as_ptr(), last, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> Iterator for MjsSpecItemIterMut<'a, T> {
-    type Item = &'a mut T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
+/// Declares an iterator over the items of `$root` that the C pair `$first`/`$next` walks.
+macro_rules! item_iterator {
+    ($(#[$meta:meta])* $name:ident [$($mutability:tt)?] $as_reference:ident,
+     $root:ident <= $raw:ident, $first:ident, $next:ident $(, $recurse:ident)?) => {
+        $(#[$meta])*
+        pub struct $name<'a, T> {
+            /// Raw pointer to the root; a borrow would alias the handles that the iterator yields.
+            ffi_ptr: *const $raw,
+            /// Element that the next `next` yields. Null marks the end of the iteration.
+            last: *mut mjsElement,
+            $($recurse: bool,)?
+            item_type: PhantomData<&'a $($mutability)? T>
         }
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last).as_mut();
-            // Use as_ptr() instead of ffi_mut() to avoid creating &mut mjSpec,
-            // which would alias with previously yielded &mut items.
-            self.last = mjs_nextElement(self.ffi_ptr, self.last);
-            out
+
+        impl<'a, T: SpecObject> $name<'a, T> {
+            fn new(root: &'a $($mutability)? $root $(, $recurse: bool)?) -> Self {
+                let ffi_ptr = ptr::from_ref(root.ffi());
+                // SAFETY: root is a valid pointer for the duration of the call.
+                let last = unsafe { $first(ffi_ptr, T::OBJ_TYPE $(, $recurse.into())?) };
+                Self { ffi_ptr, last, $($recurse,)? item_type: PhantomData }
+            }
         }
-    }
+
+        impl<'a, T: SpecObject + 'a> Iterator for $name<'a, T> {
+            type Item = &'a $($mutability)? T;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                if self.last.is_null() {
+                    return None;
+                }
+                // SAFETY: the pointers are valid for the lifetime 'a, and each element is returned only once.
+                unsafe {
+                    let out = T::from_element_as_ptr_mut(self.last).$as_reference();
+                    self.last = $next(self.ffi_ptr, self.last $(, self.$recurse.into())?);
+                    out
+                }
+            }
+        }
+
+        impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for $name<'a, T> {}
+    };
 }
 
-impl<'a, T: SpecObject + 'a> Iterator for MjsSpecItemIter<'a, T> {
-    type Item = &'a T;
+item_iterator!(
+    /// Mutable iterator over items in [`MjSpec`].
+    #[derive(Debug)]
+    MjsSpecItemIterMut [mut] as_mut, MjSpec <= mjSpec, mjs_firstElement, mjs_nextElement);
 
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
-        }
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last).as_ref();
-            // SAFETY: mjs_nextElement takes *const pointers; ffi_ptr and last stay valid while
-            // the iterator borrows the spec.
-            self.last = mjs_nextElement(self.ffi_ptr, self.last);
-            out
-        }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsSpecItemIterMut<'a, T> {}
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsSpecItemIter<'a, T> {}
+item_iterator!(
+    /// Immutable iterator over items in [`MjSpec`].
+    #[derive(Debug, Clone)]
+    MjsSpecItemIter [] as_ref, MjSpec <= mjSpec, mjs_firstElement, mjs_nextElement);
 
 /// Iterator methods.
 impl MjSpec {
@@ -1134,15 +1095,10 @@ impl<Capability> MjsJoint<Capability> {
         [ffi, ffi_mut] margin: f64;                  "margin value for joint limit detection.";
         [ffi, ffi_mut] armature: f64;                "armature inertia (mass for slider).";
         [ffi, ffi_mut] frictionloss: f64;            "friction loss.";
+        [ffi, ffi_mut] align: MjtAlignFree [force];       "align free joint with body com (mjtAlignFree).";
+        [ffi, ffi_mut] limited: MjtLimited [force];       "does joint have limits (mjtLimited).";
+        [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "are actuator forces on joint limited (mjtLimited).";
     ]);
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] align: MjtAlignFree [force];       "align free joint with body com (mjtAlignFree).";
-            [ffi, ffi_mut] limited: MjtLimited [force];       "does joint have limits (mjtLimited).";
-            [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "are actuator forces on joint limited (mjtLimited).";
-        ]
-    }
 
     getter_setter! {
         [&] with, get, set, [
@@ -1352,20 +1308,10 @@ impl<Capability> MjsActuator<Capability> {
         [ffi, ffi_mut] interp: i32;                   "interpolation order (0=ZOH, 1=linear, 2=cubic).";
         [ffi, ffi_mut] delay: f64;                    "delay time in seconds; 0: no delay.";
         [ffi, ffi_mut] ctrlspec: i32;                 "input signature, scoped by gaintype; 0: type default.";
+        [ffi, ffi_mut] ctrllimited: MjtLimited [force];  "are control limits defined.";
+        [ffi, ffi_mut] forcelimited: MjtLimited [force]; "are force limits defined.";
+        [ffi, ffi_mut] actlimited: MjtLimited [force];   "are activation limits defined.";
     ]);
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] ctrllimited: MjtLimited [force];        "are control limits defined.";
-            [ffi, ffi_mut] forcelimited: MjtLimited [force];       "are force limits defined.";
-        ]
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] actlimited: MjtLimited [force];         "are activation limits defined.";
-        ]
-    }
 
     getter_setter! {
         [&] with, get, set, [
@@ -1815,6 +1761,8 @@ impl<Capability> MjsFlex<Capability> {
             [ffi, ffi_mut] elastic2d: i32;          "2D passive forces; 0: none, 1: bending, 2: stretching, 3: both.";
             [ffi, ffi_mut] order: i32;              "interpolation order (1: trilinear, 2: quadratic).";
             [ffi, ffi_mut] elastic3d: i32;          "experimental 3D material (mjSpec only); 0: Saint Venant-Kirchhoff, 1: Stable Neo-Hookean.";
+            [ffi, ffi_mut] selfcollide: MjtFlexSelf [force]; "mode for flex self collision.";
+            [ffi, ffi_mut] section: MjtFlexSection [force];  "1D cross-section.";
         ]
     }
 
@@ -1822,13 +1770,6 @@ impl<Capability> MjsFlex<Capability> {
         [&] with, get, set, [
             [ffi, ffi_mut] flatskin: bool;       "render flex skin with flat shading.";
             [ffi, ffi_mut] ipc: bool;            "whether IPC is enabled for this flex.";
-        ]        
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] selfcollide: MjtFlexSelf [force];        "mode for flex self collision.";
-            [ffi, ffi_mut] section: MjtFlexSection [force];         "1D cross-section.";
         ]
     }
 
@@ -1946,14 +1887,9 @@ impl<Capability> MjsTendon<Capability> {
         [ffi, ffi_mut] armature: f64;      "inertia associated with tendon velocity.";
         [ffi, ffi_mut] margin: f64;        "margin value for tendon limit detection.";
         [ffi, ffi_mut] width: f64;         "width for rendering.";
+        [ffi, ffi_mut] limited: MjtLimited [force];       "does tendon have limits.";
+        [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "does tendon have actuator force limits.";
     ]}
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] limited: MjtLimited [force];       "does tendon have limits.";
-            [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "does tendon have actuator force limits."
-        ]
-    }
 
     userdata_method!(f64);
     string_set_get_with! {[&]
@@ -2350,21 +2286,12 @@ impl<Capability> MjsTexture<Capability> {
             [ffi, ffi_mut] random: f64;                  "probability of random dots.";
             [ffi, ffi_mut] width: i32;                   "width in pixels.";
             [ffi, ffi_mut] height: i32;                  "height in pixels (square for cube and skybox).";
-        ]
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] nchannel: i32; "number of channels.";
-        ]
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
+            [ffi, ffi_mut] nchannel: i32;                "number of channels.";
             [ffi, ffi_mut] type_ + _: MjtTexture [force];        "texture type.";
             [ffi, ffi_mut] colorspace: MjtColorSpace [force];    "colorspace.";
             [ffi, ffi_mut] builtin: MjtBuiltin [force];          "builtin type.";
             [ffi, ffi_mut] mark: MjtMark [force];                "mark type.";
+            [ffi, ffi_mut] embed: MjtEmbed [force];              "pixels in the model, or the file by reference.";
         ]
     }
 
@@ -2375,10 +2302,6 @@ impl<Capability> MjsTexture<Capability> {
     getter_setter! {[&] with, get, set, [
         [ffi, ffi_mut] hflip: bool;    "horizontal flip.";
         [ffi, ffi_mut] vflip: bool;    "vertical flip.";
-    ]}
-
-    getter_setter! {[&] with, get, set, [
-        [ffi, ffi_mut] embed: MjtEmbed [force];    "pixels in the model, or the file by reference.";
     ]}
 
     /// Sets texture `data`.
@@ -2738,26 +2661,10 @@ impl MjsBody {
         let quat_ptr = config.quat.as_ref().map_or(ptr::null(), |a| a as *const [f64; 4]);
         let origin_ptr = config.origin.as_ref().map_or(ptr::null(), |a| a as *const [f64; 3]);
 
-        let default = config.default_class.map(|name| {
-            let c_name = CString::new(name).unwrap();  // we won't handle nulls inside strings.
-            // SAFETY: While MjsBody exists, the spec is always valid (ensured by borrowed checker),
-            //         the C name is checked for NULL errors inside CString.
-            let default = unsafe { mjs_findDefault(
-                self.owning_spec(),
-                c_name.as_ptr()
-            ) };
-
-            if default.is_null() {
-                return Err(MjEditError::NotFound);
-            }
-
-            // SAFETY: the output pointer is valid as long as the spec exists, which is always
-            //         during call to this method (try_add_flexcomp).
-            Ok(default as *const _)
-        });
-
-        // Switch Option<Result> to Result<Option> and return errors.
-        let default = default.transpose()?;
+        // SAFETY: the body belongs to a live spec, which outlives this call.
+        let default = config.default_class
+            .map(|name| unsafe { find_default(self.owning_spec(), name) })
+            .transpose()?;
 
         // SAFETY: every pointer below is either null, which mjs_makeFlex reads as "use the
         // default", or borrows a local that outlives the call. MuJoCo retains no pointer of its own.
@@ -2871,89 +2778,15 @@ impl MjsBody {
     userdata_method!(f64);
 }
 
-/// Mutable iterator over items in [`MjsBody`].
-#[derive(Debug)]
-pub struct MjsBodyItemIterMut<'a, T> {
-    /// Raw pointer to the body; a borrow would alias the handles that the iterator yields.
-    ffi_ptr: *mut mjsBody,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *mut mjsElement,
-    recurse: bool,
-    item_type: PhantomData<&'a mut T>
-}
+item_iterator!(
+    /// Mutable iterator over items in [`MjsBody`].
+    #[derive(Debug)]
+    MjsBodyItemIterMut [mut] as_mut, MjsBody <= mjsBody, mjs_firstChild, mjs_nextChild, recurse);
 
-impl<'a, T: SpecObject> MjsBodyItemIterMut<'a, T> {
-    fn new(root: &'a mut MjsBody, recurse: bool) -> Self {
-        // SAFETY: the iterator walks the children of the body and never exchanges its contents.
-        let ffi_ptr = unsafe { root.ffi_mut() } as *mut mjsBody;
-        let last = unsafe { mjs_firstChild(ffi_ptr, T::OBJ_TYPE, recurse.into()) };
-        Self { ffi_ptr, last, recurse, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> Iterator for MjsBodyItemIterMut<'a, T> {
-    type Item = &'a mut T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
-        }
-
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last).as_mut();
-            self.last = mjs_nextChild(self.ffi_ptr, self.last, self.recurse.into());
-            out
-        }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsBodyItemIterMut<'a, T> {}
-
-/// Immutable iterator over items in [`MjsBody`].
-#[derive(Debug, Clone)]
-pub struct MjsBodyItemIter<'a, T> {
-    ffi_ptr: *const mjsBody,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *const mjsElement,
-    recurse: bool,
-    item_type: PhantomData<&'a T>
-}
-
-
-impl<'a, T: SpecObject> MjsBodyItemIter<'a, T> {
-    fn new(root: &'a MjsBody, recurse: bool) -> Self {
-        let ffi_ptr = root.ffi() as *const mjsBody;
-        // SAFETY: mjs_firstChild takes a *const mjsBody; the borrow of root keeps the body
-        // alive for the call.
-        let last = unsafe {
-            mjs_firstChild(
-                ffi_ptr,
-                T::OBJ_TYPE,
-                recurse.into()
-            )
-        };
-        Self { ffi_ptr, last, recurse, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> Iterator for MjsBodyItemIter<'a, T> {
-    type Item = &'a T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
-        }
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last as *mut _).as_ref();
-            // SAFETY: mjs_nextChild takes *const pointers; ffi_ptr and last stay valid while
-            // the iterator borrows the body.
-            self.last = mjs_nextChild(self.ffi_ptr, self.last, self.recurse.into());
-            out
-        }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsBodyItemIter<'a, T> {}
+item_iterator!(
+    /// Immutable iterator over items in [`MjsBody`].
+    #[derive(Debug, Clone)]
+    MjsBodyItemIter [] as_ref, MjsBody <= mjsBody, mjs_firstChild, mjs_nextChild, recurse);
 
 /// Iterator methods.
 impl MjsBody {

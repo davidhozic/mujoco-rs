@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use egui_winit::egui;
 use egui::RichText;
 
-use crate::viewer::ui::widget_extras::{name_scalar_row, name_array_row};
-use crate::viewer::ui::{HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH};
+use crate::viewer::ui::widget_extras::{name_scalar_row, name_array_row, name_combo_row};
+use crate::viewer::ui::{HEADING_FONT, MAIN_FONT};
 use crate::mujoco_c::{mjNGROUP, mjMINIMP, mjMAXIMP, mjMINMU};
 use crate::wrappers::mj_model::{MjtDisableBit, MjtEnableBit};
 use crate::util::{LockUnpoison, ThreeWayMerge};
@@ -116,91 +116,12 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
 
         // Physics solver and method selectors (top level)
         egui::Grid::new("physics_enum_grid").num_columns(2).show(ui, |ui| {
-            ui.label(RichText::new("Integrator").font(MAIN_FONT));
-            let combo_width = ui.available_width().min(MAX_SPAN_WIDTH);
-
-            let current_integrator = INTEGRATOR_MAP.get(options.integrator as usize).copied().unwrap_or("Unknown");
-            let mut integrator_idx = options.integrator as usize;
-            egui::ComboBox::from_id_salt("integrator_combo")
-                .selected_text(current_integrator)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, integrator_name) in INTEGRATOR_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut integrator_idx, i, *integrator_name);
-                    }
-                });
-            options.integrator = integrator_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Cone").font(MAIN_FONT));
-            let current_cone = CONE_MAP.get(options.cone as usize).copied().unwrap_or("Unknown");
-            let mut cone_idx = options.cone as usize;
-            egui::ComboBox::from_id_salt("cone_combo")
-                .selected_text(current_cone)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, cone_name) in CONE_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut cone_idx, i, *cone_name);
-                    }
-                });
-            options.cone = cone_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Jacobian").font(MAIN_FONT));
-            let current_jacobian = JACOBIAN_MAP.get(options.jacobian as usize).copied().unwrap_or("Unknown");
-            let mut jacobian_idx = options.jacobian as usize;
-            egui::ComboBox::from_id_salt("jacobian_combo")
-                .selected_text(current_jacobian)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, jacobian_name) in JACOBIAN_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut jacobian_idx, i, *jacobian_name);
-                    }
-                });
-            options.jacobian = jacobian_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Solver").font(MAIN_FONT));
-            let current_solver = SOLVER_MAP.get(options.solver as usize).copied().unwrap_or("Unknown");
-            let mut solver_idx = options.solver as usize;
-            egui::ComboBox::from_id_salt("solver_combo")
-                .selected_text(current_solver)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, solver_name) in SOLVER_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut solver_idx, i, *solver_name);
-                    }
-                });
-            options.solver = solver_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Friction mix").font(MAIN_FONT));
-            let current_fricmix = FRICMIX_MAP.get(options.fricmix as usize).copied().unwrap_or("Unknown");
-            let mut fricmix_idx = options.fricmix as usize;
-            egui::ComboBox::from_id_salt("fricmix_combo")
-                .selected_text(current_fricmix)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, fricmix_name) in FRICMIX_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut fricmix_idx, i, *fricmix_name);
-                    }
-                });
-            options.fricmix = fricmix_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Solver mix").font(MAIN_FONT));
-            let current_solmix = SOLMIX_MAP.get(options.solmix as usize).copied().unwrap_or("Unknown");
-            let mut solmix_idx = options.solmix as usize;
-            egui::ComboBox::from_id_salt("solmix_combo")
-                .selected_text(current_solmix)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, solmix_name) in SOLMIX_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut solmix_idx, i, *solmix_name);
-                    }
-                });
-            options.solmix = solmix_idx as i32;
-            ui.end_row();
+            name_combo_row(ui, "Integrator",   "integrator_combo", &mut options.integrator, &INTEGRATOR_MAP);
+            name_combo_row(ui, "Cone",         "cone_combo",       &mut options.cone,       &CONE_MAP);
+            name_combo_row(ui, "Jacobian",     "jacobian_combo",   &mut options.jacobian,   &JACOBIAN_MAP);
+            name_combo_row(ui, "Solver",       "solver_combo",     &mut options.solver,     &SOLVER_MAP);
+            name_combo_row(ui, "Friction mix", "fricmix_combo",    &mut options.fricmix,    &FRICMIX_MAP);
+            name_combo_row(ui, "Solver mix",   "solmix_combo",     &mut options.solmix,     &SOLMIX_MAP);
         });
 
         ui.collapsing(RichText::new("Algorithm parameters").font(MAIN_FONT), |ui| {

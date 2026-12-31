@@ -1,9 +1,9 @@
 //! MuJoCo's auxiliary structs.
-use std::ffi::{c_void, CString};
-use std::mem::MaybeUninit;
+use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
 
+use crate::util::{default_from_c, path_to_c_string};
 use crate::error::MjVfsError;
 use crate::mujoco_c::*;
 
@@ -13,17 +13,7 @@ use crate::mujoco_c::*;
 ***********************************************************************************************************************/
 /// Visual properties of the model (headlight, rgba defaults, scale, etc.).
 pub type MjVisual = mjVisual;
-impl Default for MjVisual {
-    fn default() -> Self {
-        // SAFETY: mj_defaultVisual initializes all fields of an uninitialized mjVisual to valid
-        // defaults; the pointer from MaybeUninit is properly aligned and writable.
-        unsafe {
-            let mut s = MaybeUninit::uninit();
-            mj_defaultVisual(s.as_mut_ptr());
-            s.assume_init()
-        }
-    }
-}
+default_from_c!(MjVisual, mj_defaultVisual);
 
 /***********************************************************************************************************************
 ** MjStatistic
@@ -63,17 +53,7 @@ pub type MjpResourceProvider = mjpResourceProvider;
 ***********************************************************************************************************************/
 /// Options for the length-range computation of actuator length ranges.
 pub type MjLROpt = mjLROpt;
-impl Default for MjLROpt {
-    fn default() -> Self {
-        // SAFETY: mj_defaultLROpt initializes all fields of an uninitialized mjLROpt to valid
-        // defaults; the pointer from MaybeUninit is properly aligned and writable.
-        unsafe {
-            let mut s = MaybeUninit::uninit();
-            mj_defaultLROpt(s.as_mut_ptr());
-            s.assume_init()
-        }
-    }
-}
+default_from_c!(MjLROpt, mj_defaultLROpt);
 
 /***********************************************************************************************************************
 ** MjVfs
@@ -106,12 +86,8 @@ impl MjVfs {
     /// # Panics
     /// When `directory` or `filename` contain interior `\0` characters.
     pub fn add_file_from<T: AsRef<Path>, U: AsRef<Path>>(&mut self, directory: T, filename: U) -> Result<(), MjVfsError> {
-        let c_directory = CString::new(
-            directory.as_ref().to_str().ok_or(MjVfsError::InvalidUtf8Path)?
-        ).unwrap();
-        let c_filename = CString::new(
-            filename.as_ref().to_str().ok_or(MjVfsError::InvalidUtf8Path)?
-        ).unwrap();
+        let c_directory = path_to_c_string(directory.as_ref()).ok_or(MjVfsError::InvalidUtf8Path)?;
+        let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjVfsError::InvalidUtf8Path)?;
         Self::handle_add_result(
             unsafe {
             mj_addFileVFS(
@@ -132,9 +108,7 @@ impl MjVfs {
     /// # Panics
     /// When `filename` contains interior `\0` characters.
     pub fn add_file<T: AsRef<Path>>(&mut self, filename: T) -> Result<(), MjVfsError> {
-        let c_filename = CString::new(
-            filename.as_ref().to_str().ok_or(MjVfsError::InvalidUtf8Path)?
-        ).unwrap();
+        let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjVfsError::InvalidUtf8Path)?;
         Self::handle_add_result(unsafe {
             mj_addFileVFS(
                 self.ffi_mut(),
@@ -154,9 +128,7 @@ impl MjVfs {
     /// # Panics
     /// When the `filename` contains interior `\0` characters.
     pub fn add_from_buffer<T: AsRef<Path>>(&mut self, filename: T, buffer: &[u8]) -> Result<(), MjVfsError> {
-        let c_filename = CString::new(
-            filename.as_ref().to_str().ok_or(MjVfsError::InvalidUtf8Path)?
-        ).unwrap();
+        let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjVfsError::InvalidUtf8Path)?;
         let nbuffer = i32::try_from(buffer.len()).map_err(|_| MjVfsError::BufferTooLarge)?;
         Self::handle_add_result(unsafe {
             mj_addBufferVFS(
@@ -175,9 +147,7 @@ impl MjVfs {
     /// # Panics
     /// When the `filename` contains interior `\0` characters.
     pub fn delete_file<T: AsRef<Path>>(&mut self, filename: T) -> Result<(), MjVfsError> {
-        let c_filename = CString::new(
-            filename.as_ref().to_str().ok_or(MjVfsError::InvalidUtf8Path)?
-        ).unwrap();
+        let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjVfsError::InvalidUtf8Path)?;
         unsafe {
             Self::handle_remove_result(
                 mj_deleteFileVFS(self.ffi_mut(), c_filename.as_ptr())
@@ -204,17 +174,9 @@ impl MjVfs {
     /// # Panics
     /// When `name` or `directory` contain path with null elements.
     pub fn contains_file_in(&mut self, directory: impl AsRef<Path>, name: impl AsRef<Path>) -> bool {
-        let c_name = if let Some(name) = name.as_ref().to_str() {
-            CString::new(name).unwrap()
-        } else {
-            return false;
-        };
+        let Some(c_name) = path_to_c_string(name.as_ref()) else { return false };
 
-        let directory = if let Some(directory) = directory.as_ref().to_str() {
-            CString::new(directory).unwrap()
-        } else {
-            return false
-        }; 
+        let Some(directory) = path_to_c_string(directory.as_ref()) else { return false };
 
         // SAFETY: ffi_mut hands out the mjVFS this wrapper owns, and mj_containsFileVFS only reads
         // it to reach the VFS object behind impl_.
@@ -244,11 +206,7 @@ impl MjVfs {
     /// # Panics
     /// When `name` contains path with null elements.
     pub fn contains_file<T: AsRef<Path>>(&mut self, name: T) -> bool {
-        let c_name = if let Some(name) = name.as_ref().to_str() {
-            CString::new(name).unwrap()
-        } else {
-            return false;
-        };
+        let Some(c_name) = path_to_c_string(name.as_ref()) else { return false };
 
         // SAFETY: ffi_mut hands out the mjVFS this wrapper owns, and mj_containsFileVFS only reads
         // it to reach the VFS object behind impl_.
@@ -268,11 +226,7 @@ impl MjVfs {
     /// # Panics
     /// When `name` contains path with null elements.
     pub fn contains_buffer<T: AsRef<Path>>(&mut self, name: T) -> bool {
-        let c_name = if let Some(name) = name.as_ref().to_str() {
-            CString::new(name).unwrap()
-        } else {
-            return false;
-        };
+        let Some(c_name) = path_to_c_string(name.as_ref()) else { return false };
 
         // SAFETY: ffi_mut hands out the mjVFS this wrapper owns, and mj_containsBufferVFS only
         // reads it to reach the VFS object behind impl_.

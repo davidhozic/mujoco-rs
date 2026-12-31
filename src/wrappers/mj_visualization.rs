@@ -10,13 +10,14 @@ use super::mj_model::{MjModel, MjModelLayout, MjtGeom, MjtObj};
 use super::mj_model::traits::ModelType;
 use super::mj_data::MjData;
 use crate::{array_slice_dyn, c_str_as_str_method};
+use crate::util::default_from_c;
 use crate::util::checked_c_len;
 use crate::error::MjSceneError;
 use crate::getter_setter;
 use crate::mujoco_c::*;
 
 /// Result of a mouse-based selection query via [`MjvScene::find_selection`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneSelection {
     /// Selected body id, or `None` if nothing was selected.
     pub body_id: Option<usize>,
@@ -28,18 +29,6 @@ pub struct SceneSelection {
     pub skin_id: Option<usize>,
     /// 3D world coordinates of the selection point; `[0.0; 3]` when nothing was selected.
     pub point: [MjtNum; 3],
-}
-
-impl Default for SceneSelection {
-    fn default() -> Self {
-        Self {
-            body_id: None,
-            geom_id: None,
-            flex_id: None,
-            skin_id: None,
-            point: [0.0; 3],
-        }
-    }
 }
 
 /* Types */
@@ -102,17 +91,7 @@ pub type MjtStereo = mjtStereo;
 ***********************************************************************************************************************/
 /// Mouse perturbation state (selected body/flex/skin, interaction mode, reference position/orientation, local position).
 pub type MjvPerturb = mjvPerturb;
-impl Default for MjvPerturb {
-    fn default() -> Self {
-        // SAFETY: mjv_defaultPerturb initializes all fields to valid defaults;
-        // the MaybeUninit pointer is valid and aligned.
-        unsafe {
-            let mut pert = MaybeUninit::uninit();
-            mjv_defaultPerturb(pert.as_mut_ptr());
-            pert.assume_init()
-        }
-    }
-}
+default_from_c!(MjvPerturb, mjv_defaultPerturb);
 
 impl MjvPerturb {
     /// Initializes the perturbation state for mouse interaction of the given `type_`.
@@ -376,17 +355,7 @@ impl MjvCamera {
     }
 }
 
-impl Default for MjvCamera {
-    fn default() -> Self {
-        // SAFETY: mjv_defaultCamera initializes all fields to valid defaults;
-        // the MaybeUninit pointer is valid and aligned.
-        unsafe {
-            let mut c = MaybeUninit::uninit();
-            mjv_defaultCamera(c.as_mut_ptr());
-            c.assume_init()
-        }
-    }
-}
+default_from_c!(MjvCamera, mjv_defaultCamera);
 
 /***********************************************************************************************************************
 ** mjvGLCamera
@@ -484,17 +453,7 @@ pub type MjvLight = mjvLight;
 ***********************************************************************************************************************/
 /// Visualization rendering options (flags, label types, frame display, etc.).
 pub type MjvOption = mjvOption;
-impl Default for MjvOption {
-    fn default() -> Self {
-        let mut opt = MaybeUninit::uninit();
-        // SAFETY: mjv_defaultOption initializes all fields to valid defaults;
-        // the MaybeUninit pointer is valid and aligned.
-        unsafe {
-            mjv_defaultOption(opt.as_mut_ptr());
-            opt.assume_init()
-        }
-    }
-}
+default_from_c!(MjvOption, mjv_defaultOption);
 
 /***********************************************************************************************************************
 ** MjvFigure
