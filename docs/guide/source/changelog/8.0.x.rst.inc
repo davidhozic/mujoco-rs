@@ -103,6 +103,7 @@
   - ``try_clone`` of :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel` and
     :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData`.
 
+- Removed the deprecated Cargo feature ``auto-download-mujoco``. Use ``download-dynamic-mujoco`` instead.
 - Removed unreachable error variants that MuJoCo-rs no longer ever returned:
 
   - ``LoadFailed`` and ``Unknown`` of :docs-rs:`~~mujoco_rs::error::<enum>MjVfsError`;

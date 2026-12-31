@@ -265,13 +265,6 @@ fn main() {
         return;
     }
 
-    // Deprecated
-    #[cfg(feature = "auto-download-mujoco")]
-    println!(
-        "cargo::warning=Cargo feature 'auto-download-mujoco' has been replaced with \
-        'download-dynamic-mujoco' for dynamic linking."
-    );
-
     // Incompatible features
     #[cfg(all(feature = "download-dynamic-mujoco", feature = "download-static-mujoco"))]
     compile_error!("cannot have both dynamic and static MuJoCo library downloads enabled, pick one!");

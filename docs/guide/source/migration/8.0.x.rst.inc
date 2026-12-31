@@ -224,6 +224,19 @@ Removed deprecated methods and error variants
     body.add_frame().with_name("frame");
     body.add_geom().with_size([0.1; 3]).with_frame("frame").unwrap();
 
+Removed Cargo feature ``auto-download-mujoco``
+----------------------------------------------
+
+The deprecated Cargo feature ``auto-download-mujoco`` has been removed. Use ``download-dynamic-mujoco`` instead.
+
+.. code-block:: toml
+
+    # Before
+    mujoco-rs = { version = "7.2.1", features = ["auto-download-mujoco"] }
+
+    # After
+    mujoco-rs = { version = "8.0.0", features = ["download-dynamic-mujoco"] }
+
 Overlay text errors
 -------------------
 
