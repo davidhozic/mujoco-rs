@@ -1,8 +1,8 @@
-//! Example on how to use the Rust-native viewer ([`MjViewer`]) in a multi-threaded fashion.
+//! Example on how to use the Rust-native viewer ([`Viewer`]) in a multi-threaded fashion.
 //! By that we mean rendering can be done on the main thread, and the physics on another.
 use std::time::Instant;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 
 use env_logger::Env;
@@ -19,7 +19,7 @@ fn main() {
     let mut data = MjData::new(model);
 
     // Create the viewer, bound to the model.
-    let mut viewer = MjViewer::builder()
+    let mut viewer = Viewer::builder()
         .max_user_geoms(100)
         .vsync(true)  // let the viewer select the appropriate refresh rate.
         .build_passive(data.model())

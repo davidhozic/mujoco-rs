@@ -16,7 +16,7 @@ use egui_winit::winit::window::Window;
 use egui_winit::egui;
 
 use crate::wrappers::mj_visualization::{MjvOption, MjvCamera, MjvScene};
-use crate::viewer::{ViewerSharedState, ViewerStatusBit, MjViewerError};
+use crate::viewer::{ViewerSharedState, ViewerStatusBit, ViewerError};
 use crate::wrappers::mj_model::{MjModel, MjtObjBase};
 
 use windows::sensor::SensorDisplayInfo;
@@ -101,7 +101,7 @@ pub(crate) struct ViewerUI {
 
 impl ViewerUI {
     /// Create a new [`ViewerUI`] instance for the specific winit window.
-    pub(crate) fn new(model: &MjModel, window: &Window, gl: &Arc<glow::Context>) -> Result<Self, MjViewerError> {
+    pub(crate) fn new(model: &MjModel, window: &Window, gl: &Arc<glow::Context>) -> Result<Self, ViewerError> {
         let egui_ctx = egui::Context::default();
         let viewport_id = egui_ctx.viewport_id();
 
@@ -115,7 +115,7 @@ impl ViewerUI {
             "",
             None,
             false
-        ).map_err(|e| MjViewerError::PainterInitError(e.to_string()))?;
+        ).map_err(|e| ViewerError::PainterInitError(e.to_string()))?;
 
         let mut viewer_ui = Self {
             egui_ctx, state, painter, gl: gl.clone(), events: VecDeque::new(),
@@ -437,7 +437,7 @@ impl Drop for ViewerUI {
     }
 }
 
-/// Implement an empty shell to support use in [`MjViewer`](super::MjViewer).
+/// Implement an empty shell to support use in [`Viewer`](super::Viewer).
 impl Debug for ViewerUI {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ViewerUI {{ .. }}")

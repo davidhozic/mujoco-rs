@@ -28,7 +28,7 @@
   - |mjr_context|: ``read_pixels``
   - :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvFigure`:
     ``push``, ``set_at``
-  - :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`:
+  - :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`:
     ``set_font_scale`` now returns ``Result<(), RendererError>``;
     ``with_font_scale`` now returns ``Result<Self, RendererError>``.
 
@@ -63,22 +63,23 @@
 
 *MjRenderer is no longer generic*
 
-- :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` and :docs-rs:`~mujoco_rs::renderer::<struct>MjRendererBuilder`
+- :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>` and :docs-rs:`MjRendererBuilder
+  <mujoco_rs::renderer::<struct>RendererBuilder>`
   are no longer generic over ``M``.
   Remove the ``<M>`` type parameter from all usage sites.
 
-  - :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data` and
-    :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>new`
+  - :docs-rs:`MjRenderer::sync_data <mujoco_rs::renderer::<struct>Renderer::<method>sync_data>` and
+    :docs-rs:`MjRenderer::new <mujoco_rs::renderer::<struct>Renderer::<method>new>`
     retain ``<M: Deref<Target = MjModel>>`` as **method-level** generics;
     call sites are unchanged.
-  - :docs-rs:`~mujoco_rs::renderer::<struct>MjRendererBuilder` no longer requires
+  - :docs-rs:`MjRendererBuilder <mujoco_rs::renderer::<struct>RendererBuilder>` no longer requires
     ``M: Clone``; any ``M: Deref<Target = MjModel>`` is accepted.
   - ``sync`` is deprecated; use ``sync_data`` + ``render`` instead.
 
 *MjViewer, MjViewerBuilder, ViewerSharedState are no longer generic*
 
-- :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`,
-  :docs-rs:`~mujoco_rs::viewer::<struct>MjViewerBuilder`, and
+- :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`,
+  :docs-rs:`MjViewerBuilder <mujoco_rs::viewer::<struct>ViewerBuilder>`, and
   :docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState`
   are no longer generic over ``M``. Remove the ``<M>`` type parameter from all
   usage sites.
@@ -95,10 +96,10 @@
 
 *Viewer and renderer sync model automatically*
 
-- :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data` /
+- :docs-rs:`MjViewer::sync_data <mujoco_rs::viewer::<struct>Viewer::<method>sync_data>` /
   :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>sync_data`
   and
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data`
+  :docs-rs:`MjRenderer::sync_data <mujoco_rs::renderer::<struct>Renderer::<method>sync_data>`
   now detect when ``data`` was created from a **different** model than the
   viewer/renderer was initialized with. Instead of panicking or returning an
   error, both automatically recreate the scene(s) for the new model and update
@@ -106,10 +107,10 @@
 
 *Separate renderer sync and render*
 
-- :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`: new
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data` method
+- :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`: new
+  :docs-rs:`MjRenderer::sync_data <mujoco_rs::renderer::<struct>Renderer::<method>sync_data>` method
   updates the scene without rendering. Call
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>render` separately
+  :docs-rs:`MjRenderer::render <mujoco_rs::renderer::<struct>Renderer::<method>render>` separately
   afterwards. This replaces the combined ``sync`` method, which is now deprecated.
 
 *MuJoCo upgrade*
@@ -273,7 +274,7 @@ gained new variants. See `Error handling`_ below for the full method list.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvGeom::<method>set_label`
   now returns ``Result<(), MjSceneError>``.
 
-- :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>render` now returns
+- :docs-rs:`MjViewer::render <mujoco_rs::viewer::<struct>Viewer::<method>render>` now returns
   ``Result<(), MjViewerError>``.
 
 - |mj_model|: ``print`` / ``print_formatted`` now accept ``AsRef<Path>`` and return
@@ -455,12 +456,12 @@ New error types in :docs-rs:`~mujoco_rs::error`
      - ``try_create_geom`` :sup:`new`, ``set_label``, ``add_aux``, ``set_aux``,
        ``push``, ``set_at``, ``read_pixels``
      - :docs-rs:`~mujoco_rs::error::<enum>MjSceneError`
-   * - :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`
+   * - :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`
      - ``try_rgb`` :sup:`new`, ``try_depth`` :sup:`new`, ``save_rgb``, ``save_depth``, ``save_depth_raw``
      - :docs-rs:`~mujoco_rs::renderer::<enum>RendererError`
-   * - :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`
+   * - :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`
      - ``render``
-     - :docs-rs:`~mujoco_rs::viewer::<enum>MjViewerError`
+     - :docs-rs:`MjViewerError <mujoco_rs::viewer::<enum>ViewerError>`
 
 Methods marked :sup:`new` are new in 3.0.0; the rest existed in 2.x and previously
 returned bare types or ``io::Error``.
@@ -470,7 +471,7 @@ New error variants in pre-existing enums:
 - :docs-rs:`~mujoco_rs::renderer::<enum>RendererError`: ``RgbDisabled``,
   ``DepthDisabled``, ``DimensionMismatch``, ``ZeroDimension``, ``IoError``,
   ``SceneError``, ``GlInitFailed``.
-- :docs-rs:`~mujoco_rs::viewer::<enum>MjViewerError`: ``PainterInitError``,
+- :docs-rs:`MjViewerError <mujoco_rs::viewer::<enum>ViewerError>`: ``PainterInitError``,
   ``GlInitFailed``, ``SceneError``.
 
 The six new enums (all ``#[non_exhaustive]``) have the following variants:
@@ -516,7 +517,7 @@ The six new enums (all ``#[non_exhaustive]``) have the following variants:
   - |mj_spec| / |mjs_tendon| / ``MjsBody``: ``try_new``, ``try_clone``, ``try_add_frame``,
     ``try_wrap_site``, ``try_wrap_geom``, ``try_wrap_joint``, ``try_wrap_pulley``,
     ``try_add_default``, macro-generated ``try_add_*``
-  - :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`:
+  - :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`:
     ``try_rgb``, ``try_depth``
   - :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene`:
     ``try_create_geom``
@@ -532,14 +533,14 @@ The six new enums (all ``#[non_exhaustive]``) have the following variants:
 
 .. rubric:: New features and improvements
 
-- :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`: PNG compression is now
+- :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`: PNG compression is now
   configurable via
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRendererBuilder::<method>png_compression`
+  :docs-rs:`MjRendererBuilder::png_compression <mujoco_rs::renderer::<struct>RendererBuilder::<method>png_compression>`
   (builder) and
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>set_png_compression`
+  :docs-rs:`MjRenderer::set_png_compression <mujoco_rs::renderer::<struct>Renderer::<method>set_png_compression>`
   (runtime setter). Defaults to ``png::Compression::NoCompression``. Affects
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_rgb` and
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth`.
+  :docs-rs:`MjRenderer::save_rgb <mujoco_rs::renderer::<struct>Renderer::<method>save_rgb>` and
+  :docs-rs:`MjRenderer::save_depth <mujoco_rs::renderer::<struct>Renderer::<method>save_depth>`.
   The ``png`` crate is re-exported as ``mujoco_rs::renderer::png`` for naming
   ``png::Compression``.
 
@@ -587,7 +588,7 @@ The six new enums (all ``#[non_exhaustive]``) have the following variants:
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTexture::<method>set_cubefile` /
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTexture::<method>with_cubefile`
   set a cube-map face file by
-  :docs-rs:`~mujoco_rs::wrappers::mj_model::<enum>MjtCubeFace`.
+  :docs-rs:`MjtCubeFace <mujoco_rs::wrappers::mj_model::<enum>CubeFace>`.
   The existing ``set_cubefiles`` / ``append_cubefiles`` methods are retained.
 - ``info_with_view!`` structs now have ``try_view`` / ``try_view_mut`` methods.
 - Trait additions: ``Clone`` for |mj_spec|; ``Default`` for |mj_vfs|, |mj_spec|,
@@ -625,7 +626,7 @@ The six new enums (all ``#[non_exhaustive]``) have the following variants:
   unexpected return code is surfaced as an error instead of aborting the process.
 - :docs-rs:`~mujoco_rs::wrappers::fun::utility::<fn>mju_is_bad`: now tests
   ``!= 0`` instead of ``== 1``.
-- :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`:
+- :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`:
 
   - ``save_depth``: guards against division by zero when the depth range is zero.
   - ``rgb``, ``rgb_flat``, ``save_rgb``, ``save_depth``, ``save_depth_raw``: images
@@ -637,10 +638,10 @@ The six new enums (all ``#[non_exhaustive]``) have the following variants:
   :docs-rs:`~mujoco_rs::util::<struct>PointerViewMut` ``PartialEq`` now compares
   both pointer and length (previously pointer only).
 - |mj_model|: ``key_mpos`` and ``key_mquat`` array accessors were missing; added.
-- :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`: mouse normalization now uses
+- :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`: mouse normalization now uses
   ``inner_size()`` instead of ``outer_size()``, fixing cursor mapping with window
   decorations.
-- :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` now implements ``Drop`` to make
+- :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>` now implements ``Drop`` to make
   the GL context current before cleanup (prevents resource leaks on some platforms).
 - :docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjViewerCpp::<method>sync`:
 

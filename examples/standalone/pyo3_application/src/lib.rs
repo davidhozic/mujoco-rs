@@ -1,5 +1,5 @@
 //! Example on how to create a MuJoCo-rs application for Python using PyO3.
-use mujoco_rs::{prelude::*, viewer::MjViewer};
+use mujoco_rs::{prelude::*, viewer::Viewer};
 use pyo3::prelude::*;
 use std::{rc::Rc, time::Instant};
 
@@ -23,7 +23,7 @@ const MODEL_XML: &str = stringify!(
 #[pyclass(unsendable)]
 struct Simulation {
     simulation_state: MjData<Rc<MjModel>>,
-    viewer: MjViewer,
+    viewer: Viewer,
     last_update: Instant
 }
 
@@ -33,7 +33,7 @@ impl Simulation {
     pub fn new() -> Self {
         let model = Rc::new(MjModel::from_xml_string(MODEL_XML).unwrap());
         let simulation_state = MjData::new(model.clone());
-        let viewer = MjViewer::launch_passive(&model, 0).unwrap();
+        let viewer = Viewer::launch_passive(&model, 0).unwrap();
         let last_update = Instant::now();
         Self {simulation_state, viewer, last_update}
     }

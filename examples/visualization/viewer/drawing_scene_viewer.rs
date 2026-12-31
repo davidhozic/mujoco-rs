@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use mujoco_rs::wrappers::mj_model::MjtGeom;
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;
 
@@ -44,7 +44,7 @@ fn main() {
     let mut data = MjData::new(&model);  // or model.make_data()
 
     /* Launch a passive Rust-native viewer */
-    let mut viewer = MjViewer::launch_passive(
+    let mut viewer = Viewer::launch_passive(
         &model,
         10  // create space for 10 visual-only geoms
     )

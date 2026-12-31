@@ -90,7 +90,7 @@ pub type MjtLRMode = mjtLRMode;
 /// indices for cube-map faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
-pub enum MjtCubeFace {
+pub enum CubeFace {
     /// Positive-X face (index 0).
     Right  = 0,
     /// Negative-X face (index 1).
@@ -2415,6 +2415,11 @@ info_with_view!(Model, key,
 	 [key_] ctrl: MjtNum],
 	[],
 	[]);
+
+/* Deprecated names */
+crate::util::renamed_types! {
+    MjtCubeFace => CubeFace, "use `mujoco_rs::wrappers::mj_model::CubeFace` instead";
+}
 
 #[cfg(test)]
 mod tests {

@@ -221,10 +221,10 @@ that computes them. ``efc_y`` and ``efc_ar`` stay uninitialized under some solve
 Viewer, renderer and scene constructors take ``&MjModel``
 ---------------------------------------------------------
 
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>launch_passive`,
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewerBuilder::<method>build_passive`,
-:docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>new`,
-:docs-rs:`~~mujoco_rs::renderer::<struct>MjRendererBuilder::<method>build` and
+:docs-rs:`MjViewer::launch_passive <mujoco_rs::viewer::<struct>Viewer::<method>launch_passive>`,
+:docs-rs:`MjViewerBuilder::build_passive <mujoco_rs::viewer::<struct>ViewerBuilder::<method>build_passive>`,
+:docs-rs:`MjRenderer::new <mujoco_rs::renderer::<struct>Renderer::<method>new>`,
+:docs-rs:`MjRendererBuilder::build <mujoco_rs::renderer::<struct>RendererBuilder::<method>build>` and
 :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>new` take the model as
 ``&MjModel`` (|mj_model|) instead of a generic model type.
 

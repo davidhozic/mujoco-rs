@@ -12,9 +12,9 @@
 - |mj_model|: added views for ``key``, ``tuple``, ``texture``, ``site``, ``pair``,
   ``numeric``, ``material``, ``light``, ``hfield``, ``equality``.
 - :ref:`model_editing` support added (``mujoco_rs::wrappers::mj_editing`` module).
-- :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` / ``MjRendererBuilder``
+- :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>` / ``MjRendererBuilder``
   improvements.
-- :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`: new key bindings and visualization toggles;
+- :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`: new key bindings and visualization toggles;
   visual-geom headroom increased from 100 to 2000.
 - :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvCamera::<method>fix` added.
 

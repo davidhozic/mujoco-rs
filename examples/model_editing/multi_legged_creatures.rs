@@ -15,7 +15,7 @@ use mujoco_rs::wrappers::mj_model::{
     MjtJoint, MjtGeomBase, MjtTrn, MjtGain, MjtBias, MjtTexture, MjtTextureRoleBase,
 };
 use mujoco_rs::wrappers::mj_editing::MjtBuiltin;
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 
 use env_logger::Env;
@@ -220,7 +220,7 @@ fn main() {
         }
     }
 
-    let mut viewer = MjViewer::launch_passive(&model, 0).expect("failed to launch viewer");
+    let mut viewer = Viewer::launch_passive(&model, 0).expect("failed to launch viewer");
     let dt = model.opt().timestep;
 
     while viewer.running() {

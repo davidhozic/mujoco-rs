@@ -1,4 +1,4 @@
-//! Demonstrates runtime GPU asset re-upload with the [`MjRenderer`].
+//! Demonstrates runtime GPU asset re-upload with the [`Renderer`].
 //!
 //! Three types of animated assets are rendered across multiple frames, each saved as a PNG:
 //!
@@ -10,14 +10,14 @@
 //!   deform into a wave surface.
 //!
 //! After modifying the raw asset arrays directly on the `MjData`'s embedded model, the
-//! changes are uploaded to the GPU via [`MjRenderer::update_hfield_from`],
-//! [`MjRenderer::update_texture_from`], and [`MjRenderer::update_mesh_from`] before
-//! calling [`MjRenderer::render`].  The output PNGs are written to `./output_renderer_asset_reupload/`.
+//! changes are uploaded to the GPU via [`Renderer::update_hfield_from`],
+//! [`Renderer::update_texture_from`], and [`Renderer::update_mesh_from`] before
+//! calling [`Renderer::render`].  The output PNGs are written to `./output_renderer_asset_reupload/`.
 use std::fs;
 
 use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase, MjtTexture, MjtTextureRoleBase};
 use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse};
-use mujoco_rs::renderer::MjRenderer;
+use mujoco_rs::renderer::Renderer;
 use mujoco_rs::prelude::*;
 
 use env_logger::Env;
@@ -57,7 +57,7 @@ fn main() {
     let hf_nrow      = data.model().hfield_nrow()[0] as usize;
 
     let model = data.model();
-    let mut renderer = MjRenderer::builder()
+    let mut renderer = Renderer::builder()
         .width(0)   // 0 = inherit offwidth from model's visual.global settings
         .height(0)  // 0 = inherit offheight from model's visual.global settings
         .build(model)
@@ -152,7 +152,7 @@ fn main() {
 /// Builds an [`MjModel`] containing a heightfield, a textured ball, and a wave mesh.
 ///
 /// The offscreen buffer is sized to 1280x720 via the spec's `visual.global` settings so
-/// that callers can construct an [`MjRenderer`] with `width(0).height(0)` to inherit the
+/// that callers can construct an [`Renderer`] with `width(0).height(0)` to inherit the
 /// model's configured resolution.
 fn create_model() -> MjModel {
     let mut spec = MjSpec::new();

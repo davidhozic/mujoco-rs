@@ -1284,6 +1284,30 @@ pub const fn assert_ptr_cast_valid<Src, Dst>(_ptr: *const Src) {
     }
 }
 
+/// Declares deprecated aliases of `$module`'s types.
+macro_rules! deprecated_aliases {
+    ($module:ident, $note:literal, [$($name:ident $(<$lifetime:lifetime>)?),* $(,)?]) => {
+        $(
+            #[doc = concat!("Deprecated path of [`", stringify!($name), "`](", stringify!($module), "::", stringify!($name), ").")]
+            #[deprecated(since = "8.0.0", note = $note)]
+            pub type $name$(<$lifetime>)? = $module::$name$(<$lifetime>)?;
+        )*
+    };
+}
+pub(crate) use deprecated_aliases;
+
+/// Declares a deprecated alias for each type of the calling module that has a new name.
+macro_rules! renamed_types {
+    ($($old:ident $(<$($generic:tt),+>)? => $new:ident, $note:literal;)*) => {
+        $(
+            #[doc = concat!("Deprecated name of [`", stringify!($new), "`].")]
+            #[deprecated(since = "8.0.0", note = $note)]
+            pub type $old$(<$($generic),+>)? = $new$(<$($generic),+>)?;
+        )*
+    };
+}
+pub(crate) use renamed_types;
+
 /// Conditionally casts a raw pointer to `$type` with compile-time
 /// size and alignment checks.  When the `force` token is absent the
 /// pointer is returned as-is.

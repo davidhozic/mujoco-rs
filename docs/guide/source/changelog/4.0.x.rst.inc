@@ -49,7 +49,7 @@
 
 - The passive model stored inside the viewer changed from ``Arc<MjModel>`` to
   ``Box<MjModel>``. The closure passed to
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>add_ui_callback`
+  :docs-rs:`MjViewer::add_ui_callback <mujoco_rs::viewer::<struct>Viewer::<method>add_ui_callback>`
   now receives ``&mut MjData<Box<MjModel>>``.
 
 .. rubric:: Error handling
@@ -102,11 +102,11 @@
   :docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState::<method>last_stat_sync_time` return
   when each parameter type was last synchronized, enabling UI warnings for out-of-sync parameters.
 
-- :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` now provides proxy methods
-  (:docs-rs:`~mujoco_rs::viewer::<struct>MjViewer::<method>sync_model`,
-  :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer::<method>sync_model_opt`,
-  :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer::<method>sync_model_vis`,
-  :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer::<method>sync_model_stat`) that delegate to the
+- :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>` now provides proxy methods
+  (:docs-rs:`~mujoco_rs::viewer::<struct>Viewer::<method>sync_model`,
+  :docs-rs:`~mujoco_rs::viewer::<struct>Viewer::<method>sync_model_opt`,
+  :docs-rs:`~mujoco_rs::viewer::<struct>Viewer::<method>sync_model_vis`,
+  :docs-rs:`~mujoco_rs::viewer::<struct>Viewer::<method>sync_model_stat`) that delegate to the
   corresponding :docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState` methods, enabling convenient
   parameter synchronization without manual lock management.
 

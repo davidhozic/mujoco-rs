@@ -19,7 +19,7 @@
 
 *Viewer UI*
 
-- The RGBA section and the headlight colors of the :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`
+- The RGBA section and the headlight colors of the :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`
   UI now use color pickers instead of numeric fields, so colors can be chosen visually.
 - The contact override "Sol Imp" and "Friction" fields and the free camera elevation now accept
   only the values that MuJoCo applies.
@@ -45,9 +45,9 @@
 
 - Added methods to |mj_viewer|:
 
-  - :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>request_close` :sup:`new` closes the
+  - :docs-rs:`MjViewer::request_close <mujoco_rs::viewer::<struct>Viewer::<method>request_close>` :sup:`new` closes the
     viewer after the exit confirmation.
-  - :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>force_close` :sup:`new` closes the
+  - :docs-rs:`MjViewer::force_close <mujoco_rs::viewer::<struct>Viewer::<method>force_close>` :sup:`new` closes the
     viewer without the exit confirmation.
 
 *Build*

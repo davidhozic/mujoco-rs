@@ -21,7 +21,7 @@ use super::mj_model::{
     MjtLightType, MjtSensor, MjtDataType, MjtGain,
     MjtBias, MjtDyn, MjtEq, MjtTexture, MjtColorSpace,
     MjtTrn, MjtStage, MjtFlexSelf, MjtProjection,
-    MjtSleepPolicy, MjtWrap, MjtTextureRole, MjtTextureRoleBase, MjtCubeFace,
+    MjtSleepPolicy, MjtWrap, MjtTextureRole, MjtTextureRoleBase, CubeFace,
     MjtTendonRef
 };
 use super::mj_auxiliary::{MjVfs, MjVisual, MjStatistic, MjLROpt};
@@ -2369,7 +2369,7 @@ impl<Capability> MjsTexture<Capability> {
     }
 
     vec_string_get_set_append! {
-        cubefiles[MjtCubeFace; MjtCubeFace::Back as usize + 1] => cubefile; "different file for each side of the cube.";
+        cubefiles[CubeFace; CubeFace::Back as usize + 1] => cubefile; "different file for each side of the cube.";
     }
 
     getter_setter! {[&] with, get, set, [
@@ -2555,12 +2555,12 @@ impl MjsBody {
 ///
 /// # Example
 /// ```
-/// # use mujoco_rs::wrappers::mj_editing::MjFlexcompConfig;
+/// # use mujoco_rs::wrappers::mj_editing::FlexcompConfig;
 /// # use mujoco_rs::prelude::*;
 /// let mut spec = MjSpec::new();
 ///
 /// // Configure a 3x3 cloth-like 2D grid flex.
-/// let config = MjFlexcompConfig::default()
+/// let config = FlexcompConfig::default()
 ///     .with_type("grid")
 ///     .with_dim(2)
 ///     .with_count([3, 3, 1])
@@ -2574,7 +2574,7 @@ impl MjsBody {
 /// spec.compile().unwrap();
 /// ```
 #[derive(Debug, Clone)]
-pub struct MjFlexcompConfig<'a> {
+pub struct FlexcompConfig<'a> {
     /// Flexcomp type: "grid", "box", "cylinder", "ellipsoid", "square", "disc", "circle", "mesh"
     /// or "gmsh". MuJoCo falls back to "grid" for `None` and for any other string, but
     /// can use "mesh" for `None` when `file` names a mesh asset of the specification.
@@ -2628,7 +2628,7 @@ pub struct MjFlexcompConfig<'a> {
     pub default_class: Option<&'a str>,
 }
 
-impl Default for MjFlexcompConfig<'_> {
+impl Default for FlexcompConfig<'_> {
     fn default() -> Self {
         Self {
             r#type: None,
@@ -2655,13 +2655,13 @@ impl Default for MjFlexcompConfig<'_> {
     }
 }
 
-impl<'a> MjFlexcompConfig<'a> {
+impl<'a> FlexcompConfig<'a> {
     getter_setter! {
         with, [
             r#type: &'a str;            "the flexcomp type: \"grid\", \"box\", \"cylinder\", \"ellipsoid\", \"square\", \"disc\", \"circle\", \"mesh\", or \"gmsh\" (default \"grid\").";
-            dim: u8;                    "the dimensionality of the flex object (1, 2, or 3); see [`MjFlexcompConfig::dim`].";
+            dim: u8;                    "the dimensionality of the flex object (1, 2, or 3); see [`FlexcompConfig::dim`].";
             dof: &'a str;               "the dof parametrization: \"full\", \"radial\", \"trilinear\", \"quadratic\", or \"2d\" (default \"full\").";
-            count: [u16; 3];            "the number of generated points in each dimension; see [`MjFlexcompConfig::count`].";
+            count: [u16; 3];            "the number of generated points in each dimension; see [`FlexcompConfig::count`].";
             cellcount: [u16; 3];        "the number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).";
             spacing: [f64; 3];          "the spacing between generated points in each dimension.";
             scale: [f64; 3];            "the scaling of all point coordinates (applied before the pose transformation).";
@@ -2687,18 +2687,18 @@ impl MjsBody {
     ///
     /// Creates a flex with auto-generated bodies, joints, and optional equality constraints, the
     /// programmatic equivalent of the `flexcomp` element, configured via
-    /// [`MjFlexcompConfig`]. Wraps [`mjs_makeFlexDefault`].
+    /// [`FlexcompConfig`]. Wraps [`mjs_makeFlexDefault`].
     ///
     /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// # Panics
     /// Panics if MuJoCo fails to create the flex, if [`MjSpec`] does not have a default class  with name
-    /// [`MjFlexcompConfig::default_class`], or if strings in [`MjFlexcompConfig`] contain NULL bytes.
+    /// [`FlexcompConfig::default_class`], or if strings in [`FlexcompConfig`] contain NULL bytes.
     ///
     /// # Note
     /// Allocation failures cause MuJoCo to abort the process.
     /// The exception is the loading of a GMSH file, where the method panics.
-    pub fn add_flexcomp(&mut self, name: &str, config: &MjFlexcompConfig) -> &mut MjsFlex {
+    pub fn add_flexcomp(&mut self, name: &str, config: &FlexcompConfig) -> &mut MjsFlex {
         self.try_add_flexcomp(name, config).unwrap()
     }
 
@@ -2709,7 +2709,7 @@ impl MjsBody {
     /// # Errors
     /// Returns [`MjEditError::InvalidParameter`] with MuJoCo's error message when MuJoCo fails to
     /// create the flex.
-    /// Returns [`MjEditError::NotFound`] when the name of a default class is given ([`MjFlexcompConfig::default_class`])
+    /// Returns [`MjEditError::NotFound`] when the name of a default class is given ([`FlexcompConfig::default_class`])
     /// but the default with that name does not exist.
     ///
     /// # Panics
@@ -2718,7 +2718,7 @@ impl MjsBody {
     /// # Note
     /// Allocation failures cause MuJoCo to abort the process.
     /// The exception is the loading of a GMSH file, where the method returns [`MjEditError::InvalidParameter`].
-    pub fn try_add_flexcomp(&mut self, name: &str, config: &MjFlexcompConfig)
+    pub fn try_add_flexcomp(&mut self, name: &str, config: &FlexcompConfig)
         -> Result<&mut MjsFlex, MjEditError>
     {
         // Owned C strings must outlive the FFI call below.
@@ -2964,6 +2964,11 @@ impl MjsBody {
 /******************************
 ** Tests
 ******************************/
+/* Deprecated names */
+crate::util::renamed_types! {
+    MjFlexcompConfig<'a> => FlexcompConfig, "use `mujoco_rs::wrappers::mj_editing::FlexcompConfig` instead";
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -3737,7 +3742,7 @@ mod tests {
         let mut spec = MjSpec::new();
         let texture = spec.add_texture().with_name("cube").with_type(MjtTexture::mjTEXTURE_CUBE);
         texture.set_cubefiles("");
-        texture.set_cubefile(MjtCubeFace::Back, "missing_back.png");
+        texture.set_cubefile(CubeFace::Back, "missing_back.png");
 
         // The compiler reaches the last face and fails to load its file.
         let err = spec.compile().unwrap_err();
@@ -3752,7 +3757,7 @@ mod tests {
     fn test_add_flexcomp() {
         let mut spec = MjSpec::new();
 
-        let config = MjFlexcompConfig::default()
+        let config = FlexcompConfig::default()
             .with_type("grid")
             .with_dim(2)
             .with_count([3, 3, 1])
@@ -3780,7 +3785,7 @@ mod tests {
     fn test_flexcomp_config_defaults() {
         let mut spec = MjSpec::new();
 
-        let config = MjFlexcompConfig::default()
+        let config = FlexcompConfig::default()
             .with_count([3, 3, 1])
             .with_spacing([0.1, 0.1, 0.1])
             .with_mass(1.0);
@@ -3803,7 +3808,7 @@ mod tests {
         spec.add_material().with_name("second");
         // A 3x3 grid has 8 triangles.
         let names = ["first", "second", "second", "first", "second", "first", "first", "second"];
-        let config = MjFlexcompConfig::default().with_count([3, 3, 1]).with_spacing([0.1; 3]);
+        let config = FlexcompConfig::default().with_count([3, 3, 1]).with_spacing([0.1; 3]);
         let flex = spec.world_body_mut().add_flexcomp("cloth", &config);
         for name in names {
             flex.append_material(name);

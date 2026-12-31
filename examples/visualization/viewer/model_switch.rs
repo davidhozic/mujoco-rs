@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 use std::sync::Arc;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;
 
@@ -81,7 +81,7 @@ fn main() {
     let hinge2_info = data_pendulum.joint("hinge2").unwrap();
     hinge2_info.view_mut(&mut data_pendulum).qvel[0] = 0.5;
 
-    let mut viewer = MjViewer::builder()
+    let mut viewer = Viewer::builder()
         .max_user_geoms(0)
         .vsync(true)
         .build_passive(&model_ball)
