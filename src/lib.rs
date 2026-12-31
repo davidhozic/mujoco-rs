@@ -28,7 +28,7 @@
 //! [here](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#mujoco).
 //!
 //! ## 3D viewer
-//! The Rust-native viewer is available ([`viewer::MjViewer`]) when the `viewer` / `viewer-ui` feature is enabled.
+//! The Rust-native viewer is available ([`viewer::Viewer`]) when the `viewer` / `viewer-ui` feature is enabled.
 //! MuJoCo's C++ one ([`crate::cpp_viewer::MjViewerCpp`]) is available when the `cpp-viewer` feature is enabled.
 //! The C++ viewer, however, requires static linking to a patched MuJoCo build, either compiled manually
 //! or downloaded with the `download-static-mujoco` feature, like described [here](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#static-linking).

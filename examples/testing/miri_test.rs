@@ -170,11 +170,11 @@ fn test_renderer<'a>(model: &'a MjModel, data: &mut MjData<&'a MjModel>) {
     use std::panic::AssertUnwindSafe;
 
     use mujoco_rs::wrappers::mj_rendering::MjtFontScale;
-    use mujoco_rs::renderer::MjRenderer;
+    use mujoco_rs::renderer::Renderer;
 
     // Use catch_unwind because glutin's EGL query can panic in Miri environment
     let res = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        MjRenderer::builder()
+        Renderer::builder()
             .width(64)
             .height(64)
             .rgb(true)

@@ -93,7 +93,7 @@ Each one has carried a deprecation warning since 3.0.0. Switch to the replacemen
      - ``skin.append_vertweight(&weights)``
 
 ``MjRenderer::sync`` unwrapped both failures; ``sync_data`` and
-:docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>render` return a ``Result`` each.
+:docs-rs:`MjRenderer::render <mujoco_rs::renderer::<struct>Renderer::<method>render>` return a ``Result`` each.
 
 
 Redundant dimension parameters removed
@@ -124,7 +124,7 @@ the wrapper derives it and still panics when the slice lengths disagree.
 ---------------------------------------------------------
 The variant is renamed in :docs-rs:`~mujoco_rs::error::<enum>MjDataError`,
 :docs-rs:`~mujoco_rs::error::<enum>MjModelError`,
-:docs-rs:`~mujoco_rs::viewer::<enum>MjViewerError` and
+:docs-rs:`MjViewerError <mujoco_rs::viewer::<enum>ViewerError>` and
 :docs-rs:`~mujoco_rs::renderer::<enum>RendererError`. It now also fires for two models that share
 a signature but need different buffer sizes.
 
@@ -477,7 +477,7 @@ unreachable. ``try_add_default`` and ``try_add_flexcomp`` keep their ``Result``.
 egui 0.36 and the new UI callback signature
 -------------------------------------------
 The :ref:`mj_rust_viewer` builds against ``egui`` 0.36, so the closure passed to
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>add_ui_callback` receives a
+:docs-rs:`MjViewer::add_ui_callback <mujoco_rs::viewer::<struct>Viewer::<method>add_ui_callback>` receives a
 `&mut egui::Ui <https://docs.rs/egui/0.36.1/egui/struct.Ui.html>`_ instead of a
 `&egui::Context <https://docs.rs/egui/0.36.1/egui/struct.Context.html>`_. The second parameter
 changed from the locked passive |mj_data| to the ``&Arc<Mutex<ViewerSharedState>>``

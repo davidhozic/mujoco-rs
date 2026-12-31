@@ -9,7 +9,7 @@ use std::time::Duration;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;
 
@@ -31,7 +31,7 @@ const EXAMPLE_MODEL: &str = "
 /// Example of a user-written simulation struct (minimal as possible).
 struct CustomSimulation {
     data: MjData<Rc<MjModel>>,
-    viewer: MjViewer
+    viewer: Viewer
 }
 
 
@@ -45,7 +45,7 @@ impl CustomSimulation {
     fn new(model_xml_string: &str) -> Self {
         let model = Rc::new(MjModel::from_xml_string(model_xml_string).expect("could not load the model"));
         let data = MjData::new(model.clone());
-        let mut viewer = MjViewer::launch_passive(&model, 100)
+        let mut viewer = Viewer::launch_passive(&model, 100)
             .expect("could not launch the viewer");
 
         // Common user-state storage, which can be used in multiple ui callbacks.

@@ -18,7 +18,7 @@ In MuJoCo-rs, drawing is done through |mjv_scene|.
 There are three things that accept custom visual-only geoms:
 
 - :ref:`mj_rust_viewer` (:docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_scene_mut`).
-- :ref:`mj_renderer` (:docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>user_scene_mut`).
+- :ref:`mj_renderer` (:docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_scene_mut`).
 - :ref:`mj_cpp_viewer` (:docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjCppViewerSharedState::<method>user_geoms_mut`).
 
 

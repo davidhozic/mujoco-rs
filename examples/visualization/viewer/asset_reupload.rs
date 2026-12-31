@@ -16,7 +16,7 @@
 //! The render loop runs on the main thread, as required by OpenGL.
 //!
 //! Asset updates are queued via [`mujoco_rs::viewer::ViewerSharedState::update_hfields_from`] and friends,
-//! then flushed to the GPU on the next [`MjViewer::render`] call.
+//! then flushed to the GPU on the next [`Viewer::render`] call.
 //!
 //! Mutating asset arrays requires `unsafe { data.model_mut() }`; reading layout
 //! offsets (addresses and counts) uses safe read-only accessors.
@@ -24,7 +24,7 @@ use std::time::Instant;
 use std::thread;
 
 use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase, MjtTexture, MjtTextureRoleBase};
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 
 use env_logger::Env;
@@ -59,7 +59,7 @@ fn main() {
     let hf_ncol      = data.model().hfield_ncol()[0] as usize;
     let hf_nrow      = data.model().hfield_nrow()[0] as usize;
 
-    let mut viewer = MjViewer::builder().vsync(true).build_passive(data.model()).unwrap();
+    let mut viewer = Viewer::builder().vsync(true).build_passive(data.model()).unwrap();
     let state = viewer.state().clone();
 
     let physics_thread = thread::spawn(move || {

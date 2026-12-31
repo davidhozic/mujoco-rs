@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 
 use env_logger::Env;
@@ -27,7 +27,7 @@ fn main() {
 
     // Normal simulation with visualization.
     let mut data = MjData::new(&model);  // or model.make_data()
-    let mut viewer = MjViewer::launch_passive(&model, 0).expect("could not launch viewer");
+    let mut viewer = Viewer::launch_passive(&model, 0).expect("could not launch viewer");
     let timestep = model.opt().timestep;
     let mut timer = Instant::now();  // for stepping data
     let mut timer_refresh = Instant::now();  // for syncing viewer

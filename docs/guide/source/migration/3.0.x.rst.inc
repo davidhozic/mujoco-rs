@@ -47,7 +47,7 @@ re-exported from the prelude):
   (requires ``viewer`` or ``renderer-winit-fallback`` feature).
 
 :docs-rs:`~mujoco_rs::renderer::<enum>RendererError` and
-:docs-rs:`~mujoco_rs::viewer::<enum>MjViewerError` gained new variants.
+:docs-rs:`MjViewerError <mujoco_rs::viewer::<enum>ViewerError>` gained new variants.
 
 Updating error handling code
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -104,19 +104,19 @@ The table below maps the breaking error-type changes:
    * - |mj_data|: ``add_contact``
      - ``io::Error``
      - ``MjDataError``
-   * - :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`:
+   * - :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`:
        ``save_rgb``, ``save_depth``, ``save_depth_raw``
      - ``io::Error``
      - ``RendererError``
-   * - :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`: ``render``
+   * - :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`: ``render``
      - ``()``
      - ``Result<(), MjViewerError>``
 
 ``MjRenderer::rgb`` / ``MjRenderer::depth`` no longer return ``Result``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer::<method>rgb` and
-:docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer::<method>depth` previously returned
+:docs-rs:`~mujoco_rs::renderer::<struct>Renderer::<method>rgb` and
+:docs-rs:`~mujoco_rs::renderer::<struct>Renderer::<method>depth` previously returned
 ``io::Result`` (2.x) / ``Result<_, RendererError>`` (intermediate 3.0 dev builds).
 They now **panic** on error and return the image directly.
 Use ``try_rgb`` / ``try_depth`` for fallible alternatives.
@@ -191,7 +191,7 @@ Use ``try_add_default`` for a fallible alternative.
 
    let def = spec.try_add_default("my_class", None)?;
 
-:docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` methods now returning ``Result``:
+:docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>` methods now returning ``Result``:
   ``set_font_scale`` returns ``Result<(), RendererError>``;
   ``with_font_scale`` returns ``Result<Self, RendererError>``.
 
@@ -813,8 +813,8 @@ API renames
 ---------------------------------------
 
 ``MjRenderer::sync`` is deprecated.
-Use :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data`
-followed by :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>render`
+Use :docs-rs:`MjRenderer::sync_data <mujoco_rs::renderer::<struct>Renderer::<method>sync_data>`
+followed by :docs-rs:`MjRenderer::render <mujoco_rs::renderer::<struct>Renderer::<method>render>`
 instead. ``sync_data`` updates the scene without rendering, giving you the
 opportunity to insert custom logic (e.g. user-scene geoms) between the sync and
 render steps.
@@ -836,8 +836,8 @@ render steps.
 ``MjRenderer`` is no longer generic
 --------------------------------------------
 
-:docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` and
-:docs-rs:`~mujoco_rs::renderer::<struct>MjRendererBuilder` are no longer generic
+:docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>` and
+:docs-rs:`MjRendererBuilder <mujoco_rs::renderer::<struct>RendererBuilder>` are no longer generic
 over ``M``. Remove the ``<M>`` type annotation from all usage sites.
 The ``Clone`` bound on ``M`` has also been dropped; any
 ``M: Deref<Target = MjModel>`` is now accepted.
@@ -900,8 +900,8 @@ Additional details:
 ``MjViewer``, ``MjViewerBuilder``, ``ViewerSharedState`` are no longer generic
 ---------------------------------------------------------------------------------
 
-:docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`,
-:docs-rs:`~mujoco_rs::viewer::<struct>MjViewerBuilder`, and
+:docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`,
+:docs-rs:`MjViewerBuilder <mujoco_rs::viewer::<struct>ViewerBuilder>`, and
 :docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState`
 are no longer generic over ``M``. Remove the ``<M>`` type parameter from all
 usage sites.
@@ -1032,10 +1032,10 @@ Removed deprecated methods
      - ``MjvCamera::new_free``, ``new_fixed``, ``new_tracking``, or ``new_user``
    * - ``MjViewer::user_scene``, ``user_scene_mut``, ``user_scn``, ``user_scn_mut``
      - ``ViewerSharedState::user_scene`` / ``user_scene_mut`` via
-       :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>state`
+       :docs-rs:`MjViewer::state <mujoco_rs::viewer::<struct>Viewer::<method>state>`
    * - ``MjViewer::sync``
-     - :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data` then
-       :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>render`
+     - :docs-rs:`MjViewer::sync_data <mujoco_rs::viewer::<struct>Viewer::<method>sync_data>` then
+       :docs-rs:`MjViewer::render <mujoco_rs::viewer::<struct>Viewer::<method>render>`
    * - :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvFigure` ``figure()``
      - ``draw()``
    * - :docs-rs:`get_mujoco_version <mujoco_rs::<fn>mujoco_version>`

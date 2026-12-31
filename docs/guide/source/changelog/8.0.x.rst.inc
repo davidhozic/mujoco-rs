@@ -84,9 +84,9 @@
   MJCF does not support this in any case, thus this is simultaneously a bug fix. Set the plugin on each element instead.
 
 - The fields
-  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>radius`,
-  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>flatskin` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>elastic2d`
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>radius`,
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>flatskin` and
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>elastic2d`
   are now optional, because MuJoCo now separates an unset value from an explicit one.
   Passing ``None`` results in a default value.
 - Removed deprecated methods (see :ref:`migrate_8_0_0` for the replacements):
@@ -133,6 +133,8 @@
 
 .. rubric:: Deprecations
 
+- Types that do not directly relate to a MuJoCo type no longer have the ``Mj`` prefix.
+  The old names are deprecated aliases. See :ref:`the migration guide <migrate_8_0_names>` for the list.
 - The :docs-rs:`mujoco_rs::prelude` module now exports only commonly used items, with the goal of
   keeping the common namespace small. Other items can still be imported through the same paths, however,
   they are now deprecated and will cause deprecation warnings.
@@ -214,11 +216,11 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex::<method>nodebody` :sup:`new` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsSkin::<method>bodyname` :sup:`new`.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp` now accepts a
-  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>cellcount` with more
+  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>cellcount` with more
   nodes than the flex has points.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>add_flex_with_class` :sup:`new`
   creates a flex with values inherited from the given default class.
-- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>default_class` :sup:`new`
+- :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>default_class` :sup:`new`
   configures the (name of) default class of a generated flex.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>set_userfacetexcoord`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>set_userfacenormal`,
@@ -246,8 +248,8 @@
 *Prelude*
 
 - The prelude now exports :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsBody`, and also
-  :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` and
-  :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` when their Cargo features are enabled.
+  :docs-rs:`~mujoco_rs::viewer::<struct>Viewer` and
+  :docs-rs:`~mujoco_rs::renderer::<struct>Renderer` when their Cargo features are enabled.
 
 *Viewer*
 
@@ -263,18 +265,18 @@
   for all out-of-range indices, including those that don't fit in an ``i32``.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model` no longer
   refuses a model with equal assets but different bodies or geoms.
-- :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data` now updates the near and far planes
+- :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>sync_data` now updates the near and far planes
   for a compatible model too, thus the depth is correct when the new model has a different extent.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>from_xml_string` can now load XML
   that refers to a file named ``model.xml``.
-- Dropping a |mj_renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
-- :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_rgb`,
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth` and
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>save_depth_raw` now return an error
+- Dropping a |renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
+- :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>save_rgb`,
+  :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>save_depth` and
+  :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>save_depth_raw` now return an error
   when saving failed at the I/O level.
-- A |mj_renderer| that uses ``winit`` as a fallback no longer waits for an event
+- A |renderer| that uses ``winit`` as a fallback no longer waits for an event
   from the display server (which never arrived on X11).
-- |mj_viewer|:
+- |viewer|:
 
   - Dropping the viewer on Wayland no longer hangs or crashes when another crate enables the ``clipboard`` feature
     of ``egui-winit``.
@@ -302,7 +304,7 @@
   - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update` and
     :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update_with_catmask` accept any
     ``vis.quality.numslices``.
-    This also affects :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data`.
+    This also affects :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>sync_data`.
   - :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<type>MjvPerturb::<method>move_` does nothing for an
     out-of-range ``select``, instead of a panic.
   - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>encode` and

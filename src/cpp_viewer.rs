@@ -2,7 +2,7 @@
 //!
 //! This module exposes [`MjViewerCpp`], which requires static linking against a patched MuJoCo
 //! build. It is only available when the `cpp-viewer` Cargo feature is enabled.
-//! For most use cases, the Rust-native [`crate::viewer::MjViewer`] is recommended instead.
+//! For most use cases, the Rust-native [`crate::viewer::Viewer`] is recommended instead.
 use crate::wrappers::mj_rendering::CONTEXT_COUNTER_MUTEX;
 use crate::wrappers::mj_model::traits::ModelTypeMut;
 use crate::wrappers::mj_visualization::*;
@@ -119,7 +119,7 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
 unsafe impl<M: ModelTypeMut + Send> Send for MjCppViewerSharedState<M> {}
 
 /// Wrapper around the C++ implementation of MuJoCo viewer.
-/// If you don't need the side UI, we recommend you use the Rust-native viewer [`crate::viewer::MjViewer`] instead.
+/// If you don't need the side UI, we recommend you use the Rust-native viewer [`crate::viewer::Viewer`] instead.
 ///
 /// The viewer owns the [`MjData`] and is neither `Send` nor `Sync`, so it stays on the main
 /// thread that [`MjViewerCpp::launch_passive`] requires. To step and sync the simulation from
@@ -151,7 +151,7 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
     /// Launches a wrapper around MuJoCo's C++ viewer. The `max_user_geom` parameter
     /// defines how much space will be allocated for additional, user-defined visual-only geoms.
     /// It can thus be set to 0 if no additional geoms will be drawn by the user.
-    /// Unlike the Rust-native viewer ([`crate::viewer::MjViewer`]), this also accepts a `data` parameter.
+    /// Unlike the Rust-native viewer ([`crate::viewer::Viewer`]), this also accepts a `data` parameter.
     /// Additionally, this just returns a [`MjViewerCpp`] instance directly, without result
     /// as the initialization may fail internally in C++ anyway, which we have no way of checking.
     ///

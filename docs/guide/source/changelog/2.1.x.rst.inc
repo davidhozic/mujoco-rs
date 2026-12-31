@@ -2,6 +2,6 @@
 ================================
 - Option to automatically download MuJoCo (``auto-download-mujoco`` feature).
 - pkg-config support for Linux and macOS.
-- Optional egui UI for :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer`
+- Optional egui UI for :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>`
   (enabled by default).
 

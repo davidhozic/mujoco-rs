@@ -15,7 +15,7 @@
 //! switch it on to attach the passive DC motor arm to the driven DC motor arm.
 use std::time::Duration;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;
 
@@ -166,7 +166,7 @@ fn main() {
 
     let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("could not load the model");
     let mut data = MjData::new(&model);
-    let mut viewer = MjViewer::builder()
+    let mut viewer = Viewer::builder()
         .max_user_geoms(0)
         .build_passive(&model).unwrap();
 

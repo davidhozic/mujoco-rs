@@ -139,9 +139,9 @@ Inherited fields of a flexcomp are optional
 -------------------------------------------
 
 The fields
-:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>radius`,
-:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>flatskin` and
-:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig::<structfield>elastic2d`
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>radius`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>flatskin` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig::<structfield>elastic2d`
 are now an ``Option``. Using ``None`` will result in default values.
 
 .. code-block:: rust
@@ -150,7 +150,7 @@ are now an ``Option``. Using ``None`` will result in default values.
     let config = MjFlexcompConfig { radius: 0.01, flatskin: true, elastic2d: 3, ..Default::default() };
 
     // After
-    let config = MjFlexcompConfig {
+    let config = FlexcompConfig {
         radius: Some(0.01), flatskin: Some(true), elastic2d: Some(3), ..Default::default()
     };
 
@@ -283,6 +283,55 @@ It returns an error for a scale below ``1e-15``.
 
     // After
     scene.set_scale(2.0)?;
+
+
+.. _migrate_8_0_names:
+
+Types without the ``Mj`` prefix
+-------------------------------
+
+Types that do not directly relate to a MuJoCo type no longer have the ``Mj`` prefix.
+The old names still work, but they are deprecated.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Before
+     - After
+   * - ``MjViewer``
+     - :docs-rs:`~mujoco_rs::viewer::<struct>Viewer`
+   * - ``MjViewerBuilder``
+     - :docs-rs:`~mujoco_rs::viewer::<struct>ViewerBuilder`
+   * - ``MjViewerError``
+     - :docs-rs:`~mujoco_rs::viewer::<enum>ViewerError`
+   * - ``MjRenderer``
+     - :docs-rs:`~mujoco_rs::renderer::<struct>Renderer`
+   * - ``MjRendererBuilder``
+     - :docs-rs:`~mujoco_rs::renderer::<struct>RendererBuilder`
+   * - ``MjFlexcompConfig``
+     - :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig`
+   * - ``MjtCubeFace``
+     - :docs-rs:`~mujoco_rs::wrappers::mj_model::<enum>CubeFace`
+
+.. code-block:: rust
+
+    // Before
+    use mujoco_rs::viewer::MjViewer;
+    let mut viewer = MjViewer::builder().build_passive(&model)?;
+
+    // After
+    use mujoco_rs::viewer::Viewer;
+    let mut viewer = Viewer::builder().build_passive(&model)?;
+
+An import of enum variants through an old name does not compile. Use the new name:
+
+.. code-block:: rust
+
+    // Before
+    use mujoco_rs::wrappers::mj_model::MjtCubeFace::*;  // error: unresolved import
+
+    // After
+    use mujoco_rs::wrappers::mj_model::CubeFace::*;
 
 
 .. _migrate_8_0_prelude:

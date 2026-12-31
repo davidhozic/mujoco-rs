@@ -3,6 +3,7 @@
 //! Import items from their respective modules. Some are available in the [`prelude`](crate::prelude).
 use std::path::Path;
 
+use crate::util::deprecated_aliases;
 use crate::error::MjPluginError;
 
 pub mod mj_visualization;
@@ -24,18 +25,6 @@ pub mod fun;
 // Every other item belongs to one of the modules above. These three can not carry a deprecation.
 pub use mj_editing::{SpecElement, SpecItem};
 pub use mj_model::traits;
-
-/// Declares deprecated aliases of types that `$module` owns.
-macro_rules! deprecated_aliases {
-    ($module:ident, $note:literal, [$($name:ident $(<$lifetime:lifetime>)?),* $(,)?]) => {
-        $(
-            #[doc = concat!("Deprecated path of [`", stringify!($name), "`](", stringify!($module), "::", stringify!($name), ").")]
-            #[deprecated(since = "8.0.0", note = $note)]
-            pub type $name$(<$lifetime>)? = $module::$name$(<$lifetime>)?;
-        )*
-    };
-}
-pub(crate) use deprecated_aliases;
 
 /* Deprecated paths */
 deprecated_aliases!(mj_visualization, "import it from `mujoco_rs::wrappers::mj_visualization` instead", [
@@ -68,7 +57,7 @@ deprecated_aliases!(mj_plugin, "import it from `mujoco_rs::wrappers::mj_plugin` 
 
 deprecated_aliases!(mj_model, "import it from `mujoco_rs::wrappers::mj_model` instead", [
     MjtProjection, MjtCamLight, MjtLightType, MjtTextureRole, MjtColorSpace, MjtLRMode,
-    MjtCubeFace, MjtWrap, MjtCtrlChart, MjtCtrlInput, MjtDataType,
+    MjtWrap, MjtCtrlChart, MjtCtrlInput, MjtDataType,
     MjtConDataField, MjtSameFrame, MjtSleepPolicy, MjtFlexSelf,
     MjtSDFType, MjtRayDataField, MjtCamOutBit, MjModelLayout, MjActuatorModelInfo,
     MjBodyModelInfo, MjCameraModelInfo, MjEqualityModelInfo, MjExcludeModelInfo, MjGeomModelInfo,
@@ -122,6 +111,10 @@ deprecated_aliases!(mj_cache, "import it from `mujoco_rs::wrappers::mj_cache` in
 deprecated_aliases!(mj_logging, "import it from `mujoco_rs::wrappers::mj_logging` instead", [
     MjtLogLevel, MjtLogTopic, MjLogConfig, MjLogMessage,
 ]);
+
+/* Deprecated names */
+#[expect(deprecated, reason = "the old names stay available until their removal")]
+pub use mj_model::MjtCubeFace;
 
 /// Deprecated path of [`MjData`](mj_data::MjData).
 #[deprecated(since = "8.0.0", note = "import it from `mujoco_rs::wrappers::mj_data` instead")]

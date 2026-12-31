@@ -1,4 +1,4 @@
-//! Base definitions needed to support rendering in both `MjViewer` and `MjRenderer`.
+//! Base definitions needed to support rendering in both `Viewer` and `Renderer`.
 use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, Version};
 use glutin::surface::{Surface, SurfaceAttributesBuilder, WindowSurface};
 use glutin::display::{GetGlDisplay, GlDisplay};

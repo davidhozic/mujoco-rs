@@ -129,7 +129,7 @@ Other examples are available in the
 //! to create a (temporary) [`MjJointDataView`] to corresponding fields in [`MjData`].
 use std::time::Duration;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 
 
@@ -155,7 +155,7 @@ fn main() {
     let mut data = model.make_data();  // or MjData::new(&model);
 
     /* Launch a passive Rust-native viewer */
-    let mut viewer = MjViewer::builder()
+    let mut viewer = Viewer::builder()
         .max_user_geoms(0)
         .vsync(false)
         .warn_non_realtime(false)

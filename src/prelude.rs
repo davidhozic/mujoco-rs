@@ -11,17 +11,15 @@ pub use crate::wrappers::mj_model::MjModel;
 pub use crate::wrappers::mj_data::MjData;
 
 #[cfg(feature = "renderer")]
-pub use crate::renderer::MjRenderer;
+pub use crate::renderer::Renderer;
 
 #[cfg(feature = "viewer")]
-pub use crate::viewer::MjViewer;
+pub use crate::viewer::Viewer;
 
 /* Deprecated paths */
-use crate::wrappers::{mj_editing, deprecated_aliases};
+use crate::util::deprecated_aliases;
+use crate::wrappers::mj_editing;
 use crate::error;
-
-#[cfg(feature = "viewer")]
-use crate::viewer;
 
 #[cfg(feature = "renderer")]
 use crate::renderer;
@@ -69,8 +67,11 @@ pub use crate::wrappers::mj_editing::AttachTo;
 pub use crate::wrappers::mj_model::traits;
 
 deprecated_aliases!(mj_editing, "import it from `mujoco_rs::wrappers::mj_editing` instead", [
-    MjtConflict, MjFlexcompConfig<'a>,
+    MjtConflict,
 ]);
+
+#[expect(deprecated, reason = "the old names stay available until their removal")]
+pub use crate::wrappers::mj_editing::MjFlexcompConfig;
 
 deprecated_aliases!(error, "import it from `mujoco_rs::error` instead", [
     MjrContextError, MjPluginError, MjVfsError, MjModelError, MjSceneError, MjBatchError,
@@ -81,7 +82,12 @@ deprecated_aliases!(error, "import it from `mujoco_rs::error` instead", [
 deprecated_aliases!(error, "import it from `mujoco_rs::error` instead", [GlInitError]);
 
 #[cfg(feature = "viewer")]
-deprecated_aliases!(viewer, "import it from `mujoco_rs::viewer` instead", [MjViewerError]);
+#[expect(deprecated, reason = "the old names stay available until their removal")]
+pub use crate::viewer::{MjViewer, MjViewerError};
+
+#[cfg(feature = "renderer")]
+#[expect(deprecated, reason = "the old names stay available until their removal")]
+pub use crate::renderer::MjRenderer;
 
 #[cfg(feature = "renderer")]
 deprecated_aliases!(renderer, "import it from `mujoco_rs::renderer` instead", [RendererError]);

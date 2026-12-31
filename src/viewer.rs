@@ -1,4 +1,4 @@
-//! Module related to implementation of the [`MjViewer`]. For implementation of the C++ wrapper,
+//! Module related to implementation of the [`Viewer`]. For implementation of the C++ wrapper,
 //! see [`crate::cpp_viewer::MjViewerCpp`] (enabled by the `cpp-viewer` cargo feature).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -98,7 +98,7 @@ const HELP_MENU_VALUES: &str = concat!(
     "Control + Q\n",
     "Backspace\n",
     "[ ]\n",
-    "See MjViewer docs"
+    "See Viewer docs"
 );
 
 // Compile-time check: HELP_MENU_TITLES and HELP_MENU_VALUES must have the same
@@ -148,7 +148,7 @@ fn high_dpi_font_size(display_scale: f64) -> MjtFontScale {
 /// Errors that can occur when initializing or running the MuJoCo viewer.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum MjViewerError {
+pub enum ViewerError {
     /// The event loop failed to initialize.
     EventLoopError(winit::error::EventLoopError),
     /// A glutin operation failed.
@@ -175,7 +175,7 @@ pub enum MjViewerError {
 }
 
 /// Formats a human-readable description of the viewer error.
-impl Display for MjViewerError {
+impl Display for ViewerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EventLoopError(_) => write!(f, "event loop failed to initialize"),
@@ -191,7 +191,7 @@ impl Display for MjViewerError {
 }
 
 /// Provides the underlying error source, if any.
-impl Error for MjViewerError {
+impl Error for ViewerError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::EventLoopError(e) => Some(e),
@@ -205,42 +205,42 @@ impl Error for MjViewerError {
     }
 }
 
-/// Converts an [`MjSceneError`](crate::error::MjSceneError) into [`MjViewerError::SceneError`].
-impl From<crate::error::MjSceneError> for MjViewerError {
+/// Converts an [`MjSceneError`](crate::error::MjSceneError) into [`ViewerError::SceneError`].
+impl From<crate::error::MjSceneError> for ViewerError {
     fn from(e: crate::error::MjSceneError) -> Self {
         Self::SceneError(e)
     }
 }
 
-/// Converts a [`GlInitError`](crate::error::GlInitError) into [`MjViewerError::GlInitFailed`].
-impl From<crate::error::GlInitError> for MjViewerError {
+/// Converts a [`GlInitError`](crate::error::GlInitError) into [`ViewerError::GlInitFailed`].
+impl From<crate::error::GlInitError> for ViewerError {
     fn from(e: crate::error::GlInitError) -> Self {
         Self::GlInitFailed(e)
     }
 }
 
-/// Converts an [`MjrContextError`](crate::error::MjrContextError) into [`MjViewerError::ContextError`].
-impl From<crate::error::MjrContextError> for MjViewerError {
+/// Converts an [`MjrContextError`](crate::error::MjrContextError) into [`ViewerError::ContextError`].
+impl From<crate::error::MjrContextError> for ViewerError {
     fn from(e: crate::error::MjrContextError) -> Self {
         Self::ContextError(e)
     }
 }
 
-/// Converts a [`glutin::error::Error`] into [`MjViewerError::GlutinError`].
-impl From<glutin::error::Error> for MjViewerError {
+/// Converts a [`glutin::error::Error`] into [`ViewerError::GlutinError`].
+impl From<glutin::error::Error> for ViewerError {
     fn from(e: glutin::error::Error) -> Self {
         Self::GlutinError(e)
     }
 }
 
-/// Internal state that is used by [`MjViewer`] to store
-/// [`MjData`]-related state. This is separate from [`MjViewer`]
+/// Internal state that is used by [`Viewer`] to store
+/// [`MjData`]-related state. This is separate from [`Viewer`]
 /// to allow use in multi-threaded programs, where the physics part
 /// runs in another thread and syncs the state with the viewer
 /// running in the main thread.
 /// 
-/// The state can be obtained through [`MjViewer::state`], which will return a reference to an `Arc<Mutex<ViewerSharedState>>`
-/// instance. For scoped access, you may also use [`MjViewer::with_state_lock`].
+/// The state can be obtained through [`Viewer::state`], which will return a reference to an `Arc<Mutex<ViewerSharedState>>`
+/// instance. For scoped access, you may also use [`Viewer::with_state_lock`].
 #[derive(Debug)]
 pub struct ViewerSharedState {
     /// This attribute, [`ViewerSharedState::data_passive`] and [`ViewerSharedState::data_passive_state_old`]
@@ -276,7 +276,7 @@ pub struct ViewerSharedState {
     mesh_reupload_pending: BTreeSet<usize>,
     hfield_reupload_pending: BTreeSet<usize>,
 
-    /// Used to skip processing until a new scene has been created inside [`MjViewer::update_scene`].
+    /// Used to skip processing until a new scene has been created inside [`Viewer::update_scene`].
     /// The latter method clears this dirty flag.
     model_reloaded: bool,
 }
@@ -442,27 +442,27 @@ impl ViewerSharedState {
 
     /// Tests the asset memory alone: an update below overrides the asset data, and reaches no
     /// `mjData` buffer, so a model that only sizes its data differently still fits.
-    fn check_asset_compatible(&self, model: &MjModel) -> Result<(), MjViewerError> {
+    fn check_asset_compatible(&self, model: &MjModel) -> Result<(), ViewerError> {
         if !self.data_passive.model().is_asset_compatible_with_model(model) {
-            return Err(MjViewerError::IncompatibleModel);
+            return Err(ViewerError::IncompatibleModel);
         }
         Ok(())
     }
 
     /// Copies the texture with `texture_id` from `model` into the viewer's internal passive model
-    /// and schedules a GPU re-upload for the next [`MjViewer::render`] call.
+    /// and schedules a GPU re-upload for the next [`Viewer::render`] call.
     ///
-    /// The upload is processed on the next call to [`MjViewer::render`], at which point
+    /// The upload is processed on the next call to [`Viewer::render`], at which point
     /// the updated texture will be reflected in the scene.
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    /// - [`MjViewerError::IndexOutOfBounds`] if `texture_id >= model.ntex()`.
-    pub fn update_texture_from(&mut self, model: &MjModel, texture_id: usize) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    /// - [`ViewerError::IndexOutOfBounds`] if `texture_id >= model.ntex()`.
+    pub fn update_texture_from(&mut self, model: &MjModel, texture_id: usize) -> Result<(), ViewerError> {
         self.check_asset_compatible(model)?;
         let ntex = model.ntex() as usize;
         if texture_id >= ntex {
-            return Err(MjViewerError::IndexOutOfBounds { id: texture_id, len: ntex });
+            return Err(ViewerError::IndexOutOfBounds { id: texture_id, len: ntex });
         }
         // By-reference textures (tex_adr == -1) are always re-read from files.
         if let Ok(tex_adr) = usize::try_from(model.tex_adr()[texture_id]) {
@@ -481,11 +481,11 @@ impl ViewerSharedState {
     }
 
     /// Copies all textures from `model` into the viewer's internal passive model
-    /// and schedules a GPU re-upload for the next [`MjViewer::render`] call.
+    /// and schedules a GPU re-upload for the next [`Viewer::render`] call.
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    pub fn update_textures_from(&mut self, model: &MjModel) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    pub fn update_textures_from(&mut self, model: &MjModel) -> Result<(), ViewerError> {
         self.check_asset_compatible(model)?;
         // SAFETY: the asset memory is verified above, so the tex_data layouts match exactly.
         unsafe { self.data_passive.model_mut() }
@@ -496,7 +496,7 @@ impl ViewerSharedState {
     }
 
     /// Copies the mesh with `mesh_id` from `model` into the viewer's internal passive model
-    /// and schedules a GPU re-upload for the next [`MjViewer::render`] call.
+    /// and schedules a GPU re-upload for the next [`Viewer::render`] call.
     ///
     /// All data arrays read by `mjr_uploadMesh` are copied: vertex positions
     /// (`mesh_vert`), per-vertex normals (`mesh_normal`), UV texture coordinates
@@ -504,17 +504,17 @@ impl ViewerSharedState {
     /// (`mesh_facenormal`), face-texcoord indices (`mesh_facetexcoord`), and convex
     /// hull graph data (`mesh_graph`). The mesh polygons (`mesh_poly*`) are copied too.
     ///
-    /// The upload is processed on the next call to [`MjViewer::render`], at which point
+    /// The upload is processed on the next call to [`Viewer::render`], at which point
     /// the updated mesh will be reflected in the scene.
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    /// - [`MjViewerError::IndexOutOfBounds`] if `mesh_id >= model.nmesh()`.
-    pub fn update_mesh_from(&mut self, model: &MjModel, mesh_id: usize) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    /// - [`ViewerError::IndexOutOfBounds`] if `mesh_id >= model.nmesh()`.
+    pub fn update_mesh_from(&mut self, model: &MjModel, mesh_id: usize) -> Result<(), ViewerError> {
         self.check_asset_compatible(model)?;
         let nmesh = model.nmesh() as usize;
         if mesh_id >= nmesh {
-            return Err(MjViewerError::IndexOutOfBounds { id: mesh_id, len: nmesh });
+            return Err(ViewerError::IndexOutOfBounds { id: mesh_id, len: nmesh });
         }
         let vert_adr = model.mesh_vertadr()[mesh_id] as usize;
         let vert_num = model.mesh_vertnum()[mesh_id] as usize;
@@ -528,7 +528,7 @@ impl ViewerSharedState {
         let polygon_ranges = mesh_polygon_ranges(model, mesh_id);
         // The layout only compares the total numbers of polygons.
         if polygon_ranges != mesh_polygon_ranges(self.data_passive.model(), mesh_id) {
-            return Err(MjViewerError::IncompatibleModel);
+            return Err(ViewerError::IncompatibleModel);
         }
         let [poly, polyvert, polymap] = polygon_ranges;
         let vert = vert_adr..vert_adr + vert_num;
@@ -573,7 +573,7 @@ impl ViewerSharedState {
     }
 
     /// Copies all meshes from `model` into the viewer's internal passive model
-    /// and schedules a GPU re-upload for the next [`MjViewer::render`] call.
+    /// and schedules a GPU re-upload for the next [`Viewer::render`] call.
     ///
     /// All data arrays read by `mjr_uploadMesh` are bulk-copied: vertex positions
     /// (`mesh_vert`), per-vertex normals (`mesh_normal`), UV texture coordinates
@@ -582,8 +582,8 @@ impl ViewerSharedState {
     /// hull graph data (`mesh_graph`). The mesh polygons (`mesh_poly*`) are copied too.
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    pub fn update_meshes_from(&mut self, model: &MjModel) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    pub fn update_meshes_from(&mut self, model: &MjModel) -> Result<(), ViewerError> {
         self.check_asset_compatible(model)?;
         // SAFETY: no model swap happens here; only mesh values change.
         let passive = unsafe { self.data_passive.model_mut() };
@@ -615,19 +615,19 @@ impl ViewerSharedState {
     }
 
     /// Copies the heightfield with `hfield_id` from `model` into the viewer's internal passive model
-    /// and schedules a GPU re-upload for the next [`MjViewer::render`] call.
+    /// and schedules a GPU re-upload for the next [`Viewer::render`] call.
     ///
-    /// The upload is processed on the next call to [`MjViewer::render`], at which point
+    /// The upload is processed on the next call to [`Viewer::render`], at which point
     /// the updated heightfield will be reflected in the scene.
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    /// - [`MjViewerError::IndexOutOfBounds`] if `hfield_id >= model.nhfield()`.
-    pub fn update_hfield_from(&mut self, model: &MjModel, hfield_id: usize) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    /// - [`ViewerError::IndexOutOfBounds`] if `hfield_id >= model.nhfield()`.
+    pub fn update_hfield_from(&mut self, model: &MjModel, hfield_id: usize) -> Result<(), ViewerError> {
         self.check_asset_compatible(model)?;
         let nhfield = model.nhfield() as usize;
         if hfield_id >= nhfield {
-            return Err(MjViewerError::IndexOutOfBounds { id: hfield_id, len: nhfield });
+            return Err(ViewerError::IndexOutOfBounds { id: hfield_id, len: nhfield });
         }
         let hfield_adr = model.hfield_adr()[hfield_id] as usize;
         let hfield_nrow = model.hfield_nrow()[hfield_id] as usize;
@@ -642,11 +642,11 @@ impl ViewerSharedState {
     }
 
     /// Copies all heightfields from `model` into the viewer's internal passive model
-    /// and schedules a GPU re-upload for the next [`MjViewer::render`] call.
+    /// and schedules a GPU re-upload for the next [`Viewer::render`] call.
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    pub fn update_hfields_from(&mut self, model: &MjModel) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    pub fn update_hfields_from(&mut self, model: &MjModel) -> Result<(), ViewerError> {
         self.check_asset_compatible(model)?;
         // SAFETY: no model swap happens here; only hfield_data values change.
         unsafe { self.data_passive.model_mut() }
@@ -681,7 +681,7 @@ impl ViewerSharedState {
     ///    perturbation forces. Any external forces previously set on `data` will be
     ///    cleared.
     ///
-    /// Note that users must afterward call [`MjViewer::render`] for the scene
+    /// Note that users must afterward call [`Viewer::render`] for the scene
     /// to be rendered and the UI to be processed.
     ///
     /// <div class="warning">
@@ -783,10 +783,10 @@ impl ViewerSharedState {
 /// the viewer doesn't store a mutable reference to the [`MjData`] struct, but it instead
 /// accepts it as a parameter in its methods.
 /// 
-/// The [`MjViewer::sync_data`] method must be called to sync the state of [`MjViewer`] and [`MjData`].
+/// The [`Viewer::sync_data`] method must be called to sync the state of [`Viewer`] and [`MjData`].
 /// 
 /// Only one viewer can be created per process, even when the previous one was dropped.
-/// However, one viewer allows model switching (automatic in [`MjViewer::sync_data`]).
+/// However, one viewer allows model switching (automatic in [`Viewer::sync_data`]).
 ///
 /// # Shortcuts
 /// Main keyboard and mouse shortcuts can be viewed by pressing `F1`.
@@ -808,7 +808,7 @@ impl ViewerSharedState {
 /// # Panics
 /// Panics when initialized outside the main thread.
 #[derive(Debug)]
-pub struct MjViewer {
+pub struct Viewer {
     /* MuJoCo rendering */
     scene: MjvScene,
     context: MjrContext,
@@ -842,7 +842,7 @@ pub struct MjViewer {
     /* External interaction */
     shared_state: Arc<Mutex<ViewerSharedState>>,
     /// Shared atomic flag cloned from [`ViewerSharedState::running`].
-    /// Allows [`MjViewer::running`] to read the flag without locking the mutex on every call
+    /// Allows [`Viewer::running`] to read the flag without locking the mutex on every call
     /// (the user's sim loop polls this on every iteration).
     running_flag: Arc<AtomicBool>,
 
@@ -862,36 +862,36 @@ pub struct MjViewer {
     gl: Arc<egui_glow::glow::Context>,
 }
 
-impl MjViewer {
+impl Viewer {
     /// Launches the MuJoCo viewer. A [`Result`] struct is returned that either contains
-    /// [`MjViewer`] or a [`MjViewerError`]. The `max_user_geom` parameter
+    /// [`Viewer`] or a [`ViewerError`]. The `max_user_geom` parameter
     /// defines how much space will be allocated for additional, user-defined visual-only geoms.
     /// It can thus be set to 0 if no additional geoms will be drawn by the user.
     ///
-    /// Note that the use of [`MjViewerBuilder`] is preferred, because it is more flexible.
-    /// Call [`MjViewer::builder`] to create a [`MjViewerBuilder`] instance.
+    /// Note that the use of [`ViewerBuilder`] is preferred, because it is more flexible.
+    /// Call [`Viewer::builder`] to create a [`ViewerBuilder`] instance.
     /// # Returns
-    /// On success, returns [`Ok`] variant containing the [`MjViewer`].
+    /// On success, returns [`Ok`] variant containing the [`Viewer`].
     /// # Errors
-    /// - [`MjViewerError::EventLoopError`] if the event loop fails to initialize.
-    /// - [`MjViewerError::GlInitFailed`] if OpenGL / window initialization fails.
-    /// - [`MjViewerError::GlutinError`] if a glutin operation fails.
-    /// - [`MjViewerError::PainterInitError`] if the UI painter fails to initialize
+    /// - [`ViewerError::EventLoopError`] if the event loop fails to initialize.
+    /// - [`ViewerError::GlInitFailed`] if OpenGL / window initialization fails.
+    /// - [`ViewerError::GlutinError`] if a glutin operation fails.
+    /// - [`ViewerError::PainterInitError`] if the UI painter fails to initialize
     ///   (feature `viewer-ui`).
     /// # Panics
     /// Panics if the GL display reports no usable configuration.
-    pub fn launch_passive(model: &MjModel, max_user_geom: usize) -> Result<Self, MjViewerError> {
-        MjViewerBuilder::new()
+    pub fn launch_passive(model: &MjModel, max_user_geom: usize) -> Result<Self, ViewerError> {
+        ViewerBuilder::new()
             .max_user_geoms(max_user_geom)
             .build_passive(model)
     }
 
-    /// A shortcut for creating an instance of [`MjViewerBuilder`].
+    /// A shortcut for creating an instance of [`ViewerBuilder`].
     /// The builder can be used to build the viewer after configuring it.
-    /// It allows better configuration than [`MjViewer::launch_passive`], which
+    /// It allows better configuration than [`Viewer::launch_passive`], which
     /// is fixed to achieve backward compatibility.
-    pub fn builder() -> MjViewerBuilder {
-        MjViewerBuilder::new()
+    pub fn builder() -> ViewerBuilder {
+        ViewerBuilder::new()
     }
 
     /// Checks whether the viewer is still running.
@@ -906,7 +906,7 @@ impl MjViewer {
         &self.shared_state
     }
 
-    /// Acquires a Mutex lock on the [`MjViewer`]'s shared state ([`MjViewer::state`]).
+    /// Acquires a Mutex lock on the [`Viewer`]'s shared state ([`Viewer::state`]).
     /// The acquired lock is passed to the function/closure `fun`.
     ///
     /// # Errors
@@ -916,10 +916,10 @@ impl MjViewer {
     /// # Example
     /// ```no_run
     /// # use mujoco_rs::wrappers::mj_model::MjtGeom;
-    /// # use mujoco_rs::viewer::MjViewer;
+    /// # use mujoco_rs::viewer::Viewer;
     /// # use mujoco_rs::prelude::*;
     /// # let model = MjModel::from_xml_string("<mujoco/>").unwrap();
-    /// let mut viewer = MjViewer::builder().max_user_geoms(1)
+    /// let mut viewer = Viewer::builder().max_user_geoms(1)
     ///     .build_passive(&model).unwrap();
     /// viewer.with_state_lock(|mut lock| {
     ///     let scene = lock.user_scene_mut();
@@ -942,10 +942,10 @@ impl MjViewer {
     ///
     /// # Note
     /// If you need the shared-state of the viewer, keep the lock short, because a simulation thread
-    /// that calls [`MjViewer::sync_data`] waits for the same [`Mutex`].
+    /// that calls [`Viewer::sync_data`] waits for the same [`Mutex`].
     ///
     /// # Model swaps
-    /// Callbacks run inside [`MjViewer::render`]. A sync on another
+    /// Callbacks run inside [`Viewer::render`]. A sync on another
     /// thread through [`ViewerSharedState::sync_data`] with `data`'s [`MjData::model`] being a different
     /// model than the model used to create the viewer, or through [`ViewerSharedState::sync_model`],
     /// can cause the contents of [`ViewerSharedState`]'s (the `state` parameter) to change when it isn't locked.
@@ -958,9 +958,9 @@ impl MjViewer {
     /// # Example
     /// ```no_run
     /// # use mujoco_rs::prelude::*;
-    /// # use mujoco_rs::viewer::MjViewer;
+    /// # use mujoco_rs::viewer::Viewer;
     /// # let model = MjModel::from_xml_string("<mujoco/>").unwrap();
-    /// # let mut viewer = MjViewer::launch_passive(&model, 0).unwrap();
+    /// # let mut viewer = Viewer::launch_passive(&model, 0).unwrap();
     /// viewer.add_ui_callback(|ui, state| {
     ///     use mujoco_rs::viewer::egui;
     ///     egui::Window::new("Custom controls")
@@ -978,7 +978,7 @@ impl MjViewer {
         self.ui.add_ui_callback(callback);
     }
 
-    /// Same as [`MjViewer::sync_data`], except it copies the entire [`MjData`]
+    /// Same as [`Viewer::sync_data`], except it copies the entire [`MjData`]
     /// struct (including large Jacobian and other arrays), not just the state needed for visualization.
     /// This is a proxy to [`ViewerSharedState::sync_data_full`].
     ///
@@ -998,7 +998,7 @@ impl MjViewer {
     /// **unconditionally zeroes `xfrc_applied`** (see
     /// [`ViewerSharedState::sync_data`] for details).
     /// 
-    /// Note that users must afterward call [`MjViewer::render`] for the scene
+    /// Note that users must afterward call [`Viewer::render`] for the scene
     /// to be rendered and the UI to be processed.
     /// 
     /// <div class="warning">
@@ -1025,9 +1025,9 @@ impl MjViewer {
     /// # Example
     /// ```no_run
     /// # use mujoco_rs::prelude::*;
-    /// # use mujoco_rs::viewer::MjViewer;
+    /// # use mujoco_rs::viewer::Viewer;
     /// # let model = MjModel::from_xml("/path/scene.xml").unwrap();
-    /// # let mut viewer = MjViewer::builder().build_passive(&model).unwrap();
+    /// # let mut viewer = Viewer::builder().build_passive(&model).unwrap();
     /// # let mut data = MjData::new(&model);
     /// viewer.sync_data(&mut data);  // sync the data
     /// viewer.render().unwrap();  // render the scene and process the user interface
@@ -1084,9 +1084,9 @@ impl MjViewer {
     /// This is a proxy to [`ViewerSharedState::update_texture_from`].
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    /// - [`MjViewerError::IndexOutOfBounds`] if `texture_id >= model.ntex()`.
-    pub fn update_texture_from(&mut self, model: &MjModel, texture_id: usize) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    /// - [`ViewerError::IndexOutOfBounds`] if `texture_id >= model.ntex()`.
+    pub fn update_texture_from(&mut self, model: &MjModel, texture_id: usize) -> Result<(), ViewerError> {
         self.shared_state.lock_unpoison().update_texture_from(model, texture_id)
     }
 
@@ -1096,8 +1096,8 @@ impl MjViewer {
     /// This is a proxy to [`ViewerSharedState::update_textures_from`].
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    pub fn update_textures_from(&mut self, model: &MjModel) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    pub fn update_textures_from(&mut self, model: &MjModel) -> Result<(), ViewerError> {
         self.shared_state.lock_unpoison().update_textures_from(model)
     }
 
@@ -1107,9 +1107,9 @@ impl MjViewer {
     /// This is a proxy to [`ViewerSharedState::update_mesh_from`].
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    /// - [`MjViewerError::IndexOutOfBounds`] if `mesh_id >= model.nmesh()`.
-    pub fn update_mesh_from(&mut self, model: &MjModel, mesh_id: usize) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    /// - [`ViewerError::IndexOutOfBounds`] if `mesh_id >= model.nmesh()`.
+    pub fn update_mesh_from(&mut self, model: &MjModel, mesh_id: usize) -> Result<(), ViewerError> {
         self.shared_state.lock_unpoison().update_mesh_from(model, mesh_id)
     }
 
@@ -1119,8 +1119,8 @@ impl MjViewer {
     /// This is a proxy to [`ViewerSharedState::update_meshes_from`].
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    pub fn update_meshes_from(&mut self, model: &MjModel) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    pub fn update_meshes_from(&mut self, model: &MjModel) -> Result<(), ViewerError> {
         self.shared_state.lock_unpoison().update_meshes_from(model)
     }
 
@@ -1130,9 +1130,9 @@ impl MjViewer {
     /// This is a proxy to [`ViewerSharedState::update_hfield_from`].
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    /// - [`MjViewerError::IndexOutOfBounds`] if `hfield_id >= model.nhfield()`.
-    pub fn update_hfield_from(&mut self, model: &MjModel, hfield_id: usize) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    /// - [`ViewerError::IndexOutOfBounds`] if `hfield_id >= model.nhfield()`.
+    pub fn update_hfield_from(&mut self, model: &MjModel, hfield_id: usize) -> Result<(), ViewerError> {
         self.shared_state.lock_unpoison().update_hfield_from(model, hfield_id)
     }
 
@@ -1142,8 +1142,8 @@ impl MjViewer {
     /// This is a proxy to [`ViewerSharedState::update_hfields_from`].
     ///
     /// # Errors
-    /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
-    pub fn update_hfields_from(&mut self, model: &MjModel) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
+    pub fn update_hfields_from(&mut self, model: &MjModel) -> Result<(), ViewerError> {
         self.shared_state.lock_unpoison().update_hfields_from(model)
     }
 
@@ -1152,11 +1152,11 @@ impl MjViewer {
     /// and swaps buffers in OpenGL.
     ///
     /// # Errors
-    /// - [`MjViewerError::GlutinError`] if the OpenGL context cannot be made current or the buffer swap fails.
-    /// - [`MjViewerError::SceneError`] if synchronizing user scene geoms fails (e.g. the scene is
+    /// - [`ViewerError::GlutinError`] if the OpenGL context cannot be made current or the buffer swap fails.
+    /// - [`ViewerError::SceneError`] if synchronizing user scene geoms fails (e.g. the scene is
     ///   full).
-    /// - [`MjViewerError::ContextError`] if reading pixels for a pending screenshot fails.
-    pub fn render(&mut self) -> Result<(), MjViewerError> {
+    /// - [`ViewerError::ContextError`] if reading pixels for a pending screenshot fails.
+    pub fn render(&mut self) -> Result<(), ViewerError> {
         let RenderBaseGlState {
             gl_context,
             gl_surface,
@@ -1215,7 +1215,7 @@ impl MjViewer {
     /// the user.
     ///
     /// If the said feature **is not enabled**, the viewer will close as soon as possible, thus this method
-    /// will behave identically to [`MjViewer::force_close`].
+    /// will behave identically to [`Viewer::force_close`].
     pub fn request_close(&mut self) {
         cfg_select! {
             feature = "viewer-ui" => {
@@ -1249,7 +1249,7 @@ impl MjViewer {
     }
 
     /// Perform OpenGL buffer swap.
-    fn swap_buffers(&self) -> Result<(), MjViewerError> {
+    fn swap_buffers(&self) -> Result<(), ViewerError> {
         let RenderBaseGlState {
             gl_context,
             gl_surface,
@@ -1257,7 +1257,7 @@ impl MjViewer {
         } = self.adapter.state.as_ref().unwrap();
 
         // Swap OpenGL buffers (render to screen)
-        gl_surface.swap_buffers(gl_context).map_err(MjViewerError::GlutinError)
+        gl_surface.swap_buffers(gl_context).map_err(ViewerError::GlutinError)
     }
 
     /// Captures the current framebuffer contents as a PNG screenshot.
@@ -1267,8 +1267,8 @@ impl MjViewer {
     /// grayscale depth image is saved instead of an RGB image.
     ///
     /// # Errors
-    /// Returns [`MjViewerError::ContextError`] if reading pixels from the framebuffer fails.
-    fn capture_screenshot(&self, depth: bool) -> Result<(), MjViewerError> {
+    /// Returns [`ViewerError::ContextError`] if reading pixels from the framebuffer fails.
+    fn capture_screenshot(&self, depth: bool) -> Result<(), ViewerError> {
         let rect = &self.rect_full;
 
         let w = rect.width as usize;
@@ -1286,7 +1286,7 @@ impl MjViewer {
         if depth {
             let mut depth_buf = vec![0.0f32; w * h];
             self.context.read_pixels(None, Some(&mut depth_buf), rect)
-                .map_err(MjViewerError::ContextError)?;
+                .map_err(ViewerError::ContextError)?;
 
             // OpenGL reads bottom-up; flip for top-down PNG row order.
             flip_image_vertically(&mut depth_buf, h, w);
@@ -1329,7 +1329,7 @@ impl MjViewer {
         } else {
             let mut rgb = vec![0u8; w * h * 3];
             self.context.read_pixels(Some(&mut rgb), None, rect)
-                .map_err(MjViewerError::ContextError)?;
+                .map_err(ViewerError::ContextError)?;
 
             // OpenGL reads bottom-up; flip for top-down PNG row order.
             flip_image_vertically(&mut rgb, h, w * 3);
@@ -1377,7 +1377,7 @@ impl MjViewer {
     }
 
     /// Updates the scene and draws it to the display.
-    fn update_scene(&mut self) -> Result<(), MjViewerError> {
+    fn update_scene(&mut self) -> Result<(), ViewerError> {
         {
             let mut lock = self.shared_state.lock_unpoison();
             let ViewerSharedState {
@@ -1544,7 +1544,7 @@ impl MjViewer {
 
     /// Builds the user UI and processes its internally raised events.
     #[cfg(feature = "viewer-ui")]
-    fn process_user_ui(&mut self) -> Result<(), MjViewerError> {
+    fn process_user_ui(&mut self) -> Result<(), ViewerError> {
         use crate::viewer::ui::UiEvent;
         let RenderBaseGlState {window,
             gl_context,
@@ -1559,7 +1559,7 @@ impl MjViewer {
         );
 
         // Make context current again after user's custom UI callbacks possibly changing the current context.
-        gl_context.make_current(gl_surface).map_err(MjViewerError::GlutinError)?;
+        gl_context.make_current(gl_surface).map_err(ViewerError::GlutinError)?;
 
         // Adjust the viewport so MuJoCo doesn't draw over the UI
         self.rect_view.left = left as i32;
@@ -2033,7 +2033,7 @@ impl MjViewer {
 
 /// Releases OpenGL resources (rendering context and egui painter) while the
 /// GL context is still current.
-impl Drop for MjViewer {
+impl Drop for Viewer {
     fn drop(&mut self) {
         // Ensure the GL context is current before the implicit field drops so that
         // MjrContext::drop (which calls mjr_freeContext) can properly free OpenGL resources.
@@ -2048,7 +2048,7 @@ impl Drop for MjViewer {
 }
 
 
-/// Builder for [`MjViewer`].
+/// Builder for [`Viewer`].
 /// ### Default settings:
 /// - `window_name`: MuJoCo Rust Viewer (MuJoCo \<MuJoCo version here\>)
 /// - `max_user_geoms`: 0
@@ -2056,13 +2056,13 @@ impl Drop for MjViewer {
 /// - `warn_non_realtime`: false
 /// 
 #[derive(Debug, Clone)]
-pub struct MjViewerBuilder {
+pub struct ViewerBuilder {
     /// The name shown on the window decoration.
     window_name: Cow<'static, str>,
     /// Maximum number of geoms that can be given by the user for custom visualization.
     max_user_geoms: usize,
     /// Start the viewer with vertical synchronization. This should be used only if rendering
-    /// and simulation are separated by threads and you are ok with [`MjViewer::render`]
+    /// and simulation are separated by threads and you are ok with [`Viewer::render`]
     /// blocking to achieve the correct refresh rate (of your monitor).
     vsync: bool,
 
@@ -2073,7 +2073,7 @@ pub struct MjViewerBuilder {
     warn_non_realtime: bool,
 }
 
-impl MjViewerBuilder {
+impl ViewerBuilder {
     builder_setters! {
         window_name: S where S: Into<Cow<'static, str>>; "text shown in the title of the window.";
         max_user_geoms: usize; "maximum number of geoms that can be drawn by the user in addition to the regular geoms.";
@@ -2082,8 +2082,8 @@ impl MjViewerBuilder {
     }
 }
 
-impl MjViewerBuilder {
-    /// Creates a [`MjViewerBuilder`] with default settings.
+impl ViewerBuilder {
+    /// Creates a [`ViewerBuilder`] with default settings.
     pub fn new() -> Self {
         Self {
             window_name: Cow::Owned(format!("MuJoCo Rust Viewer (MuJoCo {})", mujoco_version())),
@@ -2091,20 +2091,20 @@ impl MjViewerBuilder {
         }
     }
 
-    /// Builds a [`MjViewer`] with the configured options.
+    /// Builds a [`Viewer`] with the configured options.
     /// # Returns
-    /// On success, returns [`Ok`] variant containing the [`MjViewer`].
+    /// On success, returns [`Ok`] variant containing the [`Viewer`].
     /// # Errors
-    /// - [`MjViewerError::EventLoopError`] if the event loop fails to initialize.
-    /// - [`MjViewerError::GlInitFailed`] if OpenGL / window initialization fails.
-    /// - [`MjViewerError::GlutinError`] if a glutin operation fails.
-    /// - [`MjViewerError::PainterInitError`] if the UI painter fails to initialize
+    /// - [`ViewerError::EventLoopError`] if the event loop fails to initialize.
+    /// - [`ViewerError::GlInitFailed`] if OpenGL / window initialization fails.
+    /// - [`ViewerError::GlutinError`] if a glutin operation fails.
+    /// - [`ViewerError::PainterInitError`] if the UI painter fails to initialize
     ///   (feature `viewer-ui`).
     /// # Panics
     /// Panics if the GL display reports no usable configuration.
-    pub fn build_passive(&self, model: &MjModel) -> Result<MjViewer, MjViewerError> {
+    pub fn build_passive(&self, model: &MjModel) -> Result<Viewer, ViewerError> {
         let (w, h) = MJ_VIEWER_DEFAULT_SIZE_PX;
-        let mut event_loop = EventLoop::new().map_err(MjViewerError::EventLoopError)?;
+        let mut event_loop = EventLoop::new().map_err(ViewerError::EventLoopError)?;
         let adapter = RenderBase::new(
             w, h,
             self.window_name.to_string(),
@@ -2119,17 +2119,17 @@ impl MjViewerBuilder {
             window,
             ..
         } = adapter.state.as_ref().unwrap();
-        gl_context.make_current(gl_surface).map_err(MjViewerError::GlutinError)?;
+        gl_context.make_current(gl_surface).map_err(ViewerError::GlutinError)?;
 
         // Configure vertical synchronization
         if self.vsync {
             gl_surface.set_swap_interval(
                 gl_context,
                 glutin::surface::SwapInterval::Wait(NonZero::<u32>::MIN)
-            ).map_err(MjViewerError::GlutinError)?;
+            ).map_err(ViewerError::GlutinError)?;
         } else {
             gl_surface.set_swap_interval(gl_context, glutin::surface::SwapInterval::DontWait).map_err(
-                MjViewerError::GlutinError
+                ViewerError::GlutinError
             )?;
         }
 
@@ -2138,7 +2138,7 @@ impl MjViewerBuilder {
         let ngeom = model.ffi().ngeom as usize;
         let mut scene = MjvScene::new(model, ngeom + self.max_user_geoms + EXTRA_SCENE_GEOM_SPACE);
         // SAFETY: The OpenGL context was made current above via gl_surface.
-        let context = unsafe { MjViewer::make_render_context(
+        let context = unsafe { Viewer::make_render_context(
             model,
             gl_surface,
             window.scale_factor()
@@ -2181,7 +2181,7 @@ impl MjViewerBuilder {
         let size = adapter.state.as_ref().unwrap().window.inner_size();
         debug!("opened the viewer window \"{}\" ({}x{})", self.window_name, size.width, size.height);
 
-        Ok(MjViewer {
+        Ok(Viewer {
             scene,
             context,
             camera,
@@ -2209,10 +2209,10 @@ impl MjViewerBuilder {
     }
 }
 
-/// Delegates to [`MjViewerBuilder::new`].
-impl Default for MjViewerBuilder {
+/// Delegates to [`ViewerBuilder::new`].
+impl Default for ViewerBuilder {
     fn default() -> Self {
-        MjViewerBuilder::new()
+        ViewerBuilder::new()
     }
 }
 
@@ -2238,6 +2238,13 @@ bitflags! {
     }
 }
 
+
+/* Deprecated names */
+crate::util::renamed_types! {
+    MjViewer => Viewer, "use `mujoco_rs::viewer::Viewer` instead";
+    MjViewerBuilder => ViewerBuilder, "use `mujoco_rs::viewer::ViewerBuilder` instead";
+    MjViewerError => ViewerError, "use `mujoco_rs::viewer::ViewerError` instead";
+}
 
 #[cfg(test)]
 mod tests {

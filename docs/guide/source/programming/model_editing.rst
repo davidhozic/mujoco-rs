@@ -685,21 +685,21 @@ equality constraints --- handy for cloth, ropes, and soft volumes. In MuJoCo-rs 
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp`).
 
 The generation is configured through a ``Default``-able
-:docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig`, using the same ``with_*``
+:docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig`, using the same ``with_*``
 builder pattern as the actuator configs above: only the fields you set deviate from MuJoCo's
 defaults, and unset optional fields fall back to the compiler's own defaults. ``add_flexcomp``
 returns the created |mjs_flex|, which can be tweaked further (for example its self-collision mode).
 
 .. code-block:: rust
 
-    use mujoco_rs::wrappers::mj_editing::MjFlexcompConfig;
+    use mujoco_rs::wrappers::mj_editing::FlexcompConfig;
     use mujoco_rs::prelude::*;
 
     fn main() {
         let mut spec = MjSpec::new();
 
         // A 5x5 cloth-like 2D grid, held together by edge equality constraints.
-        let config = MjFlexcompConfig::default()
+        let config = FlexcompConfig::default()
             .with_type("grid")
             .with_dim(2)
             .with_count([5, 5, 1])
