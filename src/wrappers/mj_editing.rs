@@ -507,13 +507,13 @@ impl MjSpec {
     }
 
     /// Saves the spec to an XML file.
-    /// 
+    ///
     /// The spec must contain valid values, see [`MjSpec`].
-    /// 
+    ///
     /// # Errors
     /// - [`MjEditError::InvalidUtf8Path`] if the path contains invalid UTF-8.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message if saving fails.
-    /// 
+    ///
     /// # Panics
     /// When `filename` contains interior `\0` characters.
     pub fn save_xml<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjEditError> {
@@ -539,15 +539,15 @@ impl MjSpec {
 
     /// Saves the spec to an XML string.
     /// `buffer_size` controls how many bytes are allocated for the output, at most [`i32::MAX`].
-    /// 
+    ///
     /// The spec must contain valid values, see [`MjSpec`].
-    /// 
+    ///
     /// # Errors
     /// - [`MjEditError::XmlBufferTooSmall`] when `buffer_size` is too small.
     ///   The `required_size` field uses `snprintf`-style semantics (bytes to write, excluding NUL),
     ///   so retry with `required_size as usize + 1` bytes.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message on any other failure.
-    /// 
+    ///
     /// # Panics
     /// Panics if MuJoCo reports success but returns XML that is not NUL-terminated
     /// within the allocated output buffer.
@@ -697,7 +697,7 @@ impl MjSpec {
     /// don't reflect in the encoded file.
     /// 
     /// The spec must contain valid values, see [`MjSpec`].
-    /// 
+    ///
     /// This is a wrapper for [`mj_encode`].
     /// 
     /// # Errors

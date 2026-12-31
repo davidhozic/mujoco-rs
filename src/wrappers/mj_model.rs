@@ -1309,12 +1309,12 @@ impl MjModel {
     /// Returns the name that the type of actuator `id` gives to its control input `input`, an
     /// index into the control block of the actuator. For example, an orientation servo on the
     /// exponential-map chart names its first input `"rx"`.
-    /// 
+    ///
     /// Wraps [`mj_actuatorInputName`].
-    /// 
+    ///
     /// # Returns
     /// [`None`] when the actuator type defines no input names, or when `id` or `input` is out of range.
-    /// 
+    ///
     /// # Panics
     /// Panics if the reported name is not valid UTF-8.
     pub fn actuator_input_name(&self, id: usize, input: usize) -> Option<&'static str> {
