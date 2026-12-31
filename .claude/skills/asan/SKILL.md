@@ -71,7 +71,7 @@ cargo +nightly run --example basic --target x86_64-unknown-linux-gnu --no-defaul
 > and readable traces, use `RelWithDebInfo` for the CMake build
 > (`-DCMAKE_BUILD_TYPE:STRING=RelWithDebInfo`) and add `-C debuginfo=1` to `RUSTFLAGS`.
 
-**IMPORTANT:** Always run the `examples/miri_test.rs` example with address sanitizer as well (in addition to other tests).
+**IMPORTANT:** Always run the `examples/testing/miri_test.rs` example with address sanitizer as well (in addition to other tests).
 
 > [!TIP]
 > **Why `--target x86_64-unknown-linux-gnu`?**
@@ -103,7 +103,7 @@ Contents:
 
 - A header noting the toolchain (Clang/LLVM, nightly), the sanitizers enabled
   (`address,undefined`), and exactly which targets were run (the test suite, the
-  `examples/miri_test.rs` example, and any other examples).
+  `examples/testing/miri_test.rs` example, and any other examples).
 - A **run table**: `Run (test / example) | Features | Result (clean / error pill) | Notes`.
 - One **finding card** per sanitizer error: the error kind (`heap-buffer-overflow`,
   `use-after-free`, UBSan check, leak, etc.), the C-or-Rust side, the offending `file:line` from

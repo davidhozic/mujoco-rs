@@ -17,6 +17,9 @@ pub fn mjd_sub_quat(qa: &[MjtNum; 4], qb: &[MjtNum; 4], da: Option<&mut [MjtNum;
 
 /// Derivatives of [`mju_quat_integrate`](super::utility::mju_quat_integrate).
 /// Nullable: Dquat, Dvel, Dscale.
+///
+/// `dvel` is the derivative with respect to `scale * vel`. Multiply it by `scale` to obtain the
+/// derivative with respect to `vel`.
 pub fn mjd_quat_integrate(vel: &[MjtNum; 3], scale: MjtNum, dquat: Option<&mut [MjtNum; 9]>, dvel: Option<&mut [MjtNum; 9]>, dscale: Option<&mut [MjtNum; 3]>)  {
     // SAFETY: all arguments are valid references; nullable parameters use null when None.
     unsafe { mujoco_c::mjd_quatIntegrate(
