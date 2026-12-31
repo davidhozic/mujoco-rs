@@ -121,16 +121,16 @@ macro_rules! writable_tables {
 }
 
 writable_tables! {
-    body_sameframe,        body_contype,          body_conaffinity,      jnt_group,
+    body_contype,          body_conaffinity,      jnt_group,
     jnt_limited,           jnt_actfrclimited,     jnt_actgravcomp,       dof_simplenum,
-    tree_sleep_policy,     geom_contype,          geom_conaffinity,      geom_group,
+    geom_contype,          geom_conaffinity,      geom_group,
     geom_priority,         geom_sameframe,        site_group,            site_sameframe,
     cam_mode,              cam_projection,        cam_output,            light_mode,
     light_type,            light_castshadow,      light_active,          flex_contype,
     flex_conaffinity,      flex_priority,         flex_selfcollide,      flex_activelayers,
     flex_adhesionside,     flex_ipc,              flex_cellempty,        flex_cagediag,
-    geom_castshadow,       tendon_tensionref,     flex_group,            flex_edgeequality,
-    flexedge_rigid,        flex_flatskin,         skin_group,            tex_colorspace,
+    geom_castshadow,       tendon_tensionref,     flex_group,
+    flex_centered,         flex_flatskin,         skin_group,            tex_colorspace,
     tex_data,              mat_texuniform,        pair_signature,        exclude_signature,
     eq_active0,            tendon_group,          tendon_limited,        tendon_actfrclimited,
     actuator_actlimited,   actuator_actearly,     actuator_group,        actuator_forcelimited,
@@ -139,17 +139,19 @@ writable_tables! {
 }
 
 /// Reports whether `field` is a name field, a path field, the text content, the buffer size, a polygon table, a hull or
-/// tree field, or a value that `set_const` derives from floats, which the layout leaves out.
+/// tree field, the sleep policy, the flex equality mode, or a value that `set_const` derives from floats, which the
+/// layout leaves out.
 fn is_left_out_field(field: &str) -> bool {
     field.starts_with("name_") || field.ends_with("_pathadr")
-        || matches!(field, "names" | "names_map" | "text_data" | "nnames" | "paths" | "npaths" | "nbuffer")
-        || field == "tex_contenttypeadr"
+        || matches!(field, "names" | "names_map" | "text_data" | "paths" | "nbuffer")
+        || matches!(field, "tex_contenttypeadr" | "tree_sleep_policy" | "flex_edgeequality")
         || field == "mesh_extrema" || field.starts_with("mesh_poly")
         || matches!(field, "npolygonmax" | "nmeshdegmax")
-        || matches!(field, "bvh_child" | "bvh_nodeid" | "oct_child" | "noct" | "mesh_octadr" | "mesh_octnum")
-        || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple" | "flex_centered")
+        || field.starts_with("flexedge_J_") || matches!(field, "flex_vertcell" | "flex_vertnode" | "efmC_perm")
+        || matches!(field, "bvh_child" | "bvh_nodeid" | "oct_child" | "mesh_octadr" | "mesh_octnum")
+        || matches!(field, "ngravcomp" | "jnt_actuatorid" | "tendon_actuatorid" | "body_simple" | "body_sameframe")
         || matches!(field, "mesh_face" | "mesh_facenormal" | "mesh_facetexcoord" | "mesh_graph")
-        || matches!(field, "nmeshhullvert" | "nmeshhullblk" | "mesh_hullvertadr" | "mesh_hullblk" | "mesh_hulledge_id")
+        || matches!(field, "mesh_hullvertadr" | "mesh_hullblk" | "mesh_hulledge_id")
 }
 
 /// Returns the base model XML with the mesh vertices moved, so the compiler builds another hull and tree.
@@ -186,9 +188,8 @@ fn header_fields() -> (BTreeSet<String>, BTreeSet<String>) {
 
 /* Tests. */
 
-/// The layout names every size of the header, and every non-float table that no safe accessor
-/// writes, apart from the name, path, text, buffer size, hull and tree fields and the values that
-/// `set_const` derives from floats.
+/// The layout names every size in `MJMODEL_SIZES_LAYOUT`, and every other size and non-float table that no
+/// safe accessor writes, apart from the fields in [`is_left_out_field`].
 #[test]
 fn test_the_layout_covers_the_header() {
     let (mut sizes, mut tables) = header_fields();
@@ -204,14 +205,13 @@ fn test_the_layout_covers_the_header() {
     assert_eq!(&compared | &writable, tables);
 }
 
-/// A model that differs from the base only in floats, names, text, the mesh hull and tree, and safely
-/// written tables passes every gate.
+/// A model that differs from the base only in floats, names and text of equal length, the mesh hull and tree,
+/// and safely written tables passes every gate.
 #[test]
 fn test_every_gate_accepts_a_safe_write() {
     let base = base();
-    let mut edited = MjModel::from_xml_string(&moved_mesh_xml().replace("trunk", "a_longer_trunk")
+    let mut edited = MjModel::from_xml_string(&moved_mesh_xml().replace("trunk", "torso")
         .replace("hello", "world")).unwrap();
-    assert_ne!(base.ffi().nbuffer, edited.ffi().nbuffer, "the rename must change the buffer size");
     reverse_writable_tables(&mut edited);
     edited.geom_size_mut().iter_mut().flatten().for_each(|size| *size *= 2.0);
 
@@ -221,26 +221,6 @@ fn test_every_gate_accepts_a_safe_write() {
     assert!(MjvScene::new(&base, 100).is_compatible_with_model(&edited));
     assert!(MjvScene::new(&base, 100).is_compatible_with_scene(&MjvScene::new(&edited, 10)));
     assert!(base.body("trunk").unwrap().try_view(&edited).is_ok());
-}
-
-/// A non-uniform mesh scale resizes only the octree of an `sdf` geom, and every gate accepts the result.
-#[test]
-fn test_every_gate_accepts_a_resized_octree() {
-    let sdf = BASE_XML.replace("<site name='s_trunk'/>",
-        "<site name='s_trunk'/>\n    <geom name='g_sdf' type='sdf' mesh='ms' contype='0' conaffinity='0'/>");
-    let base = MjModel::from_xml_string(&sdf).unwrap();
-    let scaled = MjModel::from_xml_string(&sdf.replace("<mesh name='ms'", "<mesh name='ms' scale='3 1 1'")).unwrap();
-    assert_ne!(base.ffi().noct, scaled.ffi().noct, "the scale must resize the octree");
-
-    assert!(base.is_compatible_with_model(&scaled));
-    assert!(base.is_asset_compatible_with_model(&scaled));
-    assert!(MjvScene::new(&base, 100).is_compatible_with_model(&scaled));
-    assert!(base.body("trunk").unwrap().try_view(&scaled).is_ok());
-
-    let mut data = MjData::new(&base);
-    data.step();
-    data.swap_model(&scaled);
-    data.step();
 }
 
 /// A swap installs a compatible model and returns the old one, and data then steps with it.

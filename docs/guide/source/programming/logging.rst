@@ -62,7 +62,7 @@ An example (using the `env_logger <https://docs.rs/env_logger/0.11.11/env_logger
 
     fn main() {
         env_logger::init();  // Any `log` backend works.
-        // SAFETY: no other thread uses MuJoCo yet.
+        // SAFETY: no other thread uses MuJoCo yet and the backend does not call MuJoCo's functions.
         unsafe { install_logging_hook() };
 
         // log's logging function
@@ -138,7 +138,7 @@ All ``log_`` function calls (and internal MuJoCo calls) will now be redirected t
     }
 
     fn main() {
-        // SAFETY: no other thread uses MuJoCo yet.
+        // SAFETY: no other thread uses MuJoCo yet and the handler does not call MuJoCo functions.
         unsafe { set_log_handler(handler) };
         log_warning("the handler receives this, and the `log` backend receives nothing");
     }

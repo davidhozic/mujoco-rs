@@ -887,7 +887,7 @@ macro_rules! probe_touch {
 #[macro_export]
 macro_rules! array_read_doc {
     (unsafe, $doc:literal) => {
-        concat!("Immutable slice of the ", $doc, " array.\n\n# Safety\n\nMuJoCo allocates this array in the `mjData` arena and never zeroes it. The caller must ensure that the pipeline stage which computes the array has run for the current state, for example through [`MjData::forward`](crate::wrappers::mj_data::MjData::forward) or [`MjData::step`](crate::wrappers::mj_data::MjData::step). A read before that stage reads uninitialized memory.")
+        concat!("Immutable slice of the ", $doc, " array.\n\n# Safety\n\nMuJoCo leaves this array uninitialized until the pipeline stage that computes it. Before calling this method, make sure that stage was already run for the current state and that the used options (e.g., the solver) don't cause MuJoCo to skip computing the array.")
     };
     ($doc:literal) => {
         concat!("Immutable slice of the ", $doc, " array.")

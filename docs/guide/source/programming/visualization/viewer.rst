@@ -362,10 +362,15 @@ and :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>sync_model
 .. code-block:: rust
 
     viewer.with_state_lock(|mut lock| {
-        lock.sync_model_opt(data.model_opt_mut());
+        // SAFETY: step() runs before the results are used again.
+        lock.sync_model_opt(unsafe { data.model_opt_mut() });
         lock.sync_model_vis(data.model_vis_mut());
         lock.sync_model_stat(data.model_stat_mut());
     }).unwrap();
+
+The syncs do not recompute any results. The requirements of
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` also apply to the option changes that
+the user makes in the viewer.
 
 This requires the ``M`` bound inside |mj_data| to be
 :docs-rs:`~mujoco_rs::wrappers::mj_model::traits::<trait>ModelTypeMut` (e.g., ``Box<MjModel>``).

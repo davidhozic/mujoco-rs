@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::collections::BTreeSet;
-use std::ops::DerefMut;
+use std::ops::{DerefMut, Range};
 use std::num::NonZero;
 use std::error::Error;
 use std::fmt::Display;
@@ -119,6 +119,19 @@ const _: () = assert!(
         == count_byte(HELP_MENU_VALUES.as_bytes(), b'\n'),
     "HELP_MENU_TITLES and HELP_MENU_VALUES must have the same number of lines"
 );
+
+/// Returns the ranges of the mesh with `mesh_id` in the polygon, polygon vertex and polygon map arrays.
+fn mesh_polygon_ranges(model: &MjModel, mesh_id: usize) -> [Range<usize>; 3] {
+    let range = |adr: i32, num: i32| adr as usize..(adr + num) as usize;
+    // The parts of one mesh are contiguous.
+    let packed = |adr: &[i32], num: &[i32]| adr.first().map_or(0..0, |&start| range(start, num.iter().sum()));
+
+    let poly = range(model.mesh_polyadr()[mesh_id], model.mesh_polynum()[mesh_id]);
+    let vert = range(model.mesh_vertadr()[mesh_id], model.mesh_vertnum()[mesh_id]);
+    let polyvert = packed(&model.mesh_polyvertadr()[poly.clone()], &model.mesh_polyvertnum()[poly.clone()]);
+    let polymap = packed(&model.mesh_polymapadr()[vert.clone()], &model.mesh_polymapnum()[vert]);
+    [poly, polyvert, polymap]
+}
 
 /// Translates the `display_scale` of a high-dpi display (1.0 being normal) into MuJoCo's font size,
 /// that approximately follows the auto-scaling of egui's font.
@@ -388,8 +401,13 @@ impl ViewerSharedState {
 
     /// Performs a bidirectional three-way merge of [`MjModel::opt`] between the viewer's
     /// passive model and the provided option struct.
+    ///
+    /// When `opt` comes from [`MjData::model_opt_mut`], the requirements of that method also apply to
+    /// the changes that the user makes in the viewer.
     pub fn sync_model_opt(&mut self, opt: &mut MjOption) {
-        ThreeWayMerge::merge(opt, self.data_passive.model_opt_mut(), &mut self.prev_opt);
+        // After `cone` changes from elliptic to pyramidal, `mj_contactForce` can read past the contact's
+        // old forces until recomputed results are synced. This is a MuJoCo bug.
+        ThreeWayMerge::merge(opt, unsafe { self.data_passive.model_opt_mut() }, &mut self.prev_opt);
         self.last_opt_sync_time = Instant::now();
     }
 
@@ -484,7 +502,7 @@ impl ViewerSharedState {
     /// (`mesh_vert`), per-vertex normals (`mesh_normal`), UV texture coordinates
     /// (`mesh_texcoord`), face-vertex indices (`mesh_face`), face-normal indices
     /// (`mesh_facenormal`), face-texcoord indices (`mesh_facetexcoord`), and convex
-    /// hull graph data (`mesh_graph`).
+    /// hull graph data (`mesh_graph`). The mesh polygons (`mesh_poly*`) are copied too.
     ///
     /// The upload is processed on the next call to [`MjViewer::render`], at which point
     /// the updated mesh will be reflected in the scene.
@@ -507,10 +525,15 @@ impl ViewerSharedState {
         let face_adr = model.mesh_faceadr()[mesh_id] as usize;
         let face_num = model.mesh_facenum()[mesh_id] as usize;
         let graph_range = optional_sparse_addr_range(model.mesh_graphadr(), mesh_id, model.mesh_graph().len());
+        let polygon_ranges = mesh_polygon_ranges(model, mesh_id);
+        // The layout only compares the total numbers of polygons.
+        if polygon_ranges != mesh_polygon_ranges(self.data_passive.model(), mesh_id) {
+            return Err(MjViewerError::IncompatibleModel);
+        }
+        let [poly, polyvert, polymap] = polygon_ranges;
+        let vert = vert_adr..vert_adr + vert_num;
         // SAFETY: no model swap happens here; only mesh values change.
         let passive = unsafe { self.data_passive.model_mut() };
-        passive.mesh_vert_mut()[vert_adr..vert_adr + vert_num]
-            .copy_from_slice(&model.mesh_vert()[vert_adr..vert_adr + vert_num]);
         passive.mesh_normal_mut()[normal_adr..normal_adr + normal_num]
             .copy_from_slice(&model.mesh_normal()[normal_adr..normal_adr + normal_num]);
         if texcoord_adr >= 0 {
@@ -519,6 +542,8 @@ impl ViewerSharedState {
                 .copy_from_slice(&model.mesh_texcoord()[texcoord_adr..texcoord_adr + texcoord_num]);
         }
         unsafe {
+            passive.mesh_vert_mut()[vert_adr..vert_adr + vert_num]
+                .copy_from_slice(&model.mesh_vert()[vert_adr..vert_adr + vert_num]);
             passive.mesh_face_mut()[face_adr..face_adr + face_num]
                 .copy_from_slice(&model.mesh_face()[face_adr..face_adr + face_num]);
             passive.mesh_facenormal_mut()[face_adr..face_adr + face_num]
@@ -529,6 +554,19 @@ impl ViewerSharedState {
                 passive.mesh_graph_mut()[graph_adr..graph_adr + mesh_graph_len]
                     .copy_from_slice(&model.mesh_graph()[graph_adr..graph_adr + mesh_graph_len]);
             }
+
+            passive.mesh_polynormal_mut()[poly.clone()].copy_from_slice(&model.mesh_polynormal()[poly.clone()]);
+            passive.mesh_polyvertadr_mut()[poly.clone()].copy_from_slice(&model.mesh_polyvertadr()[poly.clone()]);
+            passive.mesh_polyvertnum_mut()[poly.clone()].copy_from_slice(&model.mesh_polyvertnum()[poly]);
+            passive.mesh_polyvert_mut()[polyvert.clone()].copy_from_slice(&model.mesh_polyvert()[polyvert]);
+            passive.mesh_polymapadr_mut()[vert.clone()].copy_from_slice(&model.mesh_polymapadr()[vert.clone()]);
+            passive.mesh_polymapnum_mut()[vert.clone()].copy_from_slice(&model.mesh_polymapnum()[vert]);
+            passive.mesh_polymap_mut()[polymap.clone()].copy_from_slice(&model.mesh_polymap()[polymap]);
+
+            // Ensure that enough space gets allocated, in the event that a large enough mesh was copied in.
+            let passive = passive.ffi_mut();
+            passive.npolygonmax = passive.npolygonmax.max(model.npolygonmax());
+            passive.nmeshdegmax = passive.nmeshdegmax.max(model.nmeshdegmax());
         }
         self.mesh_reupload_pending.insert(mesh_id);
         Ok(())
@@ -541,7 +579,7 @@ impl ViewerSharedState {
     /// (`mesh_vert`), per-vertex normals (`mesh_normal`), UV texture coordinates
     /// (`mesh_texcoord`), face-vertex indices (`mesh_face`), face-normal indices
     /// (`mesh_facenormal`), face-texcoord indices (`mesh_facetexcoord`), and convex
-    /// hull graph data (`mesh_graph`).
+    /// hull graph data (`mesh_graph`). The mesh polygons (`mesh_poly*`) are copied too.
     ///
     /// # Errors
     /// - [`MjViewerError::IncompatibleModel`] if `model` is not compatible with the viewer's passive model.
@@ -549,14 +587,28 @@ impl ViewerSharedState {
         self.check_asset_compatible(model)?;
         // SAFETY: no model swap happens here; only mesh values change.
         let passive = unsafe { self.data_passive.model_mut() };
-        passive.mesh_vert_mut().copy_from_slice(model.mesh_vert());
         passive.mesh_normal_mut().copy_from_slice(model.mesh_normal());
         passive.mesh_texcoord_mut().copy_from_slice(model.mesh_texcoord());
         unsafe {
+            passive.mesh_vert_mut().copy_from_slice(model.mesh_vert());
             passive.mesh_face_mut().copy_from_slice(model.mesh_face());
             passive.mesh_facenormal_mut().copy_from_slice(model.mesh_facenormal());
             passive.mesh_facetexcoord_mut().copy_from_slice(model.mesh_facetexcoord());
             passive.mesh_graph_mut().copy_from_slice(model.mesh_graph());
+
+            passive.mesh_polynum_mut().copy_from_slice(model.mesh_polynum());
+            passive.mesh_polyadr_mut().copy_from_slice(model.mesh_polyadr());
+            passive.mesh_polynormal_mut().copy_from_slice(model.mesh_polynormal());
+            passive.mesh_polyvertadr_mut().copy_from_slice(model.mesh_polyvertadr());
+            passive.mesh_polyvertnum_mut().copy_from_slice(model.mesh_polyvertnum());
+            passive.mesh_polyvert_mut().copy_from_slice(model.mesh_polyvert());
+            passive.mesh_polymapadr_mut().copy_from_slice(model.mesh_polymapadr());
+            passive.mesh_polymapnum_mut().copy_from_slice(model.mesh_polymapnum());
+            passive.mesh_polymap_mut().copy_from_slice(model.mesh_polymap());
+
+            let passive = passive.ffi_mut();
+            passive.npolygonmax = model.npolygonmax();
+            passive.nmeshdegmax = model.nmeshdegmax();
         }
         self.mesh_reupload_pending.extend(0..model.nmesh() as usize);
         Ok(())
@@ -774,6 +826,12 @@ pub struct MjViewer {
     fps_timer: Instant,
     fps_smooth: f64,
 
+    /* User interface */
+    // Must drop before the window and the event loop, whose display egui can still use,
+    // otherwise the viewer segment-faults upon exit.
+    #[cfg(feature = "viewer-ui")]
+    ui: ui::ViewerUI,
+
     /* OpenGL */
     adapter: RenderBase,
     event_loop: EventLoop<()>,
@@ -787,10 +845,6 @@ pub struct MjViewer {
     /// Allows [`MjViewer::running`] to read the flag without locking the mutex on every call
     /// (the user's sim loop polls this on every iteration).
     running_flag: Arc<AtomicBool>,
-
-    /* User interface */
-    #[cfg(feature = "viewer-ui")]
-    ui: ui::ViewerUI,
 
     status: ViewerStatusBit,
 
@@ -998,8 +1052,8 @@ impl MjViewer {
     /// passive model and the provided option struct.
     /// This is a proxy to [`ViewerSharedState::sync_model_opt`].
     ///
-    /// This allows updating physics options without requiring `unsafe` access via
-    /// [`MjData::model_mut`] or manipulating the viewer's shared state directly.
+    /// When `opt` comes from [`MjData::model_opt_mut`], the requirements of that method also apply to
+    /// the changes that the user makes in the viewer.
     pub fn sync_model_opt(&mut self, opt: &mut MjOption) {
         self.shared_state.lock_unpoison().sync_model_opt(opt);
     }
@@ -2082,18 +2136,24 @@ impl MjViewerBuilder {
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
         let ngeom = model.ffi().ngeom as usize;
-        let scene = MjvScene::new(model, ngeom + self.max_user_geoms + EXTRA_SCENE_GEOM_SPACE);
+        let mut scene = MjvScene::new(model, ngeom + self.max_user_geoms + EXTRA_SCENE_GEOM_SPACE);
         // SAFETY: The OpenGL context was made current above via gl_surface.
         let context = unsafe { MjViewer::make_render_context(
             model,
             gl_surface,
             window.scale_factor()
         ) };
-        let camera  = MjvCamera::new_free(model);
 
-        // Tracking of changes made between syncs
-        let shared_state = Arc::new(Mutex::new(ViewerSharedState::new(model, self.max_user_geoms)));
-        let running_flag = shared_state.lock_unpoison().running.clone();
+        let mut state = ViewerSharedState::new(model, self.max_user_geoms);
+        let mut camera = MjvCamera::new_free(model);
+        let opt = MjvOption::default();
+
+        // Initialize scene's state (cameras) in the event some event is trigerred sooner than
+        // the first scene update.
+        scene.update(&mut state.data_passive, &opt, &state.pert, &mut camera);
+
+        let running_flag = state.running.clone();
+        let shared_state = Arc::new(Mutex::new(state));
 
         // OpenGL context proxy
         #[cfg(feature = "viewer-ui")]
@@ -2125,7 +2185,7 @@ impl MjViewerBuilder {
             scene,
             context,
             camera,
-            opt: MjvOption::default(),
+            opt,
             ncam: model.ffi().ncam,
             shared_state,
             running_flag,

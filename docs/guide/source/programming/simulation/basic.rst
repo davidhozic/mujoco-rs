@@ -97,6 +97,7 @@ for use from the Python programming language.
     ``ModelType`` and ``ModelTypeMut`` are ``unsafe`` traits with two rules: every ``deref`` call
     returns the same |mj_model|, and that model stays valid and in place for as long as the
     container lives. Plain ``Deref`` does not guarantee the rules on its own.
+    If the container implements ``Clone``, make sure that the clone gives the same model or a copy of it.
 
     To use a container of your own, implement ``Deref`` and then add the ``unsafe impl``:
 
@@ -226,24 +227,30 @@ Direct mutation with ``model_opt_mut`` / ``model_vis_mut`` / ``model_stat_mut``
 -------------------------------------------------------------------------------
 
 When the model-handle type ``M`` implements ``ModelTypeMut``
-(e.g., ``Box<MjModel>``), the safe accessors
+(e.g., ``Box<MjModel>``), the accessors
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut`,
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_vis_mut`, and
 :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_stat_mut`
 give direct mutable access to the model's physics options, visualization settings,
 and statistics respectively.
+``model_opt_mut`` is ``unsafe``, because some options must match the results that |mj_data| already holds.
+After changing the ``jacobian``, the ``cone`` or the ``integrator``, call
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>step` or
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before using any contact or constraint results.
 
 .. code-block:: rust
     :linenos:
-    :emphasize-lines: 6, 7
+    :emphasize-lines: 6-9
 
     use mujoco_rs::prelude::*;
 
     fn main() {
         let model = Box::new(MjModel::from_xml("model.xml").expect("could not load the model"));
         let mut data = MjData::new(model);
-        data.model_opt_mut().timestep = 0.004;
-        data.model_opt_mut().gravity[2] = -5.0;
+        // SAFETY: the timestep and the gravity have no requirements.
+        let option = unsafe { data.model_opt_mut() };
+        option.timestep = 0.004;
+        option.gravity[2] = -5.0;
     }
 
 .. note::
@@ -271,6 +278,8 @@ When ``M`` does not implement ``ModelTypeMut`` (e.g., ``Arc<MjModel>``), or when
 swap in an entirely different model instance, use the ``swap_model`` method
 or the ``try_swap_model`` method,
 which swap the |mj_model| owned by |mj_data| for the |mj_model| given as parameter.
+If the new model changes the ``jacobian``, the ``cone`` or the ``integrator``, also call
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>forward` before using any contact or constraint results.
 
 .. code-block:: rust
     :linenos:

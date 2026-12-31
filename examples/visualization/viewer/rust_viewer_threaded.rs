@@ -34,7 +34,9 @@ fn main() {
             {
                 let mut lock = shared_state.lock().unwrap();
                 lock.sync_data(&mut data);
-                lock.sync_model_opt(data.model_opt_mut());
+                // SAFETY: step() runs before the results are used again. If sleep gets enabled in
+                // the viewer, reset() must be called instead.
+                lock.sync_model_opt(unsafe { data.model_opt_mut() });
                 lock.sync_model_vis(data.model_vis_mut());
                 lock.sync_model_stat(data.model_stat_mut());
                 // OR

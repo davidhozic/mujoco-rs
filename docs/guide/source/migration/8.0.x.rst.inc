@@ -19,23 +19,98 @@ Constraint update has no cone Hessian flag
     data.constraint_update(&jar, Some(&mut cost)).unwrap();
 
 
-.. _migrate_8_0_make_constraint:
+Read-only ``threadlock`` and ``solver_niter``
+---------------------------------------------
+``MjData::set_threadlock`` and ``MjData::with_threadlock`` have been removed, because
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>threadlock` is internal state of MuJoCo.
 
-Constraint construction is unsafe
----------------------------------
+``MjData::solver_niter_mut`` has been removed, because
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>solver_niter` is an output of the solver.
 
-:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` is now an ``unsafe fn``.
-Call :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>collision` first.
+.. _migrate_8_0_stages:
+
+Pipeline stages need their prior stages
+---------------------------------------
+
+Some |mj_data| methods that run or read a single pipeline stage now panic when the results of the prior stages
+are missing.
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>make_constraint` also panics when old
+constraints are still present.
 
 .. code-block:: rust
 
     // Before
+    data.step();
     data.make_constraint();
 
     // After
+    data.step();
     data.collision();
-    // SAFETY: collision ran immediately before this call.
-    unsafe { data.make_constraint() };
+    data.make_constraint();
+
+.. _migrate_8_0_unsafe_options:
+
+Changes of physics options on existing data
+-------------------------------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` is now an ``unsafe fn``.
+
+.. code-block:: rust
+
+    // Before
+    data.model_opt_mut().timestep = 0.001;
+
+    // After
+    // SAFETY: the timestep has no requirements.
+    unsafe { data.model_opt_mut() }.timestep = 0.001;
+
+
+Sleep, flex edge, mesh, tendon and frame arrays are unsafe to mutate
+--------------------------------------------------------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tree_sleep_policy_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_edgeequality_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flexedge_rigid_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_vert_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>mesh_polynormal_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>body_sameframe_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffness_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_stiffnesspoly_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_damping_mut` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>tendon_dampingpoly_mut` are now ``unsafe fn``.
+The tendon fields and ``sameframe`` of the body are also read-only in the mutable views.
+To change them through a view, use the unsafe ``as_mut_slice`` method of the field.
+
+.. code-block:: rust
+
+    // Before
+    model.tree_sleep_policy_mut()[0] = MjtSleepPolicy::mjSLEEP_NEVER;
+
+    // After
+    // SAFETY: every tree can use this policy.
+    unsafe { model.tree_sleep_policy_mut()[0] = MjtSleepPolicy::mjSLEEP_NEVER; }
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>tree_awake_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>body_awake_mut` and ``awake`` of the mutable body view
+are now also unsafe to mutate. These are outputs which are not to be changed, thus remove such writes.
+
+
+Models with different lengths of names are incompatible
+-------------------------------------------------------
+
+Two models are now compatible only when their names have an equal total length. The same applies to their asset paths.
+This affects every method that needs a compatible model, for example
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>swap_model` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>copy_to`.
+If you rename an element or change the path of an asset, create a new |mj_data| from the new model.
+
+.. code-block:: rust
+
+    // Before
+    data.swap_model(renamed_model);
+
+    // After
+    let mut data = MjData::new(renamed_model);
 
 
 A flex has a list of materials
@@ -47,7 +122,7 @@ A flex has a list of materials
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex::<method>set_material` replaces the material list
   with the names in a whitespace-separated string.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsFlex::<method>append_material` appends a material name
-  into the list of materials. A flex can take no material, one material or one material per element.
+  into the list of materials.
 
 .. code-block:: rust
 
@@ -80,6 +155,30 @@ are now an ``Option``. Using ``None`` will result in default values.
     };
 
 
+Plugins of default classes
+--------------------------
+
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsGeom::<method>plugin_mut`,
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsMesh::<method>plugin_mut` and
+:docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsActuator::<method>plugin_mut`
+(and their getters ``plugin``) are no longer available for members of a default class.
+Set the plugin on each element instead.
+
+.. code-block:: rust
+
+    // Before
+    let geom = spec.add_default("class", None).geom_mut();
+    let plugin = geom.plugin_mut();
+    plugin.set_active(true);
+    plugin.set_name("instance");
+
+    // After
+    let geom = spec.world_body_mut().add_geom();
+    let plugin = geom.plugin_mut();
+    plugin.set_active(true);
+    plugin.set_name("instance");
+
+
 Removed deprecated methods and error variants
 ---------------------------------------------
 
@@ -103,7 +202,7 @@ Removed deprecated methods and error variants
      - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>default`
    * - ``MjsFrame::set_childclass``, ``with_childclass``
      - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>set_default`
-   * - ``MjsTendon::try_wrap_*``
+   * - ``MjsTendon::try_wrap_*``, except ``try_wrap_mut``
      - ``wrap_*``, for example :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsTendon::<method>wrap_site`
    * - ``MjModel::try_clone``, ``MjData::try_clone``
      - ``clone``
@@ -191,7 +290,8 @@ you should update your code to import either from the prelude or directly from r
 
 
 Due to Rust's limits, we can't deprecate imports without causing breaking changes.
-Specifically, the following circumstances will now result in a compiler error:
+Specifically, the following circumstances will now result in a compiler error
+(a ``pub use`` glob counts as a glob import):
 
 - Using a deprecated name while its owning module is also glob-imported. The name is then ambiguous.
 
@@ -220,6 +320,27 @@ Specifically, the following circumstances will now result in a compiler error:
       // After
       use mujoco_rs::prelude::*;
       let model = MjModel::from_xml("model.xml").unwrap();
+
+- Glob-importing both a parent module and the prelude (or :docs-rs:`mujoco_rs::wrappers`), when the
+  parent already imports the same name. This is common in test modules. Remove the second glob import:
+
+  .. code-block:: rust
+
+      use mujoco_rs::wrappers::mj_data::MjJointDataView;
+      use mujoco_rs::prelude::*;
+
+      // Before
+      mod tests {
+          use super::*;
+          use mujoco_rs::prelude::*;
+          fn check(view: &MjJointDataView) {}  // error: `MjJointDataView` is ambiguous
+      }
+
+      // After
+      mod tests {
+          use super::*;
+          fn check(view: &MjJointDataView) {}
+      }
 
 - Importing the variants of an enum through its deprecated path. Use the path of the owning module:
 

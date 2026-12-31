@@ -97,6 +97,7 @@ impl MjVfs {
     }
 
     /// Adds a file from disk to the virtual file system, searching in `directory`. 
+    /// A file that cannot be read is added as an empty file, without an error.
     /// # Returns
     /// `Ok(())` on success.
     /// # Errors
@@ -122,6 +123,7 @@ impl MjVfs {
     }
 
     /// Adds a file from disk to the virtual file system.
+    /// A file that cannot be read is added as an empty file, without an error.
     /// # Returns
     /// `Ok(())` on success.
     /// # Errors
@@ -197,7 +199,7 @@ impl MjVfs {
     /// although it is not strictly needed.
     /// 
     /// The opposite of [`mj_addFileVFS`], the [`mj_addBufferVFS`] MuJoCo function,
-    /// wrapped by [`MjVfs::add_from_buffer`], does not transform the path in any way.
+    /// wrapped by [`MjVfs::add_from_buffer`], only normalizes the path (`.`, `..` and separators).
     /// Thus, to check whether buffered data was stored into the VFS, call [`MjVfs::contains_buffer`],
     /// as this method ([`MjVfs::contains_file_in`]) will return false for those,
     /// unless you match the behavior manually.
@@ -237,7 +239,7 @@ impl MjVfs {
     /// although it is not strictly needed.
     /// 
     /// The opposite of [`mj_addFileVFS`], the [`mj_addBufferVFS`] MuJoCo function,
-    /// wrapped by [`MjVfs::add_from_buffer`], does not transform the path in any way.
+    /// wrapped by [`MjVfs::add_from_buffer`], only normalizes the path (`.`, `..` and separators).
     /// Thus, to check whether buffered data was stored into the VFS, call [`MjVfs::contains_buffer`],
     /// as this method ([`MjVfs::contains_file`]) will return false for those,
     /// unless you match the behavior manually.
@@ -261,8 +263,8 @@ impl MjVfs {
     }
 
     /// Check if a buffer that [`MjVfs::add_from_buffer`] added exists in VFS. The lookup matches
-    /// `name` exactly, including case. MuJoCo reduces `.` and `..` as it adds the buffer, so pass
-    /// the reduced name.
+    /// `name` exactly, including case. When adding a buffer, MuJoCo resolves `.` and `..`, removes
+    /// repeated separators and replaces `\` with `/`, thus `name` must be given in that final form.
     /// 
     /// Wraps [`mj_containsBufferVFS`].
     /// 

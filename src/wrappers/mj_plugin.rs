@@ -15,8 +15,8 @@ pub type MjPluginLibraryLoadCallback =
 /// Loads a single MuJoCo plugin shared library. Wraps [`mj_loadPluginLibrary`].
 ///
 /// # Note
-/// A load failure is not reported here: on Unix MuJoCo calls `mju_error`, whose default handler
-/// prints the message and ends the process; on Windows MuJoCo discards the result.
+/// A load failure is not reported here: MuJoCo calls `mju_error`, whose default handler
+/// prints the message and ends the process.
 ///
 /// # Errors
 /// Returns [`MjPluginError`] if `path` is not valid UTF-8 or contains a null byte.

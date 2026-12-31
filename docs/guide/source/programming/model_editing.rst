@@ -215,8 +215,8 @@ as described in the :ref:`basic_sim` chapter. The swap keeps the existing |mj_da
 only a compatible model, which can be checked by
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_compatible_with_model`.
 A compatible model shares the same element tree, type of each element (joint, geom, site, etc.),
-material of each element, and every size that fixes an |mj_data| buffer, such as
-``nuserdata``, ``na`` and ``nout``. Most numeric attribute changes therefore keep compatibility,
+material of each element, total length of names and asset paths, and every size that fixes
+an |mj_data| buffer, such as ``nuserdata``, ``na`` and ``nout``. Most numeric attribute changes therefore keep compatibility,
 while structural changes (e.g., an added or deleted element, a changed joint type, etc.) break compatibility.
 
 
@@ -242,7 +242,7 @@ except under the following situations:
 
 Note that these attachments don't include just direct attachments of |mj_spec|, but also
 any other model-editing element. Attaching inside a single |mj_spec| shares nothing.
-The restriction is a consequence of MuJoCo using non-atomic reference counting.
+The restriction exists because the attached specifications share state that MuJoCo does not synchronize.
 
 Sending a |mj_spec| to another thread does not compile:
 
@@ -401,12 +401,12 @@ The world body does carry it, and it returns
 frees the element during the deletion, so a second deletion of the same element is use-after-free. The caller carries three obligations:
 
 - Delete each element at most once.
-- Do not delete an element that the deletion of a body or a frame already took out of the
-  specification.
-- Do not use the handle of an element that the deletion of a body or a frame freed.
+- Do not delete an element that an earlier deletion already took out of the specification.
+- Do not use the handle of an element that an earlier deletion freed.
 
 Deleting a body or a frame deletes its whole subtree, and it frees every actuator, sensor,
-tendon, equality, pair and exclude that refers to the subtree. The last two obligations follow from
+tendon, equality, pair and exclude that refers to the subtree. The deletion of any element also
+frees the tuples that refer to it. The last two obligations follow from
 that: an iterator collected before such a deletion still hands out the handles it took.
 
 The borrow checker covers the ordinary case, because a handle borrows the specification and a
@@ -643,7 +643,8 @@ config struct --- :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>PositionCo
 :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>OrientationConfig` --- in which those nullable
 parameters are ``Option`` fields. A config is built either with struct-update syntax or with the
 chainable ``with_*`` builder methods (which take the inner value and wrap optional fields in
-``Some``), so only the relevant fields need to be set; everything else stays at its MuJoCo default:
+``Some``), so only the relevant fields need to be set. An ``Option`` field that is not set stays at its MuJoCo
+default, while other fields (e.g., ``kp``) default to 0:
 
 .. code-block:: rust
 

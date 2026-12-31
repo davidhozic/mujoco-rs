@@ -7,6 +7,7 @@ Programming
     :maxdepth: 2
 
     changes
+    safety
     simulation/simulation
     logging
     visualization/visualization

@@ -12,7 +12,8 @@ use crate::wrappers::mj_model::MjModel;
 ///
 /// # Safety
 /// Every [`Deref::deref`] call must return the same [`MjModel`], and that model must stay valid and
-/// in place for as long as the implementing value lives.
+/// in place for as long as the implementing value lives. If the type implements [`Clone`], make sure
+/// that the clone gives the same model or a copy of it.
 pub unsafe trait ModelType: Deref<Target = MjModel> {}
 
 /// Mutable equivalent of [`ModelType`].

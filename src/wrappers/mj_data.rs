@@ -6,7 +6,7 @@ use crate::{getter_setter, mujoco_c::*};
 use crate::util::checked_c_len;
 use crate::error::MjDataError;
 
-use super::mj_model::{MjModel, MjModelLayout, MjtGeomBase, MjtSameFrame, MjtObjBase, MjtStage};
+use super::mj_model::{MjModel, MjModelLayout, MjtGeomBase, MjtSameFrame, MjtObjBase, MjtStage, MjtEnableBit, MjtSolver, MjtIntegrator};
 use super::mj_statistic::{MjWarningStat, MjTimerStat, MjSolverStat};
 use super::mj_model::traits::{ModelTypeMut, ModelType};
 use super::fun::utility::mju_norm_3;
@@ -45,6 +45,11 @@ pub type MjtTimer = mjtTimer;
 /// Sleep state of an object.
 pub type MjtSleepState = mjtSleepState;
 /*******************************************/
+
+/// MuJoCo does not print a sparse matrix or its pattern above this size.
+const MAX_PRINTED_COLUMNS: i64 = 300;
+// The limit is internal to MuJoCo: on an upgrade, compare it with `engine_print.c` first.
+const _: () = assert!(mjVERSION_HEADER == 4_002_000);
 
 
 /**************************************************************************************************/
@@ -105,6 +110,10 @@ impl<M: ModelType> MjData<M> {
     /// 
     /// # Notes
     /// This method only validates the model memory layout.
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// after the swap, before using contact or constraint results.
+    /// If `model` enables sleep, call [`MjData::reset`] instead.
+    ///
     /// **Not all model parameters are safe (for correct simulation) to change at runtime.**
     /// See [here](https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes)
     /// to see what parameters can be changed.
@@ -134,6 +143,9 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `model` is not compatible with the model
     /// this data belongs to (see [`MjModel::is_compatible_with_model`]).
+    ///
+    /// # Note
+    /// The notes of [`MjData::swap_model`] also apply.
     pub fn try_swap_model(&mut self, model: M) -> Result<M, MjDataError> {
         if !self.model.is_compatible_with_model(&model) {
             return Err(MjDataError::IncompatibleModel {
@@ -154,6 +166,9 @@ impl<M: ModelType> MjData<M> {
     /// The `model` must be compatible such that the expected memory
     /// structure is preserved for the needed use. Each plugin instance must also keep its plugin
     /// (an equal `plugin` table), because this data holds the state that plugin created.
+    ///
+    /// The requirements of [`MjData::model_opt_mut`] also apply. They include a changed flex stiffness
+    /// while sleep is enabled, which has the same requirement as a changed integrator.
     pub unsafe fn swap_model_unchecked(&mut self, model: M) -> M {
         std::mem::replace(&mut self.model, model)
     }
@@ -249,7 +264,18 @@ impl<M: ModelType> MjData<M> {
 
     /// Runs the second phase of a simulation step: computes dynamics and integrates forward
     /// in time, after the user sets controls. Wraps [`mj_step2`].
+    ///
+    /// # Panics
+    /// Panics when:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing;
+    /// - IPC flex contact is enabled together with options that do not support it.
+    ///
+    /// IPC flex contact needs the discrete integrator and the Newton or CG solver. It does not support
+    /// `fwdinv`, sleep, or noslip without [`MjtEnableBit::mjENBL_PRIMALNOSLIP`].
     pub fn step2(&mut self) {
+        self.assert_projected();
+        self.assert_ipc_supported();
         unsafe {
             mj_step2(self.model.ffi(), self.ffi_mut());
         }
@@ -263,7 +289,15 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// [`MjData::forward`] dynamics with skip. Wraps [`mj_forwardSkip`].
+    ///
+    /// # Panics
+    /// Panics when `skipstage` is not [`MjtStage::mjSTAGE_NONE`] and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn forward_skip(&mut self, skipstage: MjtStage, skipsensor: bool) {
+        if skipstage != MjtStage::mjSTAGE_NONE {
+            self.assert_projected();
+        }
         unsafe {
             mj_forwardSkip(self.model.ffi(), self.ffi_mut(), skipstage as i32, skipsensor as i32);
         }
@@ -277,7 +311,13 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// [`MjData::inverse`] dynamics with skip; skipstage is [`MjtStage`]. Wraps [`mj_inverseSkip`].
+    ///
+    /// # Panics
+    /// Panics when `skipstage` is not [`MjtStage::mjSTAGE_NONE`] and the constraint Jacobian is missing.
     pub fn inverse_skip(&mut self, skipstage: MjtStage, skipsensor: bool) {
+        if skipstage != MjtStage::mjSTAGE_NONE {
+            self.assert_jacobian();
+        }
         unsafe {
             mj_inverseSkip(self.model.ffi(), self.ffi_mut(), skipstage as i32, skipsensor as i32);
         }
@@ -291,9 +331,6 @@ impl<M: ModelType> MjData<M> {
     /// This function will return valid results only after running the constraint solver.
     /// The solver runs in [`MjData::step`], [`MjData::step2`] (requires a call to [`MjData::step1`]
     /// first) and [`MjData::forward`].
-    /// 
-    /// Calling it after the constraint array (`efc_force`) is allocated but not initialized
-    /// (e.g., after calling [`MjData::step1`]) will result in garbage values.
     ///
     /// # Panics
     /// Panics when `contact_id` is outside the range of valid contact IDs.
@@ -368,6 +405,9 @@ impl<M: ModelType> MjData<M> {
     /// [`body_awake`](Self::body_awake) -> `&[MjtSleepState]`). The caller must
     /// not call such accessors before a subsequent [`reset`](Self::reset) unless
     /// `debug_value` produces valid bit patterns for them.
+    ///
+    /// The caller must also call [`reset`](Self::reset), [`forward`](Self::forward) or
+    /// [`step`](Self::step) before any other method.
     pub unsafe fn reset_debug(&mut self, debug_value: u8) {
         unsafe { mj_resetDataDebug(self.model.ffi(), self.ffi_mut(), debug_value) }
     }
@@ -398,7 +438,12 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::IoError`] if the file cannot be opened for writing.
     /// # Panics
     /// When either string contains '\0' characters, a panic occurs.
+    ///
+    /// Also panics when the constraint Jacobian is sparse and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn print_formatted<T: AsRef<Path>>(&self, filename: T, float_format: &str) -> Result<(), MjDataError> {
+        self.assert_printable();
         let path = filename.as_ref();
         let path_str = path.to_str()
             .ok_or(MjDataError::InvalidUtf8Path)?;
@@ -419,7 +464,12 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::IoError`] if the file cannot be opened for writing.
     /// # Panics
     /// When the filename contains '\0' characters, a panic occurs.
+    ///
+    /// Also panics when the constraint Jacobian is sparse and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn print<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjDataError> {
+        self.assert_printable();
         let path = filename.as_ref();
         let path_str = path.to_str()
             .ok_or(MjDataError::InvalidUtf8Path)?;
@@ -431,13 +481,76 @@ impl<M: ModelType> MjData<M> {
         Ok(())
     }
 
+    /// Panics when the constraints exist without their Jacobian.
+    fn assert_jacobian(&self) {
+        assert!(
+            self.nefc() == 0 || !self.ffi().efc_J.is_null(),
+            "the constraint Jacobian is missing: call step, step1 or forward first"
+        );
+    }
+
+    /// Panics when the constraints exist without their Jacobian, or when they are not projected but
+    /// the selected solver needs them projected.
+    fn assert_projected(&self) {
+        self.assert_jacobian();
+        assert!(
+            self.nefc() == 0 || !self.ffi().efc_AR.is_null() || !self.model.is_dual(),
+            "the constraints are not projected: call step1 or forward first"
+        );
+    }
+
+    /// Panics when IPC flex contact is enabled with options that do not support it.
+    fn assert_ipc_supported(&self) {
+        let opt = self.model.opt();
+        let unsupported_flags = MjtEnableBit::mjENBL_FWDINV as i32 | MjtEnableBit::mjENBL_SLEEP as i32;
+        let supported = opt.integrator == MjtIntegrator::mjINT_DISCRETE as i32 &&
+            (opt.solver == MjtSolver::mjSOL_NEWTON as i32 || opt.solver == MjtSolver::mjSOL_CG as i32) &&
+            !self.model.is_dual() &&
+            opt.enableflags & unsupported_flags == 0;
+        assert!(
+            supported ||
+            (opt.enableflags & MjtEnableBit::mjENBL_IPC as i32 == 0 && !self.model.flex_ipc().contains(&true)),
+            "IPC flex contact requires the discrete integrator and the Newton or CG solver, without fwdinv, sleep or dual noslip"
+        );
+    }
+
+    /// Panics when an integrator would reuse constraint results that are missing.
+    fn assert_sleep_ready(&self) {
+        // If no islands exist, even with sleep enabled, MuJoCo does not read any jacobians or
+        // projected constraints data.
+        if self.model.opt().enableflags & MjtEnableBit::mjENBL_SLEEP as i32 != 0 && self.ffi().nisland > 0 {
+            self.assert_projected();
+        }
+    }
+
+    /// Panics when MuJoCo would print a sparse matrix that is missing.
+    fn assert_printable(&self) {
+        if !self.model.is_sparse() {
+            return;
+        }
+
+        let data = self.ffi();
+        if self.model.ffi().nv <= MAX_PRINTED_COLUMNS ||
+            (data.nisland > 0 && i64::from(data.nidof) <= MAX_PRINTED_COLUMNS)
+        {
+            self.assert_jacobian();
+        }
+        if self.model.is_dual() && i64::from(data.nefc) <= MAX_PRINTED_COLUMNS {
+            self.assert_projected();
+        }
+    }
+
     /// Run position-dependent computations.
     pub fn fwd_position(&mut self) {
         unsafe { mj_fwdPosition(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Run velocity-dependent computations.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn fwd_velocity(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_fwdVelocity(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -452,12 +565,24 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run selected constraint solver.
+    ///
+    /// # Panics
+    /// Panics when:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn fwd_constraint(&mut self) {
+        self.assert_projected();
         unsafe { mj_fwdConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Euler integrator, semi-implicit in velocity.
+    ///
+    /// # Panics
+    /// Panics when sleep is enabled, constraint islands exist and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn euler(&mut self) {
+        self.assert_sleep_ready();
         unsafe { mj_Euler(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -472,7 +597,13 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Implicit-in-velocity integrators.
+    ///
+    /// # Panics
+    /// Panics when sleep is enabled, constraint islands exist and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn implicit(&mut self) {
+        self.assert_sleep_ready();
         unsafe { mj_implicit(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -482,17 +613,29 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run velocity-dependent computations in inverse dynamics.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn inv_velocity(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_invVelocity(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Apply the analytical formula for inverse constraint dynamics.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn inv_constraint(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_invConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Compare forward and inverse dynamics, save results in `solver_fwdinv`.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn compare_fwd_inv(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_compareFwdInv(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -562,7 +705,11 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Compute actuator transmission lengths and moments.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn transmission(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_transmission(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -635,47 +782,85 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run collision detection.
+    ///
+    /// # Panics
+    /// Panics when the kinematics did not run since the creation or the last reset.
+    /// Call [`MjData::forward_kinematics`] or [`MjData::fwd_position`] first.
     pub fn collision(&mut self) {
+        // The world body always exists. A reset zeroes xmat. mj_kinematics sets xmat to identity.
+        // Zero geom_xmat values lead to an unlimited recursion inside MuJoCo.
+        assert_ne!(
+            self.xmat()[0][0], 0.0,
+            "the kinematics step must run before collision detection"
+        );
         unsafe { mj_collision(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Construct constraints. Wraps [`mj_makeConstraint`].
     ///
-    /// # Safety
-    /// The caller must call [`MjData::collision`] first, without calling any other pipeline method
-    /// in between. Otherwise constraint islands, dual matrices and the effective metric of
-    /// the previous constraints are not reset. In such case, other MuJoCo methods can access
-    /// memory out-of-bounds.
-    pub unsafe fn make_constraint(&mut self) {
-        // SAFETY: the caller guarantees that mj_collision cleared the state of the old constraints.
+    /// # Panics
+    /// Panics when the previous constraints are not cleared. Call [`MjData::collision`] directly before.
+    pub fn make_constraint(&mut self) {
+        // MuJoCo does not reset islands, dual matrices and the effective metric of the old constraints.
+        // We compare tree_island instead of tree counts due to the pointer being overriden regardless
+        // of the cleared length.
+        assert!(
+            self.nefc() == 0 && self.ffi().tree_island.is_null() && self.efm_active() == 0,
+            "the previous constraints are not cleared: call collision directly before make_constraint"
+        );
         unsafe { mj_makeConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Find constraint islands.
+    ///
+    /// # Panics
+    /// Panics when:
+    /// - the effective metric is already built;
+    /// - the constraint Jacobian is missing.
     pub fn island(&mut self) {
+        // The effective metric uses indices of old islands.
+        assert!(
+            self.efm_active() == 0,
+            "the effective metric is already built: call collision and make_constraint directly before island"
+        );
+        self.assert_jacobian();
         unsafe { mj_island(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Compute efc_Y (dual or diagexact), efc_diagA (diagexact), and inverse constraint inertia efc_AR (dual).
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn project_constraint(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_projectConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Compute efc_vel, efc_aref.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn reference_constraint(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_referenceConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Compute efc_state, efc_force, qfrc_constraint.
     /// If cost is not `None`, set `*cost = s(jar)` where `jar = efc_J*qacc - efc_aref`.
+    ///
     /// # Errors
     /// Returns [`MjDataError::BufferTooSmall`] if `jar.len() < nefc` (buffer too small).
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn constraint_update(&mut self, jar: &[MjtNum], cost: Option<&mut MjtNum>) -> Result<(), MjDataError> {
+        self.assert_jacobian();
         let nefc = self.ffi().nefc as usize;
         if jar.len() < nefc {
             return Err(MjDataError::BufferTooSmall { name: "jar", got: jar.len(), needed: nefc });
         }
 
+        // SAFETY: the guard above proves that jar has at least nefc elements.
         unsafe { mj_constraintUpdate(
             self.model.ffi(), self.ffi_mut(),
             jar.as_ptr(), cost.map_or(ptr::null_mut(), |x| x as *mut MjtNum)
@@ -982,7 +1167,8 @@ impl<M: ModelType> MjData<M> {
     /// The caller must ensure `con` is a valid contact for the model in this data. MuJoCo later
     /// indexes several of the stored contact's fields without any bounds check (when building
     /// constraints and when reading contact forces), so a malformed contact can cause out-of-bounds
-    /// access.
+    /// access. The `efc_address` of `con` must also be -1, which is not always the case for
+    /// contacts copied from [`MjData::contact`].
     pub unsafe fn add_contact(&mut self, con: &MjContact) -> Result<(), MjDataError> {
         match unsafe { mj_addContact(self.model.ffi(), self.ffi_mut(), con) } {
             0 => Ok(()),
@@ -1698,8 +1884,8 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// - [`MjDataError::BufferTooSmall`] if `state` is smaller than the length required by `spec`.
     /// - [`MjDataError::InvalidHistoryCursor`] if `spec` selects [`MjtState::mjSTATE_HISTORY`]
-    ///   and a cursor slot in `state` lies outside `0..nsample` for its buffer. The history
-    ///   buffer keeps its previous contents; every other selected component stays written.
+    ///   and a cursor slot in `state` lies outside `0..nsample` for its buffer.
+    ///   In this case, nothing is written.
     ///
     /// # Panics
     /// Panics if `spec` is not below `1 << mjNSTATE`.
@@ -1712,45 +1898,38 @@ impl<M: ModelType> MjData<M> {
                 needed: required_len,
             });
         }
-        // The history payload carries the ring-buffer cursors, which C indexes with
-        // `(cursor + 1 + logical) % nsample`. C's `%` keeps the sign of its left operand, so an
-        // out-of-range cursor becomes a negative index. Keep the old buffer to undo such a write.
-        let previous = (spec & MjtState::mjSTATE_HISTORY as u32 != 0).then(|| self.history().to_vec());
+        // C uses the ring-buffer cursors as indices, without a check. The components of `state` follow
+        // each other in the order of their bits.
+        let history = MjtState::mjSTATE_HISTORY as u32;
+        if spec & history != 0 {
+            let start = self.model.state_size(spec & (history - 1));
+            self.check_history_cursors(&state[start..])?;
+        }
         unsafe {
             mj_setState(self.model.ffi(), self.ffi_mut(), state.as_ptr(), spec as i32);
-        }
-        if let Some(previous) = previous
-            && let Some((kind, id, nsample)) = self.history_cursor_fault()
-        {
-            // SAFETY: `previous` is this data's own history buffer, saved above, so it is exactly
-            // `nhistory` long and holds values MuJoCo itself wrote.
-            unsafe { self.history_mut() }.copy_from_slice(&previous);
-            return Err(MjDataError::InvalidHistoryCursor { kind, id, nsample });
         }
         Ok(())
     }
 
-    /// Returns the first history buffer whose cursor slot is outside `0..nsample`, as
-    /// `(kind, id, nsample)`, or `None` when every cursor is valid.
+    /// Returns an error when a buffer in `history` has its cursor outside `0..nsample`.
     ///
     /// The cursor sits at offset 1 of each buffer, after the user slot.
-    fn history_cursor_fault(&self) -> Option<(&'static str, usize, usize)> {
-        let history = self.history();
-        let fault = |kind, spec: &[[i32; 2]], adr: &[i32]| {
-            spec.iter().zip(adr).enumerate().find_map(|(id, (sample, &address))| {
-                let nsample = sample[0];
-                if nsample <= 0 || address < 0 {
-                    return None;
+    fn check_history_cursors(&self, history: &[MjtNum]) -> Result<(), MjDataError> {
+        let check = |kind, buffers: &[[i32; 2]], addresses: &[i32]| {
+            for (id, (&[nsample, _], &address)) in buffers.iter().zip(addresses).enumerate() {
+                if nsample <= 0 {
+                    continue;
                 }
-                let cursor = *history.get(address as usize + 1)?;
-                let valid = cursor.fract() == 0.0 && cursor >= 0.0 && cursor <= f64::from(nsample - 1);
-                (!valid).then_some((kind, id, nsample as usize))
-            })
+                let cursor = history[address as usize + 1];
+                if cursor.fract() != 0.0 || !(0.0..f64::from(nsample)).contains(&cursor) {
+                    return Err(MjDataError::InvalidHistoryCursor { kind, id, nsample: nsample as usize });
+                }
+            }
+            Ok(())
         };
-        fault("actuator", self.model.actuator_history(), self.model.actuator_historyadr())
-            .or_else(|| fault("sensor", self.model.sensor_history(), self.model.sensor_historyadr()))
+        check("actuator", self.model.actuator_history(), self.model.actuator_historyadr())?;
+        check("sensor", self.model.sensor_history(), self.model.sensor_historyadr())
     }
-
 
     /// Convert sparse inertia matrix into full (i.e. dense) matrix. Wraps [`mj_fullM`].
     ///
@@ -1773,11 +1952,21 @@ impl<M: ModelType> MjData<M> {
 
     /// Copy [`MjData`] to `destination`, skipping large computed arrays not required for
     /// visualization: the mass and factorization matrices (`crb`, `M`, `qLD`, `qH`, `qDeriv`,
-    /// `qLU`) and the sparse constraint Jacobian blocks (`efc_J_*`, `efc_Y_*`, `efc_AR_*`).
+    /// `qLU`) and the constraint Jacobian and its projections (`efc_J*`, `efc_Y*`, `efc_AR*`).
     /// Wraps [`mjv_copyData`].
     ///
     /// # Note
     /// MuJoCo reports an error and stops the process when this data's stack is in use.
+    ///
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// on `destination` before using contact or constraint results.
+    ///
+    /// Methods that need the omitted constraint Jacobian (e.g., [`MjData::fwd_velocity`])
+    /// panic when called on `destination`, unless [`MjData::step`], [`MjData::step1`] or
+    /// [`MjData::forward`] are called to rebuild the constraint Jacobian.
+    ///
+    /// These calls do not rebuild the mass matrix of sleeping trees. If you want to simulate with
+    /// `destination` while trees sleep, use [`MjData::copy_to`] instead.
     ///
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `destination` was created from a model that
@@ -1800,6 +1989,9 @@ impl<M: ModelType> MjData<M> {
     ///
     /// # Note
     /// MuJoCo reports an error and stops the process when this data's stack is in use.
+    ///
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// on `destination` before using contact or constraint results.
     ///
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `destination` was created from a model that
@@ -1919,11 +2111,24 @@ impl<M: ModelType> MjData<M> {
         (self.ffi().nJ as usize).min(nefc_nv)
     }
 
+    /// Returns the number of initialized entries in the per-row index arrays of `efc_J`.
+    fn efc_j_index_rows(&self) -> usize {
+        // MuJoCo allocates the index arrays in dense mode too, but leaves them uninitialized.
+        if self.model.is_sparse() { self.ffi().nefc as usize } else { 0 }
+    }
+
+    /// Returns the number of initialized entries in `efc_J_colind`.
+    fn efc_j_colind_len(&self) -> usize {
+        // See efc_j_index_rows().
+        if self.model.is_sparse() { self.ffi().nJ as usize } else { 0 }
+    }
+
     getter_setter! {get, [
         [ffi] efm_active: i32; "effective metric M+K: 0 off, 1 on, 2 on with general flex CSR.";
     ]}
 
     getter_setter! {get, [
+        [ffi] threadlock: MjtBool; "disable stack freeing during threaded execution.";
         [ffi] flg_energypos: MjtBool; "has mj_energyPos been called.";
         [ffi] flg_energyvel: MjtBool; "has mj_energyVel been called.";
         [ffi] flg_subtreevel: MjtBool; "has mj_subtreeVel been called.";
@@ -1932,7 +2137,6 @@ impl<M: ModelType> MjData<M> {
 
     getter_setter! {with, get, set, [
         [ffi, ffi_mut] time: MjtNum; "simulation time.";
-        [ffi, ffi_mut] threadlock: MjtBool; "disable stack freeing during threaded execution.";
     ]}
 
     getter_setter! {with, get, [
@@ -1942,7 +2146,7 @@ impl<M: ModelType> MjData<M> {
     getter_setter! {
         get, [
             [ffi, ffi_mut] solver: &[MjSolverStat; mjNISLAND as usize * mjNSOLVER as usize]; "solver statistics per island, per iteration.";
-            [ffi, ffi_mut] solver_niter: &[i32; mjNISLAND as usize]; "number of solver iterations, per island.";
+            [ffi] (allow_mut = false) solver_niter: &[i32; mjNISLAND as usize]; "number of solver iterations, per island.";
             [ffi, ffi_mut] solver_nnz: &[i32; mjNISLAND as usize]; "number of nonzeros in solver matrix, per island.";
             [ffi, ffi_mut] solver_fwdinv: &[MjtNum; 2]; "forward-inverse comparison: qfrc, efc.";
             [ffi, ffi_mut] warning: &[MjWarningStat; MjtWarning::mjNWARNING as usize]; "warning statistics (mutable).";
@@ -1974,6 +2178,8 @@ impl<M: ModelTypeMut> MjData<M> {
     /// stays equal, and that every index, count and address table stays in bounds for the buffers
     /// of this data, and that each plugin instance keeps its plugin, as for
     /// [`MjData::swap_model_unchecked`].
+    ///
+    /// The requirements of [`MjData::model_opt_mut`] also apply.
     /// 
     /// For safe swapping consider [`MjData::swap_model`] or [`MjData::try_swap_model`] for a fallible alternative.
     ///
@@ -1989,21 +2195,37 @@ impl<M: ModelTypeMut> MjData<M> {
         &mut self.model
     }
 
-    /// Returns a mutable reference to [`MjModel::opt_mut`] without allowing unsafe
+    /// Returns a mutable reference to [`MjModel::opt_mut`] without allowing other unsafe
     /// modifications to the rest of the [`MjModel`].
     /// 
     /// Immutable references can be made through [`MjData::model_opt`].
     /// 
     /// Can be used to modify the physics parameters.
+    ///
+    /// # Safety
+    /// After a change of `jacobian`, `cone` or `integrator`, the caller must call [`MjData::step`],
+    /// [`MjData::step1`] or [`MjData::forward`] before any other use of contact or constraint results,
+    /// including rendering.
+    ///
+    /// After enabling sleep, or after a change of the integrator while sleep is enabled, the caller
+    /// must call [`MjData::reset`] before any other method.
+    ///
+    /// While sleep is enabled, the caller must not change the solver between [`MjData::step1`] and
+    /// [`MjData::step2`].
+    ///
+    /// Violating these rules can result in memory being accessed out-of-bounds.
+    ///
     /// # Example
     /// ```rust
     /// # use mujoco_rs::prelude::{MjModel, MjData};
     /// let model = Box::new(MjModel::from_xml_string("<mujoco/>").unwrap());
     /// let mut data = MjData::new(model);
-    /// data.model_opt_mut().timestep = 0.001;
-    /// data.model_opt_mut().gravity[2] = -5.0;
+    /// // SAFETY: the timestep and the gravity have no requirements.
+    /// let option = unsafe { data.model_opt_mut() };
+    /// option.timestep = 0.001;
+    /// option.gravity[2] = -5.0;
     /// ```
-    pub fn model_opt_mut(&mut self) -> &mut MjOption {
+    pub unsafe fn model_opt_mut(&mut self) -> &mut MjOption {
         self.model.opt_mut()
     }
 
@@ -2049,6 +2271,9 @@ impl<M: ModelTypeMut> MjData<M> {
     /// This method is a wrapper for [`mj_setConst`].
     /// 
     /// # Note
+    /// This method overwrites the simulation state (e.g., `qpos`). Restore the state or call
+    /// [`reset`](MjData::reset) before you continue the simulation.
+    ///
     /// MuJoCo aborts the process through `mjERROR` when the model is inconsistent.
     /// See [MuJoCo's documentation](https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes)
     /// for information about safety of model changes.
@@ -2151,8 +2376,8 @@ impl<M: ModelType> MjData<M> {
         qLD: &[MjtNum; "L'*D*L factorization of M (sparse)"; model.ffi().nC],
         qLDiagInv: &[MjtNum; "1/diag(D)"; model.ffi().nv],
         bvh_active: &[MjtBool; "was bounding volume checked for collision"; model.ffi().nbvh],
-        tree_awake: &[i32; "is tree awake; 0: asleep; 1: awake"; model.ffi().ntree],
-        body_awake: &[MjtSleepState [force]; "body sleep state"; model.ffi().nbody],
+        (mut = unsafe) tree_awake: &[i32; "is tree awake; 0: asleep; 1: awake"; model.ffi().ntree],
+        (mut = unsafe) body_awake: &[MjtSleepState [force]; "body sleep state"; model.ffi().nbody],
         (mut = unsafe) body_awake_ind: &[i32; "indices of awake and static bodies"; model.ffi().nbody],
         (mut = unsafe) parent_awake_ind: &[i32; "indices of bodies with awake or static parents"; model.ffi().nbody],
         (mut = unsafe) dof_awake_ind: &[i32; "indices of awake dofs"; model.ffi().nv],
@@ -2187,10 +2412,10 @@ impl<M: ModelType> MjData<M> {
         (mut = unsafe) contact: &[MjContact; "array of all detected contacts"; ffi().ncon],
         (mut = unsafe) efc_type: &[MjtConstraint [force]; "constraint type"; ffi().nefc],
         (mut = unsafe) efc_id: &[i32; "id of object of specified type"; ffi().nefc],
-        (read = unsafe) efc_J_rownnz: &[i32; "number of non-zeros in constraint Jacobian row"; ffi().nefc],
-        (read = unsafe) efc_J_rowadr: &[i32; "row start address in colind array"; ffi().nefc],
-        (read = unsafe) efc_J_rowsuper: &[i32; "number of subsequent rows in supernode"; ffi().nefc],
-        (read = unsafe) efc_J_colind: &[i32; "column indices in constraint Jacobian"; ffi().nJ],
+        (mut = unsafe) efc_J_rownnz: &[i32; "number of non-zeros in constraint Jacobian row (empty if dense)"; efc_j_index_rows()],
+        (mut = unsafe) efc_J_rowadr: &[i32; "row start address in colind array (empty if dense)"; efc_j_index_rows()],
+        (mut = unsafe) efc_J_rowsuper: &[i32; "number of subsequent rows in supernode (empty if dense)"; efc_j_index_rows()],
+        (mut = unsafe) efc_J_colind: &[i32; "column indices in constraint Jacobian (empty if dense)"; efc_j_colind_len()],
         efc_J: &[MjtNum; "constraint Jacobian"; efc_j_len()],
         efc_pos: &[MjtNum; "constraint position (equality, limit, contact)"; ffi().nefc],
         efc_margin: &[MjtNum; "inclusion margin (limit, contact)"; ffi().nefc],
@@ -2236,12 +2461,12 @@ impl<M: ModelType> MjData<M> {
         (read = unsafe) efc_vel: &[MjtNum; "velocity in constraint space: J*qvel"; ffi().nefc],
         (read = unsafe) efc_aref: &[MjtNum; "reference pseudo-acceleration"; ffi().nefc],
         (read = unsafe) efm_c: &[MjtNum; "smooth-force shift h*K*qvel"; model.ffi().nv],
-        (read = unsafe) efm_diag: &[MjtNum; "effective-metric diagonal h*D + h^2*K"; model.ffi().nv],
+        efm_diag: &[MjtNum; "effective-metric diagonal h*D + h^2*K"; model.ffi().nv],
         efm_ck: &[MjtNum; "diagonal stiffness h*k, for the smooth shift"; model.ffi().nv],
         (read = unsafe) efm_sdiag: &[MjtNum; "diagonal additions to M in the backbone"; model.ffi().nv],
-        (read = unsafe) efm_fluid: &[MjtNum; "fluid drag blocks in M's sparsity pattern"; model.ffi().nC],
+        efm_fluid: &[MjtNum; "fluid drag blocks in M's sparsity pattern"; model.ffi().nC],
         (mut = unsafe) efm_tid: &[i32; "ids of tendons with terms in the metric"; ffi().nefmT],
-        (read = unsafe) efm_ts: &[MjtNum; "tendon metric scale h^2*k + h*b, tid indexed"; ffi().nefmT],
+        efm_ts: &[MjtNum; "tendon metric scale h^2*k + h*b, tid indexed"; ffi().nefmT],
         (read = unsafe) efm_tk: &[MjtNum; "tendon stiffness h*k for shift, tid indexed"; ffi().nefmT],
         (mut = unsafe) efm_aid: &[i32; "ids of actuators with terms in the metric"; ffi().nefmA],
         efm_as: &[MjtNum; "actuator metric scale h^2*gp + h*gv, aid indexed"; ffi().nefmA],
@@ -2320,9 +2545,8 @@ info_with_view!(Data, body,
      subtree_angmom: MjtNum,
      cacc: MjtNum,
      cfrc_int: MjtNum,
-     cfrc_ext: MjtNum,
-     [body_] awake: MjtSleepState [force]],
-    [],
+     cfrc_ext: MjtNum],
+    [[body_] awake: MjtSleepState [force]],
     [], M: ModelType);
 
 info_with_view!(Data, camera,

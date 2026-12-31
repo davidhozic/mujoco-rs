@@ -77,6 +77,16 @@ cargo +nightly run --example basic --target x86_64-unknown-linux-gnu --no-defaul
 > **Why `--target x86_64-unknown-linux-gnu`?**
 > Cargo requires the target triple to be explicitly provided when using `-Zsanitizer=address`, even if compiling for the host system.
 
+## Memory and time limits
+
+ASan keeps freed memory, so a probe can use all RAM. Follow these limits for each probe:
+
+- Set `ASAN_OPTIONS=quarantine_size_mb=64`. Keep `max_malloc_fill_size` at 50000000 or less.
+- Limit the memory with `systemd-run --user --scope -q -p MemoryHigh=1200M <command>`. Do not use
+  `MemoryMax`: the system then kills the probe and shows a desktop message.
+- Set a time limit for each run: `timeout -k 5 20 <command>`. Use a longer limit only for a planned long run.
+- Run at most 6 probes at once. Use small models, and at most two `MjData` in one probe.
+
 ## Error Reporting
 If a memory violation occurs on either the C or Rust side (e.g., invalid reference casting, out-of-bounds array access, use-after-free), AddressSanitizer will intercept it and immediately dump a stack trace (`ERROR: AddressSanitizer: ...`) pinpointing exactly which line violated the memory rules.
 

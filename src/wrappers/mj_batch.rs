@@ -309,6 +309,13 @@ impl MjBatch {
     /// `num_ids` is the length of the slice in `maybe_ids`, or [`num_sim`](MjBatch::num_sim) for
     /// [`None`].
     ///
+    /// # Note
+    /// When a simulation raises a warning (for example, when it becomes unstable), it stops early,
+    /// while the others continue. The rest of its records are then copies of its last record.
+    /// The return value does not count warnings, thus check [`warnings`](MjBatch::warnings) to find
+    /// such simulations. Call [`reset`](MjBatch::reset) on them before the next rollout,
+    /// otherwise they may not stop when they become unstable again.
+    ///
     /// # Returns
     /// Number of simulations in which MuJoCo raised an error.
     ///
@@ -441,8 +448,7 @@ impl MjBatch {
         // The layout does not include these extra size fields. However, MuJoCo's batching API does
         // compare them and stops the process when they are not equal in value.
         let sizes = |m: &mjModel| [
-            m.nnames, m.npaths, m.noct, m.ngravcomp, m.nbuffer, m.npolygonmax, m.nmeshdegmax,
-            m.nmeshhullvert, m.nmeshhullblk,
+            m.ngravcomp, m.nbuffer, m.npolygonmax, m.nmeshdegmax,
         ];
         if self.layout != *model.layout() || sizes(source) != sizes(destination) {
             return Err(MjBatchError::IncompatibleModel {
@@ -561,6 +567,11 @@ impl MjBatch {
     /// Returns [`MjBatchError::IncompatibleModel`] if `data` was created from a model that is not
     /// compatible with the batch's model.
     ///
+    /// # Note
+    /// If the batch is persistent and the model of `data` differs from the simulation in the `jacobian`,
+    /// `cone` or `integrator` option, call [`MjData::forward`] on `data` before using contact or
+    /// constraint results.
+    ///
     /// # Panics
     /// Panics if `index` is not less than [`num_sim`](MjBatch::num_sim).
     pub fn copy_data_into<M: ModelType>(&self, index: usize, data: &mut MjData<M>) -> Result<(), MjBatchError> {
@@ -650,8 +661,20 @@ impl MjBatch {
     /// The type `T` is enforced the same way as in [`output`](MjBatch::output).
     ///
     /// # Safety
-    /// MuJoCo uses some [`MjModel`] fields as indices, addresses or counts (e.g., `body_parentid`,
-    /// `jnt_qposadr`). Values written to such a field must stay valid for the model.
+    /// Some [`MjModel`] fields are used by MuJoCo as indices, addresses, counts, booleans, enums
+    /// or NUL-terminated text (e.g., `body_parentid`, `jnt_qposadr`, `jnt_limited`,
+    /// `jnt_type`, `names`). When writing to such fields, make sure the values are valid for the model.
+    ///
+    /// Additionally, when using [`copy_data_into`](MjBatch::copy_data_into) or
+    /// [`copy_model_into`](MjBatch::copy_model_into), make sure the simulation was run with the same
+    /// values of the [`MjModelLayout`] fields (e.g., `eq_type`) as the batch's model has.
+    ///
+    /// Some changes require an extra call before you can use the changed simulations again:
+    /// - Call [`reset`](MjBatch::reset) after enabling sleep. While sleep is enabled, also call it after
+    ///   changing the integrator or the stiffness of a flex.
+    /// - Call [`set_const`](MjBatch::set_const) after changing `tree_sleep_policy`, or after changing
+    ///   the stiffness or damping of a tendon from or to zero (including the polynomial coefficients).
+    ///   For tendons, this is also needed when sleep is disabled.
     ///
     /// # Errors
     /// - Returns [`MjBatchError::InvalidExpand`] if `name` is not an [`MjModel`] field or is an

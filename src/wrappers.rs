@@ -68,8 +68,8 @@ deprecated_aliases!(mj_plugin, "import it from `mujoco_rs::wrappers::mj_plugin` 
 
 deprecated_aliases!(mj_model, "import it from `mujoco_rs::wrappers::mj_model` instead", [
     MjtProjection, MjtCamLight, MjtLightType, MjtTextureRole, MjtColorSpace, MjtLRMode,
-    MjtCubeFace, MjtTendon, MjtTendonRef, MjtWrap, MjtCtrlChart, MjtCtrlInput, MjtDataType,
-    MjtConDataField, MjtSameFrame, MjtSleepPolicy, MjtFlexSelf, MjtFricMix, MjtSolMix,
+    MjtCubeFace, MjtWrap, MjtCtrlChart, MjtCtrlInput, MjtDataType,
+    MjtConDataField, MjtSameFrame, MjtSleepPolicy, MjtFlexSelf,
     MjtSDFType, MjtRayDataField, MjtCamOutBit, MjModelLayout, MjActuatorModelInfo,
     MjBodyModelInfo, MjCameraModelInfo, MjEqualityModelInfo, MjExcludeModelInfo, MjGeomModelInfo,
     MjHfieldModelInfo, MjJointModelInfo, MjLightModelInfo, MjMaterialModelInfo, MjMeshModelInfo,
