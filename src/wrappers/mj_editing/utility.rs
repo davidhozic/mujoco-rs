@@ -52,69 +52,28 @@ pub(crate) unsafe fn read_mjs_vec_f64<'a>(array: *const mjDoubleVec) -> &'a [f64
     unsafe { std::slice::from_raw_parts(ptr_arr, userdata_length as usize) }
 }
 
-/// Writes MJS double vector (C++) from a `source` to `destination`.
-///
-/// # Safety
-/// `destination` must point to a valid `mjDoubleVec` object.
-///
-/// # Panics
-/// Panics if `source` has more than [`i32::MAX`] elements.
-pub(crate) unsafe fn write_mjs_vec_f64(source: &[f64], destination: *mut mjDoubleVec) {
-    unsafe {
-        mjs_setDouble(destination, source.as_ptr(), checked_c_len(source.len()));
-    }
+/// Generates function wrappers for writing to C++ vectors.
+macro_rules! mjs_vec_writer {
+    ($($verb:literal $name:ident: $type:ty => $vector:ident, $c_function:ident;)*) => {$(
+        #[doc = concat!($verb, " a C++ `", stringify!($vector), "` from a `source` to `destination`.")]
+        ///
+        /// # Safety
+        #[doc = concat!("`destination` must point to a valid `", stringify!($vector), "` object.")]
+        ///
+        /// # Panics
+        /// Panics if `source` has more than [`i32::MAX`] elements.
+        pub(crate) unsafe fn $name(source: &[$type], destination: *mut $vector) {
+            unsafe { $c_function(destination, source.as_ptr(), checked_c_len(source.len())) };
+        }
+    )*};
 }
 
-/// Writes MJS float vector (C++) from a `source` to `destination`.
-///
-/// # Safety
-/// `destination` must point to a valid `mjFloatVec` object.
-///
-/// # Panics
-/// Panics if `source` has more than [`i32::MAX`] elements.
-pub(crate) unsafe fn write_mjs_vec_f32(source: &[f32], destination: *mut mjFloatVec) {
-    unsafe {
-        mjs_setFloat(destination, source.as_ptr(), checked_c_len(source.len()));
-    }
-}
-
-/// Appends MJS float vector (C++) from a `source` to `destination`.
-///
-/// # Safety
-/// `destination` must point to a valid `mjFloatVecVec` object.
-///
-/// # Panics
-/// Panics if `source` has more than [`i32::MAX`] elements.
-pub(crate) unsafe fn append_mjs_vec_vec_f32(source: &[f32], destination: *mut mjFloatVecVec) {
-    unsafe {
-        mjs_appendFloatVec(destination, source.as_ptr(), checked_c_len(source.len()));
-    }
-}
-
-/// Writes MJS int vector (C++) from a `source` to `destination`.
-///
-/// # Safety
-/// `destination` must point to a valid `mjIntVec` object.
-///
-/// # Panics
-/// Panics if `source` has more than [`i32::MAX`] elements.
-pub(crate) unsafe fn write_mjs_vec_i32(source: &[i32], destination: *mut mjIntVec) {
-    unsafe {
-        mjs_setInt(destination, source.as_ptr(), checked_c_len(source.len()));
-    }
-}
-
-/// Appends MJS int vector (C++) from a `source` to `destination`.
-///
-/// # Safety
-/// `destination` must point to a valid `mjIntVecVec` object.
-///
-/// # Panics
-/// Panics if `source` has more than [`i32::MAX`] elements.
-pub(crate) unsafe fn append_mjs_vec_vec_i32(source: &[i32], destination: *mut mjIntVecVec) {
-    unsafe {
-        mjs_appendIntVec(destination, source.as_ptr(), checked_c_len(source.len()));
-    }
+mjs_vec_writer! {
+    "Writes"     write_mjs_vec_f64:      f64 => mjDoubleVec,   mjs_setDouble;
+    "Writes"     write_mjs_vec_f32:      f32 => mjFloatVec,    mjs_setFloat;
+    "Writes"     write_mjs_vec_i32:      i32 => mjIntVec,      mjs_setInt;
+    "Appends to" append_mjs_vec_vec_f32: f32 => mjFloatVecVec, mjs_appendFloatVec;
+    "Appends to" append_mjs_vec_vec_i32: i32 => mjIntVecVec,   mjs_appendIntVec;
 }
 
 /// Split `source` to entries and copy to `destination` (C++).
@@ -273,6 +232,25 @@ pub(crate) unsafe fn find_frame(element: *const mjsElement, name: &str) -> Resul
     Ok(frame)
 }
 
+/// Returns the default class named `class_name` in `spec`.
+///
+/// # Errors
+/// Returns [`MjEditError::NotFound`] when a default class with that name does not exist.
+///
+/// # Safety
+/// `spec` must point to a live specification.
+///
+/// # Panics
+/// When the `class_name` contains '\0' characters, a panic occurs.
+pub(crate) unsafe fn find_default(spec: *const mjSpec, class_name: &str) -> Result<*const mjsDefault, MjEditError> {
+    let c_class_name = CString::new(class_name).unwrap();  // panics on interior NUL bytes only.
+    let default = unsafe { mjs_findDefault(spec, c_class_name.as_ptr()) };
+    if default.is_null() {
+        return Err(MjEditError::NotFound);
+    }
+    Ok(default)
+}
+
 
 /***************************
 ** Owning specification
@@ -336,15 +314,10 @@ macro_rules! add_x_method {
             pub fn [<add_ $name _with_class>](&mut self, class_name: &str)
                 -> Result<&mut [<Mjs $name:camel>], MjEditError>
             {
-                let c_class_name = CString::new(class_name).unwrap();
                 // SAFETY: the element that mjs_addX returns is freshly allocated, thus nothing
-                // aliases it. Non-existing class names are caught via null checks.
+                // aliases it. The default is a valid pointer for the duration of the call.
                 unsafe {
-                    let default = mjs_findDefault(self.owning_spec(), c_class_name.as_ptr());
-                    if default.is_null() {
-                        return Err(MjEditError::NotFound);
-                    }
-
+                    let default = find_default(self.owning_spec(), class_name)?;
                     let ptr = [<mjs_add $name:camel $($ffi_suffix)?>](self.ffi_mut(), default);
                     Ok([<Mjs $name:camel>]::from_ffi_ptr_mut(ptr).expect(
                         concat!("mjs_add", stringify!([<$name:camel>]), " returned null; allocation failed")
@@ -384,16 +357,8 @@ macro_rules! find_x_method {
                 "When the `name` contains '\\0' characters, a panic occurs."
             )]
             pub fn $item(&self, name: &str) -> Option<&[<Mjs $item:camel>]> {
-                let c_name = CString::new(name).unwrap();
-                unsafe {
-                    let ptr = mjs_findElement(self.ffi.as_ptr(), MjtObj::[<mjOBJ_ $item:upper>], c_name.as_ptr());
-                    if ptr.is_null() {
-                        None
-                    }
-                    else {
-                        [<Mjs $item:camel>]::from_ffi_ptr([<mjs_as $item:camel>](ptr))
-                    }
-                }
+                // SAFETY: the pointer is either null (checked by from_ffi_ptr) or valid for the lifetime of self.
+                unsafe { [<Mjs $item:camel>]::from_ffi_ptr([<mjs_as $item:camel>](self.find_element(MjtObj::[<mjOBJ_ $item:upper>], name))) }
             }
 
             #[doc = concat!(
@@ -402,59 +367,8 @@ macro_rules! find_x_method {
                 "When the `name` contains '\\0' characters, a panic occurs."
             )]
             pub fn [<$item _mut>](&mut self, name: &str) -> Option<&mut [<Mjs $item:camel>]> {
-                let c_name = CString::new(name).unwrap();
-                unsafe {
-                    let ptr = mjs_findElement(self.ffi.as_ptr(), MjtObj::[<mjOBJ_ $item:upper>], c_name.as_ptr());
-                    if ptr.is_null() {
-                        None
-                    }
-                    else {
-                        [<Mjs $item:camel>]::from_ffi_ptr_mut([<mjs_as $item:camel>](ptr))
-                    }
-                }
-            }
-        )*
-    }};
-}
-
-/// Same as [`find_x_method`], but for types that have corresponding methods (instead of `mjs_findElement`).
-macro_rules! find_x_method_direct {
-    ($($item:ident),*) => {paste::paste!{
-        $(
-            #[doc = concat!(
-                "Obtain an immutable reference to the ", stringify!($item), " with the given `name`.\n",
-                "# Panics\n",
-                "When the `name` contains '\\0' characters, a panic occurs."
-            )]
-            pub fn $item(&self, name: &str) -> Option<&[<Mjs $item:camel>]> {
-                let c_name = CString::new(name).unwrap();
-                unsafe {
-                    let ptr = [<mjs_find $item:camel>](self.ffi.as_ptr(), c_name.as_ptr());
-                    if ptr.is_null() {
-                        None
-                    }
-                    else {
-                        [<Mjs $item:camel>]::from_ffi_ptr(ptr)
-                    }
-                }
-            }
-
-            #[doc = concat!(
-                "Obtain a mutable reference to the ", stringify!($item), " with the given `name`.\n",
-                "# Panics\n",
-                "When the `name` contains '\\0' characters, a panic occurs."
-            )]
-            pub fn [<$item _mut>](&mut self, name: &str) -> Option<&mut [<Mjs $item:camel>]> {
-                let c_name = CString::new(name).unwrap();
-                unsafe {
-                    let ptr = [<mjs_find $item:camel>](self.ffi.as_ptr(), c_name.as_ptr());
-                    if ptr.is_null() {
-                        None
-                    }
-                    else {
-                        [<Mjs $item:camel>]::from_ffi_ptr_mut(ptr)
-                    }
-                }
+                // SAFETY: the pointer is either null (checked by from_ffi_ptr_mut) or valid for the lifetime of self.
+                unsafe { [<Mjs $item:camel>]::from_ffi_ptr_mut([<mjs_as $item:camel>](self.find_element(MjtObj::[<mjOBJ_ $item:upper>], name))) }
             }
         )*
     }};
@@ -737,7 +651,7 @@ macro_rules! vec_string_get_set_append {
 
 /// Implements string methods for given attribute $name.
 macro_rules! string_set_get_with {
-    (@impl common $name:ident; $comment:expr;) => {paste::paste!{
+    (@impl [$($reference:tt)?] $name:ident; $comment:expr;) => {paste::paste!{
         #[doc = concat!(
             "Return ", $comment,
             "\n",
@@ -760,43 +674,26 @@ macro_rules! string_set_get_with {
             // SAFETY: the mjString field is valid for the lifetime of self.
             unsafe { write_mjs_string(value, unsafe { self.ffi_mut() }.$name) };
         }
+
+        #[doc = concat!(
+            "Builder method for setting ", $comment,
+            "\n",
+            "# Panics\n",
+            "When the `value` contains '\\0' characters, a panic occurs."
+        )]
+        pub fn [<with_ $name>]($($reference)? mut self, value: &str) -> $($reference mut)? Self {
+            self.[<set_ $name>](value);
+            self
+        }
     }};
 
-    ( $($name:ident; $comment:expr;)* ) => {paste::paste!{
-        $(
-            string_set_get_with!(@impl common $name; $comment;);
-            #[allow(unused_unsafe)]
-            #[doc = concat!(
-                "Builder method for setting ", $comment,
-                "\n",
-                "# Panics\n",
-                "When the `value` contains '\\0' characters, a panic occurs."
-            )]
-            pub fn [<with_ $name>](mut self, value: &str) -> Self {
-                // SAFETY: the mjString field is valid for the lifetime of self.
-                unsafe { write_mjs_string(value, unsafe { self.ffi_mut() }.$name) };
-                self
-            }
-        )*
-    }};
+    ([&] $($name:ident; $comment:expr;)*) => {
+        $(string_set_get_with!(@impl [&] $name; $comment;);)*
+    };
 
-    ([&] $($name:ident; $comment:expr;)* ) => {paste::paste!{
-        $(
-            string_set_get_with!(@impl common $name; $comment;);
-            #[allow(unused_unsafe)]
-            #[doc = concat!(
-                "Builder method for setting ", $comment,
-                "\n",
-                "# Panics\n",
-                "When the `value` contains '\\0' characters, a panic occurs."
-            )]
-            pub fn [<with_ $name>](&mut self, value: &str) -> &mut Self {
-                // SAFETY: the mjString field is valid for the lifetime of self.
-                unsafe { write_mjs_string(value, unsafe { self.ffi_mut() }.$name) };
-                self
-            }
-        )*
-    }};
+    ($($name:ident; $comment:expr;)*) => {
+        $(string_set_get_with!(@impl [] $name; $comment;);)*
+    };
 }
 
 /// Implements getters and setters for floating point (f32 or f64) attributes.
@@ -816,16 +713,9 @@ macro_rules! vec_set_get {
 
 /// Implements setters for non-string attributes.
 ///
-/// Three forms are supported:
-/// - `name: Type; "comment"`: a safe setter that takes `&[Type]` and writes it unchanged.
-/// - `name: InputType => StoredType { check, "reason" } => ErrType; "comment"`: a safe setter
-///   taking `&[InputType]` (an enum) and storing it as the C type `StoredType`. Every element
-///   passes `check`, a `Fn(InputType) -> Result<(), ErrType>`, before anything is written, which
-///   is what makes the cast sound without `unsafe`. `"reason"` is a doc fragment in the crate's
-///   `# Errors` style. Omit the `{ check, "reason" } => ErrType` tail for a plain cast.
-/// - `[unsafe: "safety"] name: InputType => StoredType; "comment"`: the same cast without the
-///   per-element check, for a vector the C side later trusts as an unchecked index, count or
-///   length. `"safety"` becomes the caller's `# Safety` obligation.
+/// - `name: Type; "comment"`: a setter that takes `&[Type]` and writes it unchanged.
+/// - `name: InputType => StoredType; "comment"`: a setter that takes `&[InputType]` (an enum) and
+///   stores it as the C type `StoredType`.
 macro_rules! vec_set {
     ($($name:ident: $type:ty; $comment:expr);* $(;)?) => {paste::paste!{
         $(
@@ -837,20 +727,15 @@ macro_rules! vec_set {
         )*
     }};
 
-    ($($([$unsafe_kw:ident : $safety:literal])? $name:ident: $input_type:ty => $type:ty $({$check:expr , $reason:literal} => $err:ty)?; $comment:expr);* $(;)?) => {paste::paste!{
+    ($($name:ident: $input_type:ty => $type:ty; $comment:expr);* $(;)?) => {paste::paste!{
         $(
-            #[doc = concat!("Set ", $comment
-                $(, "\n\n# Errors\nReturns ", $reason, " (in that case nothing is written).")?
-                $(, "\n\n# Safety\n", $safety)?
-            )]
-            pub $($unsafe_kw)? fn [<set_ $name>](&mut self, value: &[$input_type]) $(-> Result<(), $err>)? {
-                $(for &v in value { ($check)(v)?; })?
+            #[doc = concat!("Set ", $comment)]
+            pub fn [<set_ $name>](&mut self, value: &[$input_type]) {
                 $crate::util::assert_ptr_cast_valid::<$input_type, $type>(value.as_ptr());
-                // SAFETY: the assert proves the types are layout-compatible, and the `$check` loop
-                // or the caller's `# Safety` contract covers the value range that C relies on.
+                // SAFETY: the assert proves the types are layout-compatible.
                 let raw = unsafe { std::slice::from_raw_parts(value.as_ptr().cast(), value.len()) };
+                // SAFETY: self.$name is a valid pointer for the lifetime of self.
                 unsafe { [<write_mjs_vec_ $type>](raw, self.ffi().$name) };
-                $(Ok::<(), $err>(()))?
             }
         )*
     }};

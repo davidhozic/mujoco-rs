@@ -1,9 +1,9 @@
 //! MjModel related.
 use crate::{
-    view_creator, info_method, info_with_view,
+    view_creator, info_with_view,
     array_slice_dyn, getter_setter
 };
-use crate::util::{ERROR_BUF_LEN, assert_mujoco_version, checked_c_len, optional_sparse_addr_range, string_from_c};
+use crate::util::{ERROR_BUF_LEN, assert_mujoco_version, checked_c_len, error_buffer_message, optional_sparse_addr_range, path_to_c_string};
 use crate::error::{MjDataError, MjModelError};
 use crate::wrappers::mj_option::MjOption;
 use crate::wrappers::mj_data::MjData;
@@ -472,16 +472,14 @@ impl MjModel {
         assert_mujoco_version();
 
         let mut error_buffer = [0; ERROR_BUF_LEN];
-        let path_str = path.as_ref().to_str()
-            .ok_or(MjModelError::InvalidUtf8Path)?;
-        let path = CString::new(path_str).unwrap();
+        let c_path = path_to_c_string(path.as_ref()).ok_or(MjModelError::InvalidUtf8Path)?;
         let raw_ptr = unsafe { mj_loadXML(
-            path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi()),
+            c_path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi()),
             error_buffer.as_mut_ptr(), error_buffer.len() as c_int
         ) };
 
         Self::check_raw_model(raw_ptr, &error_buffer, MjModelError::LoadFailed)
-            .inspect(|_| debug!("loaded the model from \"{path_str}\""))
+            .inspect(|_| debug!("loaded the model from \"{}\"", path.as_ref().display()))
     }
 
     /// Loads the model from an XML string.
@@ -560,15 +558,13 @@ impl MjModel {
     fn from_mjb_file<T: AsRef<Path>>(path: T, vfs: Option<&MjVfs>) -> Result<Self, MjModelError> {
         assert_mujoco_version();
 
-        let path_str = path.as_ref().to_str()
-            .ok_or(MjModelError::InvalidUtf8Path)?;
-        let path = CString::new(path_str).unwrap();
+        let c_path = path_to_c_string(path.as_ref()).ok_or(MjModelError::InvalidUtf8Path)?;
         let raw_ptr = unsafe { mj_loadModel(
-            path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi())
+            c_path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi())
         ) };
 
         Self::from_raw(raw_ptr)
-            .inspect(|_| debug!("loaded the model from \"{path_str}\""))
+            .inspect(|_| debug!("loaded the model from \"{}\"", path.as_ref().display()))
     }
 
     /// Creates a [`MjModel`] from a raw pointer.
@@ -588,25 +584,18 @@ impl MjModel {
     /// # Panics
     /// When the path contains '\0' characters, a panic occurs.
     pub fn save_last_xml<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjModelError> {
-        let path_str = filename.as_ref().to_str()
-            .ok_or(MjModelError::InvalidUtf8Path)?;
+        let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjModelError::InvalidUtf8Path)?;
         let mut error = [0; ERROR_BUF_LEN];
-        let cstring = CString::new(path_str).unwrap();
         let result = unsafe { mj_saveLastXML(
-            cstring.as_ptr(), self.ffi(),
+            c_filename.as_ptr(), self.ffi(),
             error.as_mut_ptr(), error.len() as i32
         ) };
         match result {
             1 => {
-                debug!("saved the last loaded XML to \"{path_str}\"");
+                debug!("saved the last loaded XML to \"{}\"", filename.as_ref().display());
                 Ok(())
             },
-            _ => {
-                // SAFETY: error is zero-initialised and MuJoCo NUL-terminates the message it
-                // writes into it.
-                let cstr_error = unsafe { string_from_c(error.as_ptr()) };
-                Err(MjModelError::SaveFailed(cstr_error))
-            },
+            _ => Err(MjModelError::SaveFailed(error_buffer_message(&error))),
         }
     }
 
@@ -686,196 +675,8 @@ impl MjModel {
     {
         match NonNull::new(ptr_model) {
             Some(nn) => Ok(Self { ptr: nn, layout: OnceLock::new() }),
-            None => {
-                // SAFETY: error_buffer is zero-initialised and MuJoCo always
-                // NUL-terminates the message it writes into it.
-                let message = unsafe { string_from_c(error_buffer.as_ptr()) };
-                Err(variant(message))
-            }
+            None => Err(variant(error_buffer_message(error_buffer))),
         }
-    }
-
-    info_method! { Model, actuator,
-        [trntype: 1, dyntype: 1, gaintype: 1, biastype: 1, ctrladr: 1, ctrlnum: 1, ctrlspec: 1,
-        outadr: 1, outnum: 1, trnid: 2, actadr: 1, actnum: 1,
-        group: 1, history: 2, historyadr: 1, delay: 1, forcelimited: 1, actlimited: 1, dynprm: mjNDYN as usize, gainprm: mjNGAIN as usize, biasprm: mjNBIAS as usize,
-        actearly: 1, forcerange: 2, actrange: 2, damping: 1,
-        dampingpoly: mjNPOLY as usize, armature: 1, cranklength: 1, plugin: 1],
-        [user: nuser_actuator],
-        [ctrllimited: nu, ctrlrange: nu * 2, gear: nout * 6, acc0: nout, length0: nout, lengthrange: nout * 2]
-    }
-
-    info_method! { Model, body,
-        [parentid: 1, rootid: 1, weldid: 1, mocapid: 1, jntnum: 1, jntadr: 1,
-        dofnum: 1, dofadr: 1, treeid: 1, geomnum: 1, geomadr: 1, simple: 1,
-        sameframe: 1, pos: 3, quat: 4, ipos: 3, iquat: 4, mass: 1, subtreemass: 1,
-        inertia: 3, invweight0: 2, gravcomp: 1, margin: 1, plugin: 1,
-        contype: 1, conaffinity: 1, bvhadr: 1, bvhnum: 1],
-        [user: nuser_body],
-        []
-    }
-
-    info_method! { Model, camera,
-        [mode: 1, bodyid: 1, targetbodyid: 1,
-        pos: 3, quat: 4, poscom0: 3,
-        pos0: 3, mat0: 9, projection: 1, fovy: 1,
-        ipd: 1, resolution: 2, output: 1, sensorsize: 2, intrinsic: 4,
-        distortion: mjNDISTCOEF as usize],
-        [user: nuser_cam],
-        []
-    }
-    
-    info_method! { Model, joint,
-        [r#type: 1, qposadr: 1, dofadr: 1, group: 1, plasticadr: 1,
-        limited: 1, actfrclimited: 1, actgravcomp: 1, solref: mjNREF as usize, solimp: mjNIMP as usize,
-        pos: 3, axis: 3, stiffness: 1, stiffnesspoly: mjNPOLY as usize, springyield: 1,
-        range: 2, actfrcrange: 2, margin: 1, bodyid: 1, actuatorid: 1],
-        [user: nuser_jnt],
-        [qpos0: nq, qpos_spring: nq, jntid: nv,
-        dof_bodyid: nv, parentid: nv, dof_treeid: nv, Madr: nv, simplenum: nv, frictionloss: nv,
-        armature: nv, damping: nv, dampingpoly: nv * mjNPOLY as usize, invweight0: nv, M0: nv]
-    }
-
-
-    info_method! { Model, equality,
-        [r#type: 1, obj1id: 1,
-        obj2id: 1, active0: 1,
-        solref: mjNREF as usize, solimp: mjNIMP as usize,
-        data: mjNEQDATA as usize, objtype: 1],
-        [],
-        []
-    }
-
-    info_method! { Model, exclude,
-        [signature: 1],
-        [],
-        []
-    }
-
-    info_method! { Model, geom,
-        [r#type: 1, contype: 1, conaffinity: 1, condim: 1, bodyid: 1, dataid: 1, matid: 1,
-        group: 1, priority: 1, plugin: 1, sameframe: 1, castshadow: 1, solref: mjNREF as usize, solimp: mjNIMP as usize, size: 3,
-        aabb: 6, rbound: 1, pos: 3, quat: 4, friction: 3, margin: 1, gap: 1, surfacevel: 6, adhesion: 1, fluid: mjNFLUID as usize, rgba: 4],
-        [user: nuser_geom],
-        []
-    }
-
-    info_method! { Model, hfield,
-        [size: 4,
-        nrow: 1,
-        ncol: 1,
-        adr: 1,
-        pathadr: 1],
-        [],
-        [data: nhfielddata]
-    }
-
-    info_method! { Model, light,
-        [mode: 1, bodyid: 1, targetbodyid: 1, r#type: 1, texid: 1, castshadow: 1,
-        bulbradius: 1, intensity: 1, range: 1,
-        active: 1, pos: 3, dir: 3, poscom0: 3, pos0: 3,
-        dir0: 3, attenuation: 3, cutoff: 1, softness: 1, exponent: 1, ambient: 3,
-        diffuse: 3, specular: 3],
-        [],
-        []
-    }
-
-    info_method! { Model, material,
-        [texid: MjtTextureRole::mjNTEXROLE as usize, texuniform: 1,
-        texrepeat: 2, emission: 1,
-        specular: 1, shininess: 1,
-        reflectance: 1, rgba: 4, metallic: 1, roughness: 1],
-        [],
-        []
-    }
-
-    info_method! { Model, mesh,
-        [vertadr: 1, vertnum: 1,
-        texcoordadr: 1, faceadr: 1,
-        facenum: 1, graphadr: 1, hullvertadr: 1, extrema: 27,
-        normaladr: 1, normalnum: 1, texcoordnum: 1,
-        bvhadr: 1, bvhnum: 1, octadr: 1, octnum: 1,
-        pathadr: 1, polynum: 1, polyadr: 1,
-        scale: 3, pos: 3, quat: 4],
-        [],
-        []
-    }
-
-    info_method! { Model, numeric,
-        [adr: 1,
-        size: 1],
-        [],
-        [data: nnumericdata]
-    }
-
-    info_method! { Model, pair,
-        [dim: 1, geom1: 1, geom2: 1,
-        signature: 1, solref: mjNREF as usize, solimp: mjNIMP as usize,
-        margin: 1, gap: 1, adhesion: 1, friction: 5, solreffriction: mjNREF as usize],
-        [],
-        []
-    }
-
-    info_method! { Model, sensor,
-        [r#type: 1, datatype: 1, needstage: 1,
-        objtype: 1, objid: 1, reftype: 1,
-        refid: 1, intprm: mjNSENS as usize, dim: 1, adr: 1,
-        cutoff: 1, noise: 1, history: 2, historyadr: 1, delay: 1, interval: 2, plugin: 1],
-        [user: nuser_sensor],
-        []
-    }
-
-    info_method! { Model, site,
-        [r#type: 1, bodyid: 1, dataid: 1, matid: 1,
-        group: 1, sameframe: 1, size: 3,
-        pos: 3, quat: 4, rgba: 4],
-        [user: nuser_site],
-        []
-    }
-
-    info_method! { Model, skin,
-        [matid: 1, group: 1, rgba: 4, inflate: 1,
-        vertadr: 1, vertnum: 1, texcoordadr: 1,
-        faceadr: 1, facenum: 1, boneadr: 1,
-        bonenum: 1, pathadr: 1],
-        [],
-        []
-    }
-
-    info_method! { Model, tendon,
-        [r#type: 1, tensionref: 1, adr: 1, num: 1, capadr: 1, capnum: 1, slipadr: 1,
-        matid: 1, actuatorid: 1, group: 1, plasticadr: 1, treenum: 1, treeid: 2,
-        limited: 1, actfrclimited: 1, width: 1,
-        solref_lim: mjNREF as usize, solimp_lim: mjNIMP as usize, solref_fri: mjNREF as usize, solimp_fri: mjNIMP as usize, range: 2, actfrcrange: 2, margin: 1,
-        stiffness: 1, stiffnesspoly: mjNPOLY as usize, damping: 1, dampingpoly: mjNPOLY as usize, armature: 1,
-        frictionloss: 1, lengthspring: 2, springyield: 1, length0: 1, invweight0: 1, J_rownnz: 1, J_rowadr: 1, rgba: 4],
-        [user: nuser_tendon],
-        [J_colind: nJten]
-    }
-
-    info_method! { Model, texture,
-        [r#type: 1, colorspace: 1, height: 1,
-        width: 1, nchannel: 1,
-        adr: 1, pathadr: 1, contenttypeadr: 1],
-        [],
-        [data: ntexdata]
-    }
-
-    info_method! { Model, tuple,
-        [adr: 1,
-        size: 1],
-        [],
-        [objtype: ntupledata,
-        objid: ntupledata,
-        objprm: ntupledata]
-    }
-
-    info_method! { Model, key,
-        [time: 1],
-        [qpos: nq, qvel: nv,
-        act: na, plastic: nplastic, mpos: nmocap*3,
-        mquat: nmocap*4, ctrl: nu],
-        []
     }
 
     /// Translates `name` to the correct id. Wrapper around `mj_name2id`.
@@ -906,14 +707,12 @@ impl MjModel {
     /// # Panics
     /// When the filename contains '\0' characters, a panic occurs.
     pub fn save_to_file<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjModelError> {
-        let path_str = filename.as_ref().to_str()
-            .ok_or(MjModelError::InvalidUtf8Path)?;
-        let c_filename = CString::new(path_str).unwrap();
+        let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjModelError::InvalidUtf8Path)?;
         unsafe { mj_saveModel(
             self.ffi(), c_filename.as_ptr(),
             ptr::null_mut(), 0
         ) };
-        debug!("saved the model to \"{path_str}\"");
+        debug!("saved the model to \"{}\"", filename.as_ref().display());
         Ok(())
     }
 
@@ -958,9 +757,7 @@ impl MjModel {
     /// When either string contains '\0' characters, a panic occurs.
     pub fn print_formatted<T: AsRef<Path>>(&self, filename: T, float_format: &str) -> Result<(), MjModelError> {
         let path = filename.as_ref();
-        let path_str = path.to_str()
-            .ok_or(MjModelError::InvalidUtf8Path)?;
-        let c_filename = CString::new(path_str).unwrap();
+        let c_filename = path_to_c_string(path).ok_or(MjModelError::InvalidUtf8Path)?;
         let c_float_format = CString::new(float_format).unwrap();
         // MuJoCo only logs a warning when it cannot open the file, so open it here first.
         File::create(path)
@@ -981,9 +778,7 @@ impl MjModel {
     /// When the filename contains '\0' characters, a panic occurs.
     pub fn print<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjModelError> {
         let path = filename.as_ref();
-        let path_str = path.to_str()
-            .ok_or(MjModelError::InvalidUtf8Path)?;
-        let c_filename = CString::new(path_str).unwrap();
+        let c_filename = path_to_c_string(path).ok_or(MjModelError::InvalidUtf8Path)?;
         // MuJoCo only logs a warning when it cannot open the file, so open it here first.
         File::create(path)
             .map_err(|e| MjModelError::IoError { path: path.to_path_buf(), kind: e.kind() })?;
@@ -1029,31 +824,26 @@ impl MjModel {
     /// - When `src.len()` does not equal the size required by `src_spec`, [`MjModelError::LengthMismatch`] is returned.
     /// - When `dst_spec` is not a subset of `src_spec`, [`MjModelError::SpecNotSubset`] is returned.
     pub fn try_extract_state(&self, src: &[MjtNum], src_spec: u32, dst_spec: u32) -> Result<Box<[MjtNum]>, MjModelError> {
+        let mut dst = vec![0.0; self.extracted_state_size(src, src_spec, dst_spec)?].into_boxed_slice();
+        self.try_extract_state_into(src, src_spec, &mut dst, dst_spec)?;
+        Ok(dst)
+    }
+
+    /// Checks that `src` matches `src_spec` and that `dst_spec` is a subset of `src_spec`.
+    ///
+    /// # Returns
+    /// The number of elements that `dst_spec` selects.
+    fn extracted_state_size(&self, src: &[MjtNum], src_spec: u32, dst_spec: u32) -> Result<usize, MjModelError> {
         let expected = self.state_size(src_spec);
         if src.len() != expected {
             return Err(MjModelError::LengthMismatch { name: "src", expected, got: src.len() });
         }
 
+        // Check this before calling state_size, which panics when dst_spec contains an unknown bit.
         if (dst_spec & src_spec) != dst_spec {
             return Err(MjModelError::SpecNotSubset);
         }
-
-        let required_size = self.state_size(dst_spec);
-        let mut dst = Vec::with_capacity(required_size);
-
-        // SAFETY: all pointer arguments are valid for the duration of this call. mj_extractState
-        // writes exactly `required_size` elements into dst; set_len then exposes only those
-        // initialized elements.
-        unsafe {
-            mj_extractState(
-                self.ffi(),
-                src.as_ptr(), src_spec as i32,
-                dst.as_mut_ptr(), dst_spec as i32
-            );
-
-            dst.set_len(required_size);
-            Ok(dst.into_boxed_slice())
-        }
+        Ok(self.state_size(dst_spec))
     }
 
     /// Extract into dst the subset of components specified by `dst_spec` from a state `src`
@@ -1085,22 +875,15 @@ impl MjModel {
     /// - When `dst_spec` is not a subset of `src_spec`, [`MjModelError::SpecNotSubset`] is returned.
     /// - When `dst` is too small to hold the requested components, [`MjModelError::BufferTooSmall`] is returned.
     pub fn try_extract_state_into(&self, src: &[MjtNum], src_spec: u32, dst: &mut [MjtNum], dst_spec: u32) -> Result<usize, MjModelError> {
-        let expected = self.state_size(src_spec);
-        if src.len() != expected {
-            return Err(MjModelError::LengthMismatch { name: "src", expected, got: src.len() });
-        }
-
-        if (dst_spec & src_spec) != dst_spec {
-            return Err(MjModelError::SpecNotSubset);
-        }
-
-        let required_size = self.state_size(dst_spec);
+        let required_size = self.extracted_state_size(src, src_spec, dst_spec)?;
         let available_size = dst.len();
 
         if available_size < required_size  {
             return Err(MjModelError::BufferTooSmall { needed: required_size, available: available_size });
         }
 
+        // SAFETY: all pointer arguments are valid for the duration of this call, and dst holds at
+        // least the `required_size` elements that mj_extractState writes.
         unsafe {
             mj_extractState(
                 self.ffi(),
@@ -1381,9 +1164,7 @@ impl MjModel {
             ) };
 
         if result != 0 {
-            // SAFETY: error is zero-initialised and MuJoCo NULL-terminates the message it writes.
-            let message = unsafe { string_from_c(error.as_ptr()) };
-            return Err(MjModelError::AssetLoadFailed(message));
+            return Err(MjModelError::AssetLoadFailed(error_buffer_message(&error)));
         }
 
         // SAFETY: `data` pointer is guaranteed to be valid by `mj_loadTexture`, lengths
@@ -2102,317 +1883,317 @@ impl Drop for MjModel {
 }
 
 info_with_view!(Model, actuator,
-	[[actuator_] group: i32,
-	 [actuator_] delay: MjtNum, [actuator_] ctrllimited: MjtBool,
-	 [actuator_] forcelimited: MjtBool, [actuator_] actlimited: MjtBool,
-	 [actuator_] biasprm: MjtNum, [actuator_] actearly: MjtBool,
-	 [actuator_] ctrlrange: MjtNum, [actuator_] forcerange: MjtNum,
-	 [actuator_] actrange: MjtNum, [actuator_] gear: MjtNum,
-	 [actuator_] damping: MjtNum, [actuator_] dampingpoly: MjtNum,
-	 [actuator_] armature: MjtNum,
-	 [actuator_] cranklength: MjtNum, [actuator_] acc0: MjtNum,
-	 [actuator_] length0: MjtNum, [actuator_] lengthrange: MjtNum,
-	 [actuator_] user: MjtNum],
-	[[actuator_] trntype: MjtTrn [force], [actuator_] dyntype: MjtDyn [force],
-	 [actuator_] ctrladr: i32, [actuator_] ctrlnum: i32, [actuator_] ctrlspec: i32,
-	 [actuator_] gaintype: MjtGain [force],
-	 [actuator_] outadr: i32, [actuator_] outnum: i32,
-	 [actuator_] trnid: i32, [actuator_] actadr: i32,
-	 [actuator_] actnum: i32, [actuator_] history: i32,
-	 [actuator_] historyadr: i32, [actuator_] plugin: i32,
-	 [actuator_] biastype: MjtBias [force],
-	 [actuator_] dynprm: MjtNum, [actuator_] gainprm: MjtNum],
+	[[actuator_] group: i32 = [1],
+	 [actuator_] delay: MjtNum = [1], [actuator_] ctrllimited: MjtBool = [range nu],
+	 [actuator_] forcelimited: MjtBool = [1], [actuator_] actlimited: MjtBool = [1],
+	 [actuator_] biasprm: MjtNum = [mjNBIAS as usize], [actuator_] actearly: MjtBool = [1],
+	 [actuator_] ctrlrange: MjtNum = [range nu * 2], [actuator_] forcerange: MjtNum = [2],
+	 [actuator_] actrange: MjtNum = [2], [actuator_] gear: MjtNum = [range nout * 6],
+	 [actuator_] damping: MjtNum = [1], [actuator_] dampingpoly: MjtNum = [mjNPOLY as usize],
+	 [actuator_] armature: MjtNum = [1],
+	 [actuator_] cranklength: MjtNum = [1], [actuator_] acc0: MjtNum = [range nout],
+	 [actuator_] length0: MjtNum = [range nout], [actuator_] lengthrange: MjtNum = [range nout * 2],
+	 [actuator_] user: MjtNum = [stride nuser_actuator]],
+	[[actuator_] trntype: MjtTrn [force] = [1], [actuator_] dyntype: MjtDyn [force] = [1],
+	 [actuator_] ctrladr: i32 = [1], [actuator_] ctrlnum: i32 = [1], [actuator_] ctrlspec: i32 = [1],
+	 [actuator_] gaintype: MjtGain [force] = [1],
+	 [actuator_] outadr: i32 = [1], [actuator_] outnum: i32 = [1],
+	 [actuator_] trnid: i32 = [2], [actuator_] actadr: i32 = [1],
+	 [actuator_] actnum: i32 = [1], [actuator_] history: i32 = [2],
+	 [actuator_] historyadr: i32 = [1], [actuator_] plugin: i32 = [1],
+	 [actuator_] biastype: MjtBias [force] = [1],
+	 [actuator_] dynprm: MjtNum = [mjNDYN as usize], [actuator_] gainprm: MjtNum = [mjNGAIN as usize]],
 	[]);
 
 info_with_view!(Model, body,
-	[[body_] pos: MjtNum,
-	 [body_] quat: MjtNum, [body_] ipos: MjtNum,
-	 [body_] iquat: MjtNum, [body_] mass: MjtNum,
-	 [body_] subtreemass: MjtNum, [body_] inertia: MjtNum,
-	 [body_] invweight0: MjtNum, [body_] gravcomp: MjtNum,
-	 [body_] margin: MjtNum,
-	 [body_] contype: i32, [body_] conaffinity: i32,
-	 [body_] user: MjtNum],
-	[[body_] sameframe: MjtSameFrame [force],
-	 [body_] parentid: i32, [body_] rootid: i32,
-	 [body_] weldid: i32, [body_] mocapid: i32,
-	 [body_] jntnum: i32, [body_] jntadr: i32,
-	 [body_] dofnum: i32, [body_] dofadr: i32,
-	 [body_] treeid: i32, [body_] geomnum: i32,
-	 [body_] geomadr: i32,
-	 [body_] bvhadr: i32, [body_] bvhnum: i32,
-	 [body_] plugin: i32, [body_] simple: MjtByte],
+	[[body_] pos: MjtNum = [3],
+	 [body_] quat: MjtNum = [4], [body_] ipos: MjtNum = [3],
+	 [body_] iquat: MjtNum = [4], [body_] mass: MjtNum = [1],
+	 [body_] subtreemass: MjtNum = [1], [body_] inertia: MjtNum = [3],
+	 [body_] invweight0: MjtNum = [2], [body_] gravcomp: MjtNum = [1],
+	 [body_] margin: MjtNum = [1],
+	 [body_] contype: i32 = [1], [body_] conaffinity: i32 = [1],
+	 [body_] user: MjtNum = [stride nuser_body]],
+	[[body_] sameframe: MjtSameFrame [force] = [1],
+	 [body_] parentid: i32 = [1], [body_] rootid: i32 = [1],
+	 [body_] weldid: i32 = [1], [body_] mocapid: i32 = [1],
+	 [body_] jntnum: i32 = [1], [body_] jntadr: i32 = [1],
+	 [body_] dofnum: i32 = [1], [body_] dofadr: i32 = [1],
+	 [body_] treeid: i32 = [1], [body_] geomnum: i32 = [1],
+	 [body_] geomadr: i32 = [1],
+	 [body_] bvhadr: i32 = [1], [body_] bvhnum: i32 = [1],
+	 [body_] plugin: i32 = [1], [body_] simple: MjtByte = [1]],
 	[]);
 
 info_with_view!(Model, camera,
-	[[cam_] mode: MjtCamLight [force],
-	 [cam_] pos: MjtNum,
-	 [cam_] quat: MjtNum,
-	 [cam_] poscom0: MjtNum,
-	 [cam_] pos0: MjtNum,
-	 [cam_] mat0: MjtNum,
-	 [cam_] projection: MjtProjection [force],
-	 [cam_] fovy: MjtNum,
-	 [cam_] ipd: MjtNum,
-     [cam_] output: i32,
-	 [cam_] sensorsize: f32,
-	 [cam_] intrinsic: f32,
-	 [cam_] distortion: f32,
-	 [cam_] user: MjtNum],
-	[[cam_] bodyid: i32,
-	 [cam_] targetbodyid: i32,
-	 [cam_] resolution: i32],
+	[[cam_] mode: MjtCamLight [force] = [1],
+	 [cam_] pos: MjtNum = [3],
+	 [cam_] quat: MjtNum = [4],
+	 [cam_] poscom0: MjtNum = [3],
+	 [cam_] pos0: MjtNum = [3],
+	 [cam_] mat0: MjtNum = [9],
+	 [cam_] projection: MjtProjection [force] = [1],
+	 [cam_] fovy: MjtNum = [1],
+	 [cam_] ipd: MjtNum = [1],
+     [cam_] output: i32 = [1],
+	 [cam_] sensorsize: f32 = [2],
+	 [cam_] intrinsic: f32 = [4],
+	 [cam_] distortion: f32 = [mjNDISTCOEF as usize],
+	 [cam_] user: MjtNum = [stride nuser_cam]],
+	[[cam_] bodyid: i32 = [1],
+	 [cam_] targetbodyid: i32 = [1],
+	 [cam_] resolution: i32 = [2]],
 	[]);
 
 info_with_view!(Model, equality,
-	[[eq_] active0: MjtBool,
-	 [eq_] solref: MjtNum,
-	 [eq_] solimp: MjtNum],
-	[[eq_] r#type: MjtEq [force],
-	 [eq_] obj1id: i32,
-	 [eq_] obj2id: i32,
-     [eq_] objtype: MjtObjBase [force],
-	 [eq_] data: MjtNum],
+	[[eq_] active0: MjtBool = [1],
+	 [eq_] solref: MjtNum = [mjNREF as usize],
+	 [eq_] solimp: MjtNum = [mjNIMP as usize]],
+	[[eq_] r#type: MjtEq [force] = [1],
+	 [eq_] obj1id: i32 = [1],
+	 [eq_] obj2id: i32 = [1],
+     [eq_] objtype: MjtObjBase [force] = [1],
+	 [eq_] data: MjtNum = [mjNEQDATA as usize]],
 	[]);
 
 info_with_view!(Model, exclude,
-	[[exclude_] signature: i32],
+	[[exclude_] signature: i32 = [1]],
 	[],
 	[]);
 
 info_with_view!(Model, geom,
-	[[geom_] contype: i32,
-	 [geom_] conaffinity: i32,
-	 [geom_] group: i32,
-	 [geom_] priority: i32, [geom_] sameframe: MjtSameFrame [force],
-	 [geom_] castshadow: MjtBool, [geom_] solref: MjtNum,
-	 [geom_] solimp: MjtNum, [geom_] size: MjtNum,
-	 [geom_] aabb: MjtNum,
-	 [geom_] rbound: MjtNum, [geom_] pos: MjtNum,
-	 [geom_] quat: MjtNum, [geom_] friction: MjtNum,
-	 [geom_] margin: MjtNum, [geom_] gap: MjtNum,
-	 [geom_] surfacevel: MjtNum, [geom_] adhesion: MjtNum, [geom_] fluid: MjtNum,
-	 [geom_] user: MjtNum, [geom_] rgba: f32],
-	[[geom_] r#type: MjtGeomBase [force], [geom_] condim: i32,
-	 [geom_] bodyid: i32, [geom_] dataid: i32,
-	 [geom_] matid: i32, [geom_] plugin: i32],
+	[[geom_] contype: i32 = [1],
+	 [geom_] conaffinity: i32 = [1],
+	 [geom_] group: i32 = [1],
+	 [geom_] priority: i32 = [1], [geom_] sameframe: MjtSameFrame [force] = [1],
+	 [geom_] castshadow: MjtBool = [1], [geom_] solref: MjtNum = [mjNREF as usize],
+	 [geom_] solimp: MjtNum = [mjNIMP as usize], [geom_] size: MjtNum = [3],
+	 [geom_] aabb: MjtNum = [6],
+	 [geom_] rbound: MjtNum = [1], [geom_] pos: MjtNum = [3],
+	 [geom_] quat: MjtNum = [4], [geom_] friction: MjtNum = [3],
+	 [geom_] margin: MjtNum = [1], [geom_] gap: MjtNum = [1],
+	 [geom_] surfacevel: MjtNum = [6], [geom_] adhesion: MjtNum = [1], [geom_] fluid: MjtNum = [mjNFLUID as usize],
+	 [geom_] user: MjtNum = [stride nuser_geom], [geom_] rgba: f32 = [4]],
+	[[geom_] r#type: MjtGeomBase [force] = [1], [geom_] condim: i32 = [1],
+	 [geom_] bodyid: i32 = [1], [geom_] dataid: i32 = [1],
+	 [geom_] matid: i32 = [1], [geom_] plugin: i32 = [1]],
 	[]);
 
 info_with_view!(Model, hfield,
 	[],
-	[[hfield_] size: MjtNum,
-	 [hfield_] nrow: i32,
-	 [hfield_] ncol: i32,
-	 [hfield_] adr: i32,
-	 [hfield_] pathadr: i32],
-	[[hfield_] data: f32]);
+	[[hfield_] size: MjtNum = [4],
+	 [hfield_] nrow: i32 = [1],
+	 [hfield_] ncol: i32 = [1],
+	 [hfield_] adr: i32 = [1],
+	 [hfield_] pathadr: i32 = [1]],
+	[[hfield_] data: f32 = [range nhfielddata]]);
 
 info_with_view!(Model, joint,
-	[qpos0: MjtNum, qpos_spring: MjtNum,
-     [jnt_] group: i32,
-     [jnt_] limited: MjtBool, [jnt_] actfrclimited: MjtBool, [jnt_] actgravcomp: MjtBool,
-	 [jnt_] solref: MjtNum, [jnt_] solimp: MjtNum,
-	 [jnt_] pos: MjtNum,
-     [jnt_] axis: MjtNum, [jnt_] stiffness: MjtNum,
-     [jnt_] stiffnesspoly: MjtNum,
-     [jnt_] springyield: MjtNum,
-     [jnt_] range: MjtNum, [jnt_] actfrcrange: MjtNum, [jnt_] margin: MjtNum,
-     [jnt_] user: MjtNum,
-     [dof_] frictionloss: MjtNum, [dof_] armature: MjtNum,
-     [dof_] damping: MjtNum,
-     [dof_] dampingpoly: MjtNum,
-     [dof_] invweight0: MjtNum,
-     [dof_] M0: MjtNum,
-     [dof_] simplenum: i32],
-	[[jnt_] r#type: MjtJoint [force],
-     [jnt_] qposadr: i32,
-     [jnt_] dofadr: i32, [jnt_] bodyid: i32, [jnt_] actuatorid: i32,
-     [jnt_] plasticadr: i32,
-     dof_bodyid: i32, [dof_] jntid: i32,
-     [dof_] parentid: i32, dof_treeid: i32,
-     [dof_] Madr: i32],
+	[qpos0: MjtNum = [range nq], qpos_spring: MjtNum = [range nq],
+     [jnt_] group: i32 = [1],
+     [jnt_] limited: MjtBool = [1], [jnt_] actfrclimited: MjtBool = [1], [jnt_] actgravcomp: MjtBool = [1],
+	 [jnt_] solref: MjtNum = [mjNREF as usize], [jnt_] solimp: MjtNum = [mjNIMP as usize],
+	 [jnt_] pos: MjtNum = [3],
+     [jnt_] axis: MjtNum = [3], [jnt_] stiffness: MjtNum = [1],
+     [jnt_] stiffnesspoly: MjtNum = [mjNPOLY as usize],
+     [jnt_] springyield: MjtNum = [1],
+     [jnt_] range: MjtNum = [2], [jnt_] actfrcrange: MjtNum = [2], [jnt_] margin: MjtNum = [1],
+     [jnt_] user: MjtNum = [stride nuser_jnt],
+     [dof_] frictionloss: MjtNum = [range nv], [dof_] armature: MjtNum = [range nv],
+     [dof_] damping: MjtNum = [range nv],
+     [dof_] dampingpoly: MjtNum = [range nv * mjNPOLY as usize],
+     [dof_] invweight0: MjtNum = [range nv],
+     [dof_] M0: MjtNum = [range nv],
+     [dof_] simplenum: i32 = [range nv]],
+	[[jnt_] r#type: MjtJoint [force] = [1],
+     [jnt_] qposadr: i32 = [1],
+     [jnt_] dofadr: i32 = [1], [jnt_] bodyid: i32 = [1], [jnt_] actuatorid: i32 = [1],
+     [jnt_] plasticadr: i32 = [1],
+     dof_bodyid: i32 = [range nv], [dof_] jntid: i32 = [range nv],
+     [dof_] parentid: i32 = [range nv], dof_treeid: i32 = [range nv],
+     [dof_] Madr: i32 = [range nv]],
 	[]);
 
 info_with_view!(Model, light,
-	[[light_] mode: MjtCamLight [force],
-	 [light_] r#type: MjtLightType [force],
-	 [light_] castshadow: MjtBool,
-	 [light_] bulbradius: f32,
-	 [light_] intensity: f32,
-	 [light_] range: f32,
-	 [light_] active: MjtBool,
-	 [light_] pos: MjtNum,
-	 [light_] dir: MjtNum,
-	 [light_] poscom0: MjtNum,
-	 [light_] pos0: MjtNum,
-	 [light_] dir0: MjtNum,
-	 [light_] attenuation: f32,
-	 [light_] cutoff: f32,
-	 [light_] softness: f32,
-	 [light_] exponent: f32,
-	 [light_] ambient: f32,
-	 [light_] diffuse: f32,
-	 [light_] specular: f32],
-	[[light_] bodyid: i32,
-	 [light_] targetbodyid: i32,
-	 [light_] texid: i32],
+	[[light_] mode: MjtCamLight [force] = [1],
+	 [light_] r#type: MjtLightType [force] = [1],
+	 [light_] castshadow: MjtBool = [1],
+	 [light_] bulbradius: f32 = [1],
+	 [light_] intensity: f32 = [1],
+	 [light_] range: f32 = [1],
+	 [light_] active: MjtBool = [1],
+	 [light_] pos: MjtNum = [3],
+	 [light_] dir: MjtNum = [3],
+	 [light_] poscom0: MjtNum = [3],
+	 [light_] pos0: MjtNum = [3],
+	 [light_] dir0: MjtNum = [3],
+	 [light_] attenuation: f32 = [3],
+	 [light_] cutoff: f32 = [1],
+	 [light_] softness: f32 = [1],
+	 [light_] exponent: f32 = [1],
+	 [light_] ambient: f32 = [3],
+	 [light_] diffuse: f32 = [3],
+	 [light_] specular: f32 = [3]],
+	[[light_] bodyid: i32 = [1],
+	 [light_] targetbodyid: i32 = [1],
+	 [light_] texid: i32 = [1]],
 	[]);
 
 info_with_view!(Model, material,
-	[[mat_] texuniform: MjtBool,
-	 [mat_] texrepeat: f32,
-	 [mat_] emission: f32,
-	 [mat_] specular: f32,
-	 [mat_] shininess: f32,
-	 [mat_] reflectance: f32,
-	 [mat_] rgba: f32,
-     [mat_] metallic: f32,
-     [mat_] roughness: f32],
-	[[mat_] texid: i32],
+	[[mat_] texuniform: MjtBool = [1],
+	 [mat_] texrepeat: f32 = [2],
+	 [mat_] emission: f32 = [1],
+	 [mat_] specular: f32 = [1],
+	 [mat_] shininess: f32 = [1],
+	 [mat_] reflectance: f32 = [1],
+	 [mat_] rgba: f32 = [4],
+     [mat_] metallic: f32 = [1],
+     [mat_] roughness: f32 = [1]],
+	[[mat_] texid: i32 = [MjtTextureRole::mjNTEXROLE as usize]],
 	[]);
 
 info_with_view!(Model, mesh,
-	[[mesh_] scale: MjtNum,
-	 [mesh_] pos: MjtNum,
-	 [mesh_] quat: MjtNum],
-	[[mesh_] vertadr: i32,
-	 [mesh_] vertnum: i32,
-	 [mesh_] texcoordadr: i32,
-	 [mesh_] faceadr: i32,
-	 [mesh_] facenum: i32,
-	 [mesh_] graphadr: i32,
-	 [mesh_] hullvertadr: i32,
-	 [mesh_] extrema: i32,
-	 [mesh_] normaladr: i32,
-	 [mesh_] normalnum: i32,
-	 [mesh_] texcoordnum: i32,
-	 [mesh_] bvhadr: i32,
-	 [mesh_] bvhnum: i32,
-	 [mesh_] octadr: i32,
-	 [mesh_] octnum: i32,
-	 [mesh_] pathadr: i32,
-	 [mesh_] polynum: i32,
-	 [mesh_] polyadr: i32],
+	[[mesh_] scale: MjtNum = [3],
+	 [mesh_] pos: MjtNum = [3],
+	 [mesh_] quat: MjtNum = [4]],
+	[[mesh_] vertadr: i32 = [1],
+	 [mesh_] vertnum: i32 = [1],
+	 [mesh_] texcoordadr: i32 = [1],
+	 [mesh_] faceadr: i32 = [1],
+	 [mesh_] facenum: i32 = [1],
+	 [mesh_] graphadr: i32 = [1],
+	 [mesh_] hullvertadr: i32 = [1],
+	 [mesh_] extrema: i32 = [27],
+	 [mesh_] normaladr: i32 = [1],
+	 [mesh_] normalnum: i32 = [1],
+	 [mesh_] texcoordnum: i32 = [1],
+	 [mesh_] bvhadr: i32 = [1],
+	 [mesh_] bvhnum: i32 = [1],
+	 [mesh_] octadr: i32 = [1],
+	 [mesh_] octnum: i32 = [1],
+	 [mesh_] pathadr: i32 = [1],
+	 [mesh_] polynum: i32 = [1],
+	 [mesh_] polyadr: i32 = [1]],
 	[]);
 
 info_with_view!(Model, numeric,
 	[],
-	[[numeric_] adr: i32,
-	 [numeric_] size: i32],
-	[[numeric_] data: MjtNum]);
+	[[numeric_] adr: i32 = [1],
+	 [numeric_] size: i32 = [1]],
+	[[numeric_] data: MjtNum = [range nnumericdata]]);
 
 info_with_view!(Model, pair,
-	[[pair_] solref: MjtNum,
-	 [pair_] solimp: MjtNum,
-	 [pair_] margin: MjtNum,
-	 [pair_] gap: MjtNum,
-	 [pair_] adhesion: MjtNum,
-	 [pair_] friction: MjtNum,
-     [pair_] solreffriction: MjtNum,
-	 [pair_] signature: i32],
-	[[pair_] dim: i32,
-	 [pair_] geom1: i32,
-	 [pair_] geom2: i32],
+	[[pair_] solref: MjtNum = [mjNREF as usize],
+	 [pair_] solimp: MjtNum = [mjNIMP as usize],
+	 [pair_] margin: MjtNum = [1],
+	 [pair_] gap: MjtNum = [1],
+	 [pair_] adhesion: MjtNum = [1],
+	 [pair_] friction: MjtNum = [5],
+     [pair_] solreffriction: MjtNum = [mjNREF as usize],
+	 [pair_] signature: i32 = [1]],
+	[[pair_] dim: i32 = [1],
+	 [pair_] geom1: i32 = [1],
+	 [pair_] geom2: i32 = [1]],
 	[]);
 
 info_with_view!(Model, sensor,
-	[[sensor_] cutoff: MjtNum,
-	 [sensor_] noise: MjtNum,
-	 [sensor_] delay: MjtNum,
-     [sensor_] interval: MjtNum,
-	 [sensor_] user: MjtNum,
-	 [sensor_] datatype: MjtDataType [force],
-	 [sensor_] needstage: MjtStage [force]],
-	[[sensor_] intprm: i32,
-	 [sensor_] r#type: MjtSensor [force],
-	 [sensor_] objid: i32,
-	 [sensor_] refid: i32,
-	 [sensor_] objtype: MjtObjBase [force],
-	 [sensor_] reftype: MjtObjBase [force],
-	 [sensor_] dim: i32,
-	 [sensor_] adr: i32,
-	 [sensor_] history: i32,
-	 [sensor_] historyadr: i32,
-	 [sensor_] plugin: i32],
+	[[sensor_] cutoff: MjtNum = [1],
+	 [sensor_] noise: MjtNum = [1],
+	 [sensor_] delay: MjtNum = [1],
+     [sensor_] interval: MjtNum = [2],
+	 [sensor_] user: MjtNum = [stride nuser_sensor],
+	 [sensor_] datatype: MjtDataType [force] = [1],
+	 [sensor_] needstage: MjtStage [force] = [1]],
+	[[sensor_] intprm: i32 = [mjNSENS as usize],
+	 [sensor_] r#type: MjtSensor [force] = [1],
+	 [sensor_] objid: i32 = [1],
+	 [sensor_] refid: i32 = [1],
+	 [sensor_] objtype: MjtObjBase [force] = [1],
+	 [sensor_] reftype: MjtObjBase [force] = [1],
+	 [sensor_] dim: i32 = [1],
+	 [sensor_] adr: i32 = [1],
+	 [sensor_] history: i32 = [2],
+	 [sensor_] historyadr: i32 = [1],
+	 [sensor_] plugin: i32 = [1]],
 	[]);
 
 info_with_view!(Model, site,
-	[[site_] group: i32,
-	 [site_] sameframe: MjtSameFrame [force],
-	 [site_] size: MjtNum,
-	 [site_] pos: MjtNum,
-	 [site_] quat: MjtNum,
-	 [site_] user: MjtNum,
-	 [site_] rgba: f32],
-	[[site_] r#type: MjtGeomBase [force],
-	 [site_] bodyid: i32,
-	 [site_] dataid: i32,
-	 [site_] matid: i32],
+	[[site_] group: i32 = [1],
+	 [site_] sameframe: MjtSameFrame [force] = [1],
+	 [site_] size: MjtNum = [3],
+	 [site_] pos: MjtNum = [3],
+	 [site_] quat: MjtNum = [4],
+	 [site_] user: MjtNum = [stride nuser_site],
+	 [site_] rgba: f32 = [4]],
+	[[site_] r#type: MjtGeomBase [force] = [1],
+	 [site_] bodyid: i32 = [1],
+	 [site_] dataid: i32 = [1],
+	 [site_] matid: i32 = [1]],
 	[]);
 
 info_with_view!(Model, skin,
-	[[skin_] group: i32,
-	 [skin_] rgba: f32,
-	 [skin_] inflate: f32],
-	[[skin_] matid: i32,
-	 [skin_] vertadr: i32,
-	 [skin_] vertnum: i32,
-	 [skin_] texcoordadr: i32,
-	 [skin_] faceadr: i32,
-	 [skin_] facenum: i32,
-	 [skin_] boneadr: i32,
-	 [skin_] bonenum: i32,
-	 [skin_] pathadr: i32],
+	[[skin_] group: i32 = [1],
+	 [skin_] rgba: f32 = [4],
+	 [skin_] inflate: f32 = [1]],
+	[[skin_] matid: i32 = [1],
+	 [skin_] vertadr: i32 = [1],
+	 [skin_] vertnum: i32 = [1],
+	 [skin_] texcoordadr: i32 = [1],
+	 [skin_] faceadr: i32 = [1],
+	 [skin_] facenum: i32 = [1],
+	 [skin_] boneadr: i32 = [1],
+	 [skin_] bonenum: i32 = [1],
+	 [skin_] pathadr: i32 = [1]],
 	[]);
 
 info_with_view!(Model, tendon,
-	[[tendon_] tensionref: MjtTendonRef [force], [tendon_] group: i32,
-	 [tendon_] limited: MjtBool, [tendon_] actfrclimited: MjtBool, [tendon_] width: MjtNum,
-	 [tendon_] solref_lim: MjtNum, [tendon_] solimp_lim: MjtNum,
-	 [tendon_] solref_fri: MjtNum, [tendon_] solimp_fri: MjtNum,
-	 [tendon_] range: MjtNum, [tendon_] actfrcrange: MjtNum, [tendon_] margin: MjtNum,
-	 [tendon_] armature: MjtNum,
-	 [tendon_] frictionloss: MjtNum, [tendon_] lengthspring: MjtNum,
-	 [tendon_] springyield: MjtNum,
-	 [tendon_] length0: MjtNum, [tendon_] invweight0: MjtNum,
-	 [tendon_] user: MjtNum, [tendon_] rgba: f32],
-	[[tendon_] r#type: MjtTendon [force], [tendon_] matid: i32, [tendon_] actuatorid: i32, [tendon_] treenum: i32, [tendon_] treeid: i32,
-	 [tendon_] adr: i32, [tendon_] num: i32,
-	 [tendon_] capadr: i32, [tendon_] capnum: i32,
-	 [tendon_] slipadr: i32, [tendon_] plasticadr: i32,
-	 [tendon_] stiffness: MjtNum, [tendon_] stiffnesspoly: MjtNum,
-	 [tendon_] damping: MjtNum, [tendon_] dampingpoly: MjtNum,
-     [ten_] J_rownnz: i32, [ten_] J_rowadr: i32, [ten_] J_colind: i32],
+	[[tendon_] tensionref: MjtTendonRef [force] = [1], [tendon_] group: i32 = [1],
+	 [tendon_] limited: MjtBool = [1], [tendon_] actfrclimited: MjtBool = [1], [tendon_] width: MjtNum = [1],
+	 [tendon_] solref_lim: MjtNum = [mjNREF as usize], [tendon_] solimp_lim: MjtNum = [mjNIMP as usize],
+	 [tendon_] solref_fri: MjtNum = [mjNREF as usize], [tendon_] solimp_fri: MjtNum = [mjNIMP as usize],
+	 [tendon_] range: MjtNum = [2], [tendon_] actfrcrange: MjtNum = [2], [tendon_] margin: MjtNum = [1],
+	 [tendon_] armature: MjtNum = [1],
+	 [tendon_] frictionloss: MjtNum = [1], [tendon_] lengthspring: MjtNum = [2],
+	 [tendon_] springyield: MjtNum = [1],
+	 [tendon_] length0: MjtNum = [1], [tendon_] invweight0: MjtNum = [1],
+	 [tendon_] user: MjtNum = [stride nuser_tendon], [tendon_] rgba: f32 = [4]],
+	[[tendon_] r#type: MjtTendon [force] = [1], [tendon_] matid: i32 = [1], [tendon_] actuatorid: i32 = [1], [tendon_] treenum: i32 = [1], [tendon_] treeid: i32 = [2],
+	 [tendon_] adr: i32 = [1], [tendon_] num: i32 = [1],
+	 [tendon_] capadr: i32 = [1], [tendon_] capnum: i32 = [1],
+	 [tendon_] slipadr: i32 = [1], [tendon_] plasticadr: i32 = [1],
+	 [tendon_] stiffness: MjtNum = [1], [tendon_] stiffnesspoly: MjtNum = [mjNPOLY as usize],
+	 [tendon_] damping: MjtNum = [1], [tendon_] dampingpoly: MjtNum = [mjNPOLY as usize],
+     [ten_] J_rownnz: i32 = [1], [ten_] J_rowadr: i32 = [1], [ten_] J_colind: i32 = [range nJten]],
 	[]);
 
 info_with_view!(Model, texture,
-	[[tex_] colorspace: MjtColorSpace [force]],
-	[[tex_] r#type: MjtTexture [force],
-	 [tex_] height: i32,
-	 [tex_] width: i32,
-	 [tex_] nchannel: i32,
-	 [tex_] adr: MjtSize,
-	 [tex_] pathadr: i32,
-	 [tex_] contenttypeadr: i32],
-	[[tex_] data: MjtByte]);
+	[[tex_] colorspace: MjtColorSpace [force] = [1]],
+	[[tex_] r#type: MjtTexture [force] = [1],
+	 [tex_] height: i32 = [1],
+	 [tex_] width: i32 = [1],
+	 [tex_] nchannel: i32 = [1],
+	 [tex_] adr: MjtSize = [1],
+	 [tex_] pathadr: i32 = [1],
+	 [tex_] contenttypeadr: i32 = [1]],
+	[[tex_] data: MjtByte = [range ntexdata]]);
 
 info_with_view!(Model, tuple,
-	[[tuple_] objprm: MjtNum],
-	[[tuple_] adr: i32,
-	 [tuple_] size: i32,
-	 [tuple_] objtype: MjtObjBase [force],
-	 [tuple_] objid: i32],
+	[[tuple_] objprm: MjtNum = [range ntupledata]],
+	[[tuple_] adr: i32 = [1],
+	 [tuple_] size: i32 = [1],
+	 [tuple_] objtype: MjtObjBase [force] = [range ntupledata],
+	 [tuple_] objid: i32 = [range ntupledata]],
 	[]);
 
 info_with_view!(Model, key,
-	[[key_] time: MjtNum,
-	 [key_] qpos: MjtNum,
-	 [key_] qvel: MjtNum,
-	 [key_] act: MjtNum,
-	 [key_] plastic: MjtNum,
-	 [key_] mpos: MjtNum,
-	 [key_] mquat: MjtNum,
-	 [key_] ctrl: MjtNum],
+	[[key_] time: MjtNum = [1],
+	 [key_] qpos: MjtNum = [stride nq],
+	 [key_] qvel: MjtNum = [stride nv],
+	 [key_] act: MjtNum = [stride na],
+	 [key_] plastic: MjtNum = [stride nplastic],
+	 [key_] mpos: MjtNum = [stride nmocap * 3],
+	 [key_] mquat: MjtNum = [stride nmocap * 4],
+	 [key_] ctrl: MjtNum = [stride nu]],
 	[],
 	[]);
 
@@ -2426,6 +2207,7 @@ mod tests {
     use std::fs;
 
     use crate::wrappers::mj_editing::{MjSpec, SpecItem, MjtEmbed};
+    use crate::util::testing::assert_slice_relative_eq;
     use crate::assert_relative_eq;
     use super::*;
 
@@ -2632,10 +2414,7 @@ mod tests {
         assert_ne!(qpos1, qpos2, "integration must move the configuration");
 
         let recovered = model.differentiate_pos(DT, &qpos1, &qpos2);
-        assert_eq!(recovered.len(), model.nv() as usize);
-        for (got, expected) in recovered.iter().zip(&qvel) {
-            assert_relative_eq!(*got, *expected, epsilon = 1e-9);
-        }
+        assert_slice_relative_eq(&recovered, &qvel, 1e-9);
     }
 
     #[test]
@@ -3032,99 +2811,31 @@ mod tests {
         assert_eq!(state_physics, dst_buffer);
     }
 
-    /// Tests for the expected panic when giving a source spec that does not match
-    /// the source array in state extraction.
-
+    /// State extraction must reject a source array that does not match its spec, a destination spec
+    /// that is not a subset of the source spec, and a short destination buffer.
     #[test]
-    fn test_state_extract_state_invalid_src() {
+    fn test_state_extract_rejects_bad_input() {
         use crate::wrappers::mj_data::MjtState;
+        const PHYSICS: u32 = MjtState::mjSTATE_PHYSICS as u32;
+        const FULL: u32 = MjtState::mjSTATE_FULLPHYSICS as u32;
 
         let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
         let data = MjData::new(&model);
+        let (physics, full) = (data.state(PHYSICS), data.state(FULL));
+        let mut dst = vec![0.0; model.state_size(PHYSICS)];
+        let short = dst.len() - 1;
 
-        let state_full_physics = data.state(MjtState::mjSTATE_PHYSICS as u32);
-        let res = model.try_extract_state(
-            &state_full_physics, MjtState::mjSTATE_FULLPHYSICS as u32,
-            MjtState::mjSTATE_PHYSICS as u32
-        );
-
-        let err = res.unwrap_err();
+        let err = model.try_extract_state(&physics, FULL, PHYSICS).unwrap_err();
         assert!(matches!(err, MjModelError::LengthMismatch { name: "src", .. }));
-    }
-
-    #[test]
-    fn test_state_extract_state_into_invalid_src() {
-        use crate::wrappers::mj_data::MjtState;
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let data = MjData::new(&model);
-
-        let required_size = model.state_size(MjtState::mjSTATE_PHYSICS as u32);
-        let mut dst_buffer = vec![0.0; required_size].into_boxed_slice();
-        let state_full_physics = data.state(MjtState::mjSTATE_PHYSICS as u32);
-        let res = model.try_extract_state_into(
-            &state_full_physics, MjtState::mjSTATE_FULLPHYSICS as u32,
-            &mut dst_buffer, MjtState::mjSTATE_PHYSICS as u32
-        );
-
-        let err = res.unwrap_err();
+        let err = model.try_extract_state_into(&physics, FULL, &mut dst, PHYSICS).unwrap_err();
         assert!(matches!(err, MjModelError::LengthMismatch { name: "src", .. }));
-    }
 
-    #[test]
-    fn test_state_extract_dst_spec_not_subset() {
-        use crate::wrappers::mj_data::MjtState;
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let data = MjData::new(&model);
-
-        let state_physics = data.state(MjtState::mjSTATE_PHYSICS as u32);
-        let res = model.try_extract_state(
-            &state_physics, MjtState::mjSTATE_PHYSICS as u32,
-            MjtState::mjSTATE_FULLPHYSICS as u32
-        );
-
-        let err = res.unwrap_err();
+        let err = model.try_extract_state(&physics, PHYSICS, FULL).unwrap_err();
         assert!(matches!(err, MjModelError::SpecNotSubset));
-    }
-
-    #[test]
-    fn test_state_extract_into_dst_spec_not_subset() {
-        use crate::wrappers::mj_data::MjtState;
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let data = MjData::new(&model);
-
-        let state_physics = data.state(MjtState::mjSTATE_PHYSICS as u32);
-        let mut dst = vec![0.0; model.state_size(MjtState::mjSTATE_PHYSICS as u32)];
-
-        let res = model.try_extract_state_into(
-            &state_physics, MjtState::mjSTATE_PHYSICS as u32,
-            &mut dst, MjtState::mjSTATE_FULLPHYSICS as u32
-        );
-
-        let err = res.unwrap_err();
+        let err = model.try_extract_state_into(&physics, PHYSICS, &mut dst, FULL).unwrap_err();
         assert!(matches!(err, MjModelError::SpecNotSubset));
-    }
 
-    #[test]
-    fn test_state_extract_into_dst_buffer_too_small() {
-        use crate::wrappers::mj_data::MjtState;
-
-        let model = MjModel::from_xml_string(EXAMPLE_MODEL).unwrap();
-        let data = MjData::new(&model);
-
-        let state_full = data.state(MjtState::mjSTATE_FULLPHYSICS as u32);
-        let required = model.state_size(MjtState::mjSTATE_PHYSICS as u32);
-        // make buffer smaller than required
-        let mut dst = vec![0.0; required.saturating_sub(1)];
-
-        let res = model.try_extract_state_into(
-            &state_full, MjtState::mjSTATE_FULLPHYSICS as u32,
-            &mut dst, MjtState::mjSTATE_PHYSICS as u32
-        );
-
-        let err = res.unwrap_err();
+        let err = model.try_extract_state_into(&full, FULL, &mut dst[..short], PHYSICS).unwrap_err();
         assert!(matches!(err, MjModelError::BufferTooSmall { .. }));
     }
 
@@ -3209,20 +2920,10 @@ mod tests {
             "key_mpos length must be nkey * nmocap * 3 = {}", nkey * nmocap * 3);
 
         // Keyframe 0: mocap1 at (1,2,3), mocap2 at (4,5,6)
-        let k0 = &mpos[..nmocap * 3];
-        let expected_k0: &[f64] = &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-        assert_eq!(k0.len(), expected_k0.len());
-        for (&a, &b) in k0.iter().zip(expected_k0.iter()) {
-            assert_relative_eq!(a, b, epsilon = 1e-10);
-        }
+        assert_slice_relative_eq(&mpos[..nmocap * 3], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 1e-10);
 
         // Keyframe 1: mocap1 at (10,20,30), mocap2 at (40,50,60)
-        let k1 = &mpos[nmocap * 3..];
-        let expected_k1: &[f64] = &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
-        assert_eq!(k1.len(), expected_k1.len());
-        for (&a, &b) in k1.iter().zip(expected_k1.iter()) {
-            assert_relative_eq!(a, b, epsilon = 1e-10);
-        }
+        assert_slice_relative_eq(&mpos[nmocap * 3..], &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0], 1e-10);
     }
 
     /// Test that key_mpos is accessible through the key view as well,

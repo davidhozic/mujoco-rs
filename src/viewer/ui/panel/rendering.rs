@@ -7,6 +7,7 @@ use egui::RichText;
 
 use crate::viewer::ui::{UiEvent, HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH, BUTTON_ROUNDING};
 use crate::wrappers::mj_visualization::{MjvOption, MjvCamera, MjtCamera, MjvScene};
+use crate::viewer::ui::widget_extras::name_combo_row;
 use crate::wrappers::mj_model::MjtObjBase;
 use crate::viewer::ViewerSharedState;
 use crate::util::LockUnpoison;
@@ -136,12 +137,8 @@ pub fn show(
             let mut camera_choice = match enumerated {
                 MjtCamera::mjCAMERA_FIXED => camera_names[camera.fixedcamid as usize].to_string(),
                 MjtCamera::mjCAMERA_TRACKING => {
-                    let bid = camera.trackbodyid as usize;
-                    if let Some(name) = model.id_to_name(MjtObjBase::mjOBJ_BODY, bid) {
-                        format!("Tracking: {}", name)
-                    } else {
-                        format!("Tracking: Body {}", bid)
-                    }
+                    let body_id = camera.trackbodyid as usize;
+                    format!("Tracking: {}", model.display_name(MjtObjBase::mjOBJ_BODY, "Body", body_id))
                 },
                 MjtCamera::mjCAMERA_FREE => "Free".to_string(),
                 MjtCamera::mjCAMERA_USER => "User".to_string(),
@@ -175,35 +172,8 @@ pub fn show(
 
             ui.end_row();
 
-            // Label
-            ui.label(RichText::new("Label").font(MAIN_FONT));
-            let mut current_lbl_ty = LABEL_TYPE_MAP[options.label as usize];
-            egui::ComboBox::from_id_salt("label_combo")
-                .selected_text(current_lbl_ty)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (label_type_i, label_type) in LABEL_TYPE_MAP.iter().enumerate() {
-                        if ui.selectable_value(&mut current_lbl_ty, label_type, *label_type).clicked() {
-                            options.label = label_type_i as i32;
-                        }
-                    }
-                });
-            ui.end_row();
-
-            // Frame
-            ui.label(RichText::new("Frame").font(MAIN_FONT));
-            let mut current_frm_ty = FRAME_TYPE_MAP[options.frame as usize];
-            egui::ComboBox::from_id_salt("frame_combo")
-                .selected_text(current_frm_ty)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (frame_type_i, frame_type) in FRAME_TYPE_MAP.iter().enumerate() {
-                        if ui.selectable_value(&mut current_frm_ty, frame_type, *frame_type).clicked() {
-                            options.frame = frame_type_i as i32;
-                        }
-                    }
-                });
-            ui.end_row();
+            name_combo_row(ui, "Label", "label_combo", &mut options.label, &LABEL_TYPE_MAP);
+            name_combo_row(ui, "Frame", "frame_combo", &mut options.frame, &FRAME_TYPE_MAP);
         });
 
         ui.add_space(5.0);

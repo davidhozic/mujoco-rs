@@ -34,7 +34,6 @@
 use std::slice::{ChunksExact, ChunksExactMut};
 use std::ffi::{CStr, CString, c_void};
 use std::ptr::{self, NonNull};
-use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::fmt;
 
@@ -46,8 +45,9 @@ use crate::mujoco_c::{
     mjb_makeBatch, mjb_nstate, mjb_nthread, mjb_output, mjb_persistent, mjb_reset, mjb_rollout,
     mjb_setConst, mjb_state, mjb_status, mjb_step, mjb_warning
 };
+
+use crate::util::{ERROR_BUF_LEN, check_layout, checked_c_len, default_from_c, error_buffer_message};
 use crate::wrappers::mj_model::{MjModel, MjModelLayout, MjtStage};
-use crate::util::{ERROR_BUF_LEN, checked_c_len, string_from_c};
 use crate::wrappers::mj_statistic::MjWarningStat;
 use crate::wrappers::mj_data::{MjData, MjtState};
 use crate::wrappers::mj_model::traits::ModelType;
@@ -58,18 +58,11 @@ use crate::error::MjBatchError;
 /// The threading configuration of a batch.
 pub type MjBatchConfig = mjBatchConfig;
 
-impl Default for MjBatchConfig {
+default_from_c! {
     /// Set the default [`MjBatchConfig`] parameters: one thread per logical CPU, and one
     /// [`MjData`] per thread.
     /// Wraps [`mjb_defaultConfig`].
-    fn default() -> Self {
-        let mut uninit = MaybeUninit::uninit();
-        // SAFETY: `mjb_defaultConfig` writes every field of the config.
-        unsafe {
-            mjb_defaultConfig(uninit.as_mut_ptr());
-            uninit.assume_init()
-        }
-    }
+    MjBatchConfig, mjb_defaultConfig
 }
 
 /// A field or state recorded by [`MjBatch::rollout`] after every step.
@@ -151,9 +144,8 @@ impl MjBatch {
             error.as_mut_ptr(), error.len() as i32
         ) };
 
-        // SAFETY: MuJoCo NUL-terminates the message within `error`.
         let handle = NonNull::new(ptr)
-            .ok_or_else(|| MjBatchError::MakeFailed(unsafe { string_from_c(error.as_ptr()) }))?;
+            .ok_or_else(|| MjBatchError::MakeFailed(error_buffer_message(&error)))?;
         Ok(Self { handle, num_sim, layout: Arc::clone(model.layout()) })
     }
 
@@ -578,12 +570,7 @@ impl MjBatch {
         assert!(index < self.num_sim, "simulation index {index} is out of range [0, {})", self.num_sim);
 
         // C only compares the total buffer sizes, which a model with a different layout can match.
-        if self.layout != *data.model().layout() {
-            return Err(MjBatchError::IncompatibleModel {
-                source: Arc::clone(&self.layout),
-                destination: Arc::clone(data.model().layout()),
-            });
-        }
+        check_layout!(MjBatchError, &self.layout, data.model().layout())?;
 
         // SAFETY: handle is always valid while MjBatch is alive, `index < num_sim` and `num_sim`
         //         fits in an `int` (checked at construction), and `data` has the batch's layout.

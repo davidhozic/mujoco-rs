@@ -31,6 +31,7 @@ pub fn mjd_quat_integrate(vel: &[MjtNum; 3], scale: MjtNum, dquat: Option<&mut [
 
 #[cfg(test)]
 mod tests {
+    use crate::util::testing::assert_slice_relative_eq;
     use crate::assert_relative_eq;
     use super::*;
 
@@ -47,10 +48,8 @@ mod tests {
         let q = std::f64::consts::FRAC_PI_4;
         let expected_da = [q, -q, 0.0, q, q, 0.0, 0.0, 0.0, 1.0];
         let expected_db = [-q, -q, 0.0, q, -q, 0.0, 0.0, 0.0, -1.0];
-        for i in 0..9 {
-            assert_relative_eq!(da[i], expected_da[i], epsilon = 1e-9);
-            assert_relative_eq!(db[i], expected_db[i], epsilon = 1e-9);
-        }
+        assert_slice_relative_eq(&da, &expected_da, 1e-9);
+        assert_slice_relative_eq(&db, &expected_db, 1e-9);
     }
 
     #[test]

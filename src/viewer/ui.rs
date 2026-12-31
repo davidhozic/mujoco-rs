@@ -41,6 +41,13 @@ const MAX_SPAN_WIDTH: f32 = 350.0;
 /// Type alias for a user-provided UI callback function.
 pub(crate) type UiCallback = Box<dyn FnMut(&mut egui::Ui, &Arc<Mutex<ViewerSharedState>>)>;
 
+impl MjModel {
+    /// Returns display name of the element. This is either its actual name or otherwise "<Kind> ID".
+    fn display_name(&self, type_: MjtObjBase, kind: &str, id: usize) -> String {
+        self.id_to_name(type_, id).map_or_else(|| format!("{kind} {id}"), str::to_owned)
+    }
+}
+
 /// Processed egui data to be painted.
 struct PendingPaint {
     primitives: Vec<egui::ClippedPrimitive>,
@@ -148,11 +155,9 @@ impl ViewerUI {
     /// Must be called whenever the active model changes.
     pub(crate) fn reset_to_model(&mut self, model: &MjModel) {
         /* Model caches */
-        self.camera_names = (0..model.ncam()).map(|i| {
-            if let Some(name) = model.id_to_name(MjtObjBase::mjOBJ_CAMERA, i as usize) {
-                name.to_string()
-            } else { format!("Camera {i}") }
-        }).collect();
+        self.camera_names = (0..model.ncam() as usize)
+            .map(|camera_id| model.display_name(MjtObjBase::mjOBJ_CAMERA, "Camera", camera_id))
+            .collect();
 
         self.actuator_info = windows::actuator::display_infos(model).collect();
         self.joint_info = windows::joint::display_infos(model).collect();

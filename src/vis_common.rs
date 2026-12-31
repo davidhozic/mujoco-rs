@@ -4,12 +4,15 @@
 //! [`MjvScene`] instances,
 //! in-place image flipping, and PNG export.
 use crate::wrappers::mj_visualization::MjvScene;
+use crate::wrappers::mj_model::MjModel;
 use crate::error::MjSceneError;
 
 use std::fs::File;
 use std::io::{self, BufWriter};
 use std::path::Path;
 
+/// Scale factor for converting normalized [0..1] depth to u16.
+const DEPTH_U16_SCALE: f32 = u16::MAX as f32;
 
 /// Copies geometry data from one [`MjvScene`] to another.
 ///
@@ -69,6 +72,35 @@ pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError
 
     ffi_dst.ngeom = new_len;
     Ok(())
+}
+
+/// Computes the depth near/far clip planes in metres from the model.
+pub(crate) fn model_near_far(model: &MjModel) -> (f32, f32) {
+    let map = &model.vis().map;
+    let extent = model.stat().extent as f32;
+    (map.znear * extent, map.zfar * extent)
+}
+
+/// Converts raw OpenGL depth values into distances in metres.
+pub(crate) fn linearize_depth(depth: &mut [f32], near: f32, far: f32) {
+    for value in depth {
+        *value = near / (1.0 - *value * (1.0 - near / far));
+    }
+}
+
+/// Returns the smallest and the largest value of `depth`.
+pub(crate) fn depth_range(depth: &[f32]) -> (f32, f32) {
+    depth.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &x| (min.min(x), max.max(x)))
+}
+
+/// Encodes `depth` as big-endian `u16` samples, mapping `min..=max` to the full `u16` range.
+/// An empty range results in all zeros.
+pub(crate) fn encode_depth(depth: &[f32], min: f32, max: f32) -> Box<[u8]> {
+    let range = max - min;
+    depth.iter().flat_map(|&x| {
+        let norm = if range == 0.0 { 0.0 } else { (x - min) / range };
+        ((norm * DEPTH_U16_SCALE).clamp(0.0, DEPTH_U16_SCALE) as u16).to_be_bytes()
+    }).collect()
 }
 
 /// Flips an image buffer vertically in-place.

@@ -20,18 +20,17 @@ errors in macro invocations, unsafe code correctness, and potential undefined be
   that the existing validation *mechanism* (the optional `{ check, "reason" }` on a setter) is
   present wherever a field's value is constrained; do not perform a full soundness audit.
 - **Quote both sides.** Every finding must quote the Rust code value AND the C header value.
-  E.g., `info_method! says stride=3, header says (nbody x 3) -> OK` or `stride=4 vs (nbody x 3) -> BUG`.
+  E.g., `info_with_view! says stride=3, header says (nbody x 3) -> OK` or `stride=4 vs (nbody x 3) -> BUG`.
   If you cannot find the Rust value, report UNCERTAIN; never assume it is correct.
 - **No fixes during scouting or verification.** All code edits happen only in Phase 5 (Fix),
   after findings are fully evaluated. Do not edit source files in any earlier phase.
 
 ## The ten concern groups
 
-### A. Stride / dimension correctness (`info_method!` fields)
-- Each `info_method!` field stride vs `mjmodel.h` / `mjdata.h` dimension comment.
-- Each `info_with_view!` accessor type dimension vs the corresponding `info_method!` stride.
-- **Critical**: always read the `info_method!` block (stride numbers), NOT the `info_with_view!`
-  block (accessor types). The `info_with_view!` types may be correct even when the stride is wrong.
+### A. Stride / dimension correctness (`info_with_view!` fields)
+- Each `info_with_view!` field length (`= [...]`) vs `mjmodel.h` / `mjdata.h` dimension comment.
+- Each `info_with_view!` field type vs the C element type.
+- **Critical**: the type can be correct even when the length is wrong. Check both parts of the entry.
 
 ### B. Array slice correctness (`array_slice_dyn!`)
 - All `array_slice_dyn! { ... }` invocations (basic form): length expression matches the C header
@@ -158,7 +157,7 @@ One agent reads all source files and C headers and emits a structured, numbered 
 2. Glob and read all files in `src/wrappers/**/*.rs`.
 3. Glob `mujoco/include/mujoco/*.h`; read those relevant to the wrappers
    (`mjmodel.h`, `mjdata.h`, `mjspec.h`, `mjtype.h`, `mujoco.h`).
-4. For every `info_method!`, `array_slice_dyn! { ... }` (basic form),
+4. For every `info_with_view!`, `array_slice_dyn! { ... }` (basic form),
    `array_slice_dyn! { sublen_dep { ... } }`, `array_slice_dyn! { summed { ... } }`,
    `mj_model_dyn_range!`, unsafe block, enum dispatch, bounds check, Drop impl,
    `unsafe impl Send/Sync`, every value-writing `getter_setter!` / `vec_set!` field
@@ -185,8 +184,8 @@ VERIFICATION PROTOCOL -- follow exactly for EVERY item:
 3. COMPARE. Report a bug if they differ.
 
 QUOTING RULE: Quote the actual code for every item. Examples:
-  "body_pos: info_method says 3, header says (nbody x 3) -> OK"
-  "geom_aabb: info_method says 6, header says (ngeom x 6) -> OK"
+  "body_pos: info_with_view says 3, header says (nbody x 3) -> OK"
+  "geom_aabb: info_with_view says 6, header says (ngeom x 6) -> OK"
   "contacts() null check: present -> OK"
   "jac body_id check: >= 0 && < nbody -> OK"
   "error_buffer: [0i8; 100], mj_loadXML gets 100 -> OK"
@@ -346,9 +345,9 @@ lists below. Every description is a fragment of at most ~8 words.
 
    ```
    V1  HIGH  B  open
-   Where:   src/wrappers/mj_data.rs:640 (info_method! Body, xquat)
+   Where:   src/wrappers/mj_data.rs:640 (info_with_view! body, xquat)
    Problem: quaternion read with stride 3; every body after 0 is misaligned.
-   Rust:    xquat: 3
+   Rust:    xquat: MjtNum = [3]
    C:       mjtNum* xquat;  // (nbody x 4)   mjdata.h:211
    Fix:     change the stride to 4.
    ```

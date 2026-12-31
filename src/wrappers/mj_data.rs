@@ -1,9 +1,9 @@
 //! MjData related.
-use crate::{view_creator, info_method, info_with_view, array_slice_dyn};
+use crate::util::{check_layout, checked_c_len, path_to_c_string};
+use crate::{view_creator, info_with_view, array_slice_dyn};
 use crate::wrappers::mj_auxiliary::{MjVisual, MjStatistic};
 use crate::wrappers::mj_option::MjOption;
 use crate::{getter_setter, mujoco_c::*};
-use crate::util::checked_c_len;
 use crate::error::MjDataError;
 
 use super::mj_model::{MjModel, MjModelLayout, MjtGeomBase, MjtSameFrame, MjtObjBase, MjtStage, MjtEnableBit, MjtSolver, MjtIntegrator};
@@ -51,6 +51,44 @@ const MAX_PRINTED_COLUMNS: i64 = 300;
 // The limit is internal to MuJoCo: on an upgrade, compare it with `engine_print.c` first.
 const _: () = assert!(mjVERSION_HEADER == 4_002_000);
 
+
+/// Generates wrappers for C methods relating to Jacobians.
+macro_rules! jacobian_methods {
+    ($($name:ident($id:ident < $count:ident) => $c_fn:ident, $doc:literal;)*) => { paste::paste! { $(
+        #[doc = concat!("Compute ", $doc, " end-effector Jacobian.")]
+        /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
+        /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
+        /// # Panics
+        #[doc = concat!("Panics when `", stringify!($id), "` is out of range. Use [`MjData::try_", stringify!($name), "`] for a fallible alternative.")]
+        pub fn $name(&self, jacp: bool, jacr: bool, $id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
+            self.[<try_ $name>](jacp, jacr, $id).unwrap()
+        }
+
+        #[doc = concat!("Fallible version of [`MjData::", stringify!($name), "`].")]
+        /// # Errors
+        #[doc = concat!("Returns [`MjDataError::IndexOutOfBounds`] when `", stringify!($id), "` is out of range.")]
+        pub fn [<try_ $name>](&self, jacp: bool, jacr: bool, $id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
+            let upper = self.model.ffi().$count as usize;
+            if $id >= upper {
+                return Err(MjDataError::IndexOutOfBounds { kind: stringify!($id), id: $id, upper });
+            }
+            let required_len = 3 * self.model.ffi().nv as usize;
+            let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
+            let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
+            // SAFETY: the id is in range (checked above), and each buffer is either null
+            // or holds 3 * nv elements.
+            unsafe {
+                $c_fn(
+                    self.model.ffi(), self.ffi(),
+                    if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
+                    if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
+                    $id as i32,
+                )
+            };
+            Ok((jacp_vec, jacr_vec))
+        }
+    )* } };
+}
 
 /**************************************************************************************************/
 // MjData
@@ -147,12 +185,7 @@ impl<M: ModelType> MjData<M> {
     /// # Note
     /// The notes of [`MjData::swap_model`] also apply.
     pub fn try_swap_model(&mut self, model: M) -> Result<M, MjDataError> {
-        if !self.model.is_compatible_with_model(&model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(model.layout()),
-                destination: Arc::clone(self.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, model.layout(), self.model.layout())?;
 
         // SAFETY: the two models have an equal layout.
         Ok(unsafe { self.swap_model_unchecked(model) })
@@ -171,80 +204,6 @@ impl<M: ModelType> MjData<M> {
     /// while sleep is enabled, which has the same requirement as a changed integrator.
     pub unsafe fn swap_model_unchecked(&mut self, model: M) -> M {
         std::mem::replace(&mut self.model, model)
-    }
-
-    info_method! { Data, [model], body, [
-        xfrc_applied: 6, xpos: 3, xquat: 4, xmat: 9, xipos: 3, xiquat: 4, ximat: 9, subtree_com: 3, cinert: 10,
-        crb: 10, cvel: 6, subtree_linvel: 3, subtree_angmom: 3, cacc: 6, cfrc_int: 6, cfrc_ext: 6,
-        awake: 1
-    ], [], []}
-    info_method! { Data, [model], camera, [xpos: 3, xmat: 9], [], []}
-    info_method! { Data, [model], geom, [xpos: 3, xquat: 4, xmat: 9], [], []}
-    info_method! { Data, [model], site, [xpos: 3, xquat: 4, xmat: 9], [], []}
-    info_method! { Data, [model], light, [xpos: 3, xdir: 3], [], []}
-
-    info_method! { Data, [model], actuator,
-        [],
-        [],
-        [ctrl: nu, length: nout, velocity: nout, force: nout, act: na]
-    }
-
-    /// Obtains a [`MjJointDataInfo`] struct containing information about the name, id, and
-    /// indices required for obtaining a slice view to the correct locations in [`MjData`].
-    /// The actual view can be obtained via [`MjJointDataInfo::view`].
-    /// # Panics
-    /// When the `name` contains '\0' characters, a panic occurs.
-    pub fn joint(&self, name: &str) -> Option<MjJointDataInfo> {
-        let model = self.model();
-        let id = model.name_to_id(MjtObjBase::mjOBJ_JOINT, name)?;
-        let nq_range = {
-            let slice = model.jnt_qposadr();
-            crate::util::optional_sparse_addr_range(slice, id, model.nq() as usize).unwrap_or((0, 0))
-        };
-        let nv_range = {
-            let slice = model.jnt_dofadr();
-            crate::util::optional_sparse_addr_range(slice, id, model.nv() as usize).unwrap_or((0, 0))
-        };
-
-        let qpos = nq_range;
-        let qvel = nv_range;
-        let qacc_warmstart = nv_range;
-        let qfrc_applied = nv_range;
-        let qacc = nv_range;
-        let xanchor = (id * 3, 3);
-        let xaxis = (id * 3, 3);
-        #[allow(non_snake_case)]
-        let qLDiagInv = nv_range;
-        let qfrc_bias = nv_range;
-        let qfrc_passive = nv_range;
-        let qfrc_actuator = nv_range;
-        let qfrc_smooth = nv_range;
-        let qacc_smooth = nv_range;
-        let qfrc_constraint = nv_range;
-        let qfrc_inverse = nv_range;
-
-        let qfrc_spring = nv_range;
-        let qfrc_damper = nv_range;
-        let qfrc_gravcomp = nv_range;
-        let qfrc_fluid = nv_range;
-        let qfrc_adhesion = nv_range;
-        let plastic = usize::try_from(model.jnt_plasticadr()[id]).map_or((0, 0), |start| (start, nq_range.1));
-
-        let model_layout = self.model.layout().clone();
-        Some(MjJointDataInfo {name: name.to_string(), id, model_layout,
-            qpos, qvel, qacc_warmstart, qfrc_applied, qacc, xanchor, xaxis, qLDiagInv, qfrc_bias,
-            qfrc_spring, qfrc_damper, qfrc_gravcomp, qfrc_fluid, qfrc_adhesion, qfrc_passive,
-            qfrc_actuator, qfrc_smooth, qacc_smooth, qfrc_constraint, qfrc_inverse, plastic
-        })
-    }
-
-    info_method! { Data, [model], sensor, [], [], [data: nsensordata] }
-
-
-    info_method! { Data, [model], tendon,
-        [wrapadr: 1, wrapnum: 1, efcadr: 1, length: 1, velocity: 1, tref: 1],
-        [],
-        [J: nJten, Jslip: nJtenslip, cap_beta: ncap, cap_weight: ncap, plastic: nplastic]
     }
 
     /// Steps the MuJoCo simulation.
@@ -346,10 +305,7 @@ impl<M: ModelType> MjData<M> {
     /// range of valid contact IDs.
     pub fn try_contact_force(&self, contact_id: usize) -> Result<[MjtNum; 6], MjDataError> {
         // OVERFLOW SAFETY: ncon cannot be negative unless set through unsafe intentionally.
-        let n_contacts = self.ncon() as usize;
-        if contact_id >= n_contacts {
-            return Err(MjDataError::IndexOutOfBounds { kind: "contact", id: contact_id, upper: n_contacts });
-        }
+        check_index("contact", contact_id, self.ncon() as usize)?;
 
         let mut force = [0.0; 6];
         // SAFETY: all pointers point to pointers of enforced lifetimes, index is checked. 
@@ -377,10 +333,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `site_id >= nsite`.
     pub fn try_is_point_inside_site(&self, site_id: usize, point: &[MjtNum; 3]) -> Result<bool, MjDataError> {
-        let nsite = self.model.ffi().nsite as usize;
-        if site_id >= nsite {
-            return Err(MjDataError::IndexOutOfBounds { kind: "site_id", id: site_id, upper: nsite });
-        }
+        check_index("site_id", site_id, self.model.ffi().nsite as usize)?;
 
         // SAFETY: mj_insideSite does not check `site_id`; the check above keeps it below `nsite`.
         Ok(unsafe { mj_insideSite(self.model.ffi(), self.ffi(), site_id as i32, point) } != 0)
@@ -417,14 +370,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] if `key >= nkey`.
     pub fn reset_keyframe(&mut self, key: usize) -> Result<(), MjDataError> {
-        let nkey = self.model.ffi().nkey as usize;
-        if key >= nkey {
-            return Err(MjDataError::IndexOutOfBounds {
-                kind: "key",
-                id: key,
-                upper: nkey,
-            });
-        }
+        check_index("key", key, self.model.ffi().nkey as usize)?;
         unsafe { mj_resetDataKeyframe(self.model.ffi(), self.ffi_mut(), key as i32) }
         Ok(())
     }
@@ -445,9 +391,7 @@ impl<M: ModelType> MjData<M> {
     pub fn print_formatted<T: AsRef<Path>>(&self, filename: T, float_format: &str) -> Result<(), MjDataError> {
         self.assert_printable();
         let path = filename.as_ref();
-        let path_str = path.to_str()
-            .ok_or(MjDataError::InvalidUtf8Path)?;
-        let c_filename = CString::new(path_str).unwrap();
+        let c_filename = path_to_c_string(path).ok_or(MjDataError::InvalidUtf8Path)?;
         let c_float_format = CString::new(float_format).unwrap();
         // MuJoCo only logs a warning when it cannot open the file, so open it here first.
         File::create(path)
@@ -471,9 +415,7 @@ impl<M: ModelType> MjData<M> {
     pub fn print<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjDataError> {
         self.assert_printable();
         let path = filename.as_ref();
-        let path_str = path.to_str()
-            .ok_or(MjDataError::InvalidUtf8Path)?;
-        let c_filename = CString::new(path_str).unwrap();
+        let c_filename = path_to_c_string(path).ok_or(MjDataError::InvalidUtf8Path)?;
         // MuJoCo only logs a warning when it cannot open the file, so open it here first.
         File::create(path)
             .map_err(|e| MjDataError::IoError { path: path.to_path_buf(), kind: e.kind() })?;
@@ -767,9 +709,7 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::BufferTooSmall`] if `result.len() < nv`.
     pub fn try_rne_into(&mut self, flg_acc: bool, result: &mut [MjtNum]) -> Result<(), MjDataError> {
         let nv = self.model.ffi().nv as usize;
-        if result.len() < nv {
-            return Err(MjDataError::BufferTooSmall { name: "result", got: result.len(), needed: nv });
-        }
+        check_min_len("result", result.len(), nv)?;
         // SAFETY: the guard above proves result holds at least the nv elements that mj_rne writes.
         unsafe { mj_rne(self.model.ffi(), self.ffi_mut(), flg_acc as i32, result.as_mut_ptr()) };
         Ok(())
@@ -856,9 +796,7 @@ impl<M: ModelType> MjData<M> {
     pub fn constraint_update(&mut self, jar: &[MjtNum], cost: Option<&mut MjtNum>) -> Result<(), MjDataError> {
         self.assert_jacobian();
         let nefc = self.ffi().nefc as usize;
-        if jar.len() < nefc {
-            return Err(MjDataError::BufferTooSmall { name: "jar", got: jar.len(), needed: nefc });
-        }
+        check_min_len("jar", jar.len(), nefc)?;
 
         // SAFETY: the guard above proves that jar has at least nefc elements.
         unsafe { mj_constraintUpdate(
@@ -878,10 +816,7 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::LengthMismatch`] if `times` or `values` have the wrong length.
     /// - [`MjDataError::NonIncreasingTimes`] if `times` is not strictly increasing.
     pub fn init_ctrl_history(&mut self, id: usize, times: Option<&[MjtNum]>, values: &[MjtNum]) -> Result<(), MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         let nsample = self.model.actuator_history()[id][0];
         if nsample <= 0 {
@@ -893,9 +828,7 @@ impl<M: ModelType> MjData<M> {
         if let Some(times) = times {
             check_history_times(times, nsample)?;
         }
-        if values.len() != ctrl_val_required {
-            return Err(MjDataError::LengthMismatch { name: "values", expected: ctrl_val_required, got: values.len() });
-        }
+        check_len("values", values.len(), ctrl_val_required)?;
 
         unsafe {
             mj_initCtrlHistory(
@@ -918,10 +851,7 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::LengthMismatch`] if `times` or `values` have the wrong length.
     /// - [`MjDataError::NonIncreasingTimes`] if `times` is not strictly increasing.
     pub fn init_sensor_history(&mut self, id: usize, times: Option<&[MjtNum]>, values: &[MjtNum], phase: MjtNum) -> Result<(), MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let nsample = self.model.sensor_history()[id][0];
         if nsample <= 0 {
@@ -934,9 +864,7 @@ impl<M: ModelType> MjData<M> {
         if let Some(times) = times {
             check_history_times(times, nsample as usize)?;
         }
-        if values.len() != required {
-            return Err(MjDataError::LengthMismatch { name: "values", expected: required, got: values.len() });
-        }
+        check_len("values", values.len(), required)?;
 
         unsafe {
             mj_initSensorHistory(
@@ -955,15 +883,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nactuator`.
     /// Returns [`MjDataError::LengthMismatch`] when `dst.len() != actuator_ctrlnum[id]`.
     pub fn read_ctrl_into(&self, id: usize, time: MjtNum, interp: i32, dst: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         let dim = self.model.actuator_ctrlnum()[id] as usize;
-        if dst.len() != dim {
-            return Err(MjDataError::LengthMismatch { name: "dst", expected: dim, got: dst.len() });
-        }
+        check_len("dst", dst.len(), dim)?;
         // SAFETY: id < nactuator was checked and dst holds actuator_ctrlnum[id] elements, which is the
         // length mj_readCtrl writes and the length of the slice behind a returned pointer.
         let ptr = unsafe { mj_readCtrl(self.model.ffi(), self.ffi(), id as i32, time, dst.as_mut_ptr(), interp) };
@@ -988,15 +911,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nactuator`.
     /// Returns [`MjDataError::LengthMismatch`] when `N != actuator_ctrlnum[id]`.
     pub fn try_read_ctrl_fixed<const N: usize>(&self, id: usize, time: MjtNum, interp: i32) -> Result<[MjtNum; N], MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         let dim = self.model.actuator_ctrlnum()[id] as usize;
-        if N != dim {
-            return Err(MjDataError::LengthMismatch { name: "N", expected: dim, got: N });
-        }
+        check_len("N", N, dim)?;
         let mut out = [0.0 as MjtNum; N];
         // SAFETY: id < nactuator was checked and out holds actuator_ctrlnum[id] elements, which is the
         // length mj_readCtrl writes and the length of the slice behind a returned pointer.
@@ -1028,10 +946,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nactuator`.
     pub fn try_read_ctrl(&self, id: usize, time: MjtNum, interp: i32) -> Result<Cow<'_, [MjtNum]>, MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         // Interpolation. Mirrors mj_readCtrl.
         let dim = self.model.actuator_ctrlnum()[id] as usize;
@@ -1065,15 +980,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nsensor`.
     /// Returns [`MjDataError::LengthMismatch`] when `dst.len() != sensor_dim[id]`.
     pub fn read_sensor_into(&self, id: usize, time: MjtNum, interp: i32, dst: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let dim = self.model.sensor_dim()[id] as usize;
-        if dst.len() != dim {
-            return Err(MjDataError::LengthMismatch { name: "dst", expected: dim, got: dst.len() });
-        }
+        check_len("dst", dst.len(), dim)?;
         let ptr = unsafe { mj_readSensor(self.model.ffi(), self.ffi(), id as i32, time, dst.as_mut_ptr(), interp) };
         if !ptr.is_null() {
             // C returned a pointer (no interpolation) - copy into dst.
@@ -1096,15 +1006,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nsensor`.
     /// Returns [`MjDataError::LengthMismatch`] when `N != sensor_dim[id]`.
     pub fn try_read_sensor_fixed<const N: usize>(&self, id: usize, time: MjtNum, interp: i32) -> Result<[MjtNum; N], MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let dim = self.model.sensor_dim()[id] as usize;
-        if N != dim {
-            return Err(MjDataError::LengthMismatch { name: "N", expected: dim, got: N });
-        }
+        check_len("N", N, dim)?;
         let mut out = [0.0 as MjtNum; N];
         let ptr = unsafe { mj_readSensor(self.model.ffi(), self.ffi(), id as i32, time, out.as_mut_ptr(), interp) };
         if !ptr.is_null() {
@@ -1135,10 +1040,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nsensor`.
     pub fn try_read_sensor(&self, id: usize, time: MjtNum, interp: i32) -> Result<Cow<'_, [MjtNum]>, MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let dim = self.model.sensor_dim()[id] as usize;
         let mut out = vec![0.0 as MjtNum; dim];
@@ -1190,10 +1092,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is `>= nbody`.
     pub fn try_jac(&self, jacp: bool, jacr: bool, point: &[MjtNum; 3], body_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
         let required_len = 3 * self.model.ffi().nv as usize;
         let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
         let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
@@ -1208,66 +1107,11 @@ impl<M: ModelType> MjData<M> {
         Ok((jacp_vec, jacr_vec))
     }
 
-    /// Compute body frame end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `body_id` is out of range. Use [`MjData::try_jac_body`] for a fallible alternative.
-    pub fn jac_body(&self, jacp: bool, jacr: bool, body_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_body(jacp, jacr, body_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_body`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
-    pub fn try_jac_body(&self, jacp: bool, jacr: bool, body_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacBody(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                body_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
-    }
-
-    /// Compute body center-of-mass end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `body_id` is out of range. Use [`MjData::try_jac_body_com`] for a fallible alternative.
-    pub fn jac_body_com(&self, jacp: bool, jacr: bool, body_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_body_com(jacp, jacr, body_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_body_com`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
-    pub fn try_jac_body_com(&self, jacp: bool, jacr: bool, body_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacBodyCom(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                body_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
+    jacobian_methods! {
+        jac_body(body_id < nbody)     => mj_jacBody,    "body frame";
+        jac_body_com(body_id < nbody) => mj_jacBodyCom, "body center-of-mass";
+        jac_geom(geom_id < ngeom)     => mj_jacGeom,    "geom";
+        jac_site(site_id < nsite)     => mj_jacSite,    "site";
     }
 
     /// Compute subtree center-of-mass end-effector Jacobian (translational only).
@@ -1302,15 +1146,10 @@ impl<M: ModelType> MjData<M> {
     /// - Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
     /// - Returns [`MjDataError::BufferTooSmall`] when `jacp.len() < 3 * nv`.
     pub fn try_jac_subtree_com_into(&mut self, body_id: usize, jacp: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
 
         let required_len = 3 * self.model.ffi().nv as usize;
-        if jacp.len() < required_len {
-            return Err(MjDataError::BufferTooSmall { name: "jacp", got: jacp.len(), needed: required_len });
-        }
+        check_min_len("jacp", jacp.len(), required_len)?;
 
         // SAFETY: the guards above prove body_id is in range and jacp holds at least the
         // 3 * nv elements that mj_jacSubtreeCom writes.
@@ -1322,68 +1161,6 @@ impl<M: ModelType> MjData<M> {
             )
         };
         Ok(())
-    }
-
-    /// Compute geom end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `geom_id` is out of range. Use [`MjData::try_jac_geom`] for a fallible alternative.
-    pub fn jac_geom(&self, jacp: bool, jacr: bool, geom_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_geom(jacp, jacr, geom_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_geom`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `geom_id` is out of range.
-    pub fn try_jac_geom(&self, jacp: bool, jacr: bool, geom_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let ngeom = self.model.ffi().ngeom;
-        if geom_id >= ngeom as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: ngeom as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacGeom(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                geom_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
-    }
-
-    /// Compute site end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `site_id` is out of range. Use [`MjData::try_jac_site`] for a fallible alternative.
-    pub fn jac_site(&self, jacp: bool, jacr: bool, site_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_site(jacp, jacr, site_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_site`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `site_id` is out of range.
-    pub fn try_jac_site(&self, jacp: bool, jacr: bool, site_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nsite = self.model.ffi().nsite;
-        if site_id >= nsite as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "site_id", id: site_id, upper: nsite as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacSite(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                site_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
     }
 
     /// Compute subtree angular momentum matrix.
@@ -1416,15 +1193,10 @@ impl<M: ModelType> MjData<M> {
     /// - Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
     /// - Returns [`MjDataError::BufferTooSmall`] when `mat.len() < 3 * nv`.
     pub fn try_angmom_mat_into(&mut self, body_id: usize, mat: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
 
         let required_len = 3 * self.model.ffi().nv as usize;
-        if mat.len() < required_len {
-            return Err(MjDataError::BufferTooSmall { name: "mat", got: mat.len(), needed: required_len });
-        }
+        check_min_len("mat", mat.len(), required_len)?;
 
         // SAFETY: the guards above prove body_id is in range and mat holds at least the
         // 3 * nv elements that mj_angmomMat writes.
@@ -1452,16 +1224,7 @@ impl<M: ModelType> MjData<M> {
     ///   `mjOBJ_BODY`, `mjOBJ_XBODY`, `mjOBJ_GEOM`, `mjOBJ_SITE`, `mjOBJ_CAMERA`.
     /// - [`MjDataError::IndexOutOfBounds`] when `obj_id` is out of range for the given type.
     pub fn try_object_velocity(&self, obj_type: MjtObjBase, obj_id: usize, flg_local: bool) -> Result<[MjtNum; 6], MjDataError> {
-        let max_id = match obj_type {
-            MjtObjBase::mjOBJ_BODY | MjtObjBase::mjOBJ_XBODY => self.model.ffi().nbody,
-            MjtObjBase::mjOBJ_GEOM => self.model.ffi().ngeom,
-            MjtObjBase::mjOBJ_SITE => self.model.ffi().nsite,
-            MjtObjBase::mjOBJ_CAMERA => self.model.ffi().ncam,
-            _ => return Err(MjDataError::UnsupportedObjectType(obj_type)),
-        };
-        if obj_id >= max_id as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "obj_id", id: obj_id, upper: max_id as usize });
-        }
+        self.check_object_id(obj_type, obj_id)?;
         let mut result: [MjtNum; 6] = [0.0; 6];
         unsafe {
             mj_objectVelocity(self.model.ffi(), self.ffi(), obj_type as i32, obj_id as i32, &mut result, flg_local as i32)
@@ -1483,16 +1246,7 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::UnsupportedObjectType`] when `obj_type` is not supported.
     /// - [`MjDataError::IndexOutOfBounds`] when `obj_id` is out of range for the given type.
     pub fn try_object_acceleration(&self, obj_type: MjtObjBase, obj_id: usize, flg_local: bool) -> Result<[MjtNum; 6], MjDataError> {
-        let max_id = match obj_type {
-            MjtObjBase::mjOBJ_BODY | MjtObjBase::mjOBJ_XBODY => self.model.ffi().nbody,
-            MjtObjBase::mjOBJ_GEOM => self.model.ffi().ngeom,
-            MjtObjBase::mjOBJ_SITE => self.model.ffi().nsite,
-            MjtObjBase::mjOBJ_CAMERA => self.model.ffi().ncam,
-            _ => return Err(MjDataError::UnsupportedObjectType(obj_type)),
-        };
-        if obj_id >= max_id as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "obj_id", id: obj_id, upper: max_id as usize });
-        }
+        self.check_object_id(obj_type, obj_id)?;
         let mut result: [MjtNum; 6] = [0.0; 6];
         unsafe {
             mj_objectAcceleration(self.model.ffi(), self.ffi(), obj_type as i32, obj_id as i32, &mut result, flg_local as i32)
@@ -1512,12 +1266,8 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when either geom id is `>= ngeom`.
     pub fn try_geom_distance(&mut self, geom1_id: usize, geom2_id: usize, dist_max: MjtNum, fromto: Option<&mut [MjtNum; 6]>) -> Result<MjtNum, MjDataError> {
         let ngeom = self.model.ffi().ngeom;
-        if geom1_id >= ngeom as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom1_id", id: geom1_id, upper: ngeom as usize });
-        }
-        if geom2_id >= ngeom as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom2_id", id: geom2_id, upper: ngeom as usize });
-        }
+        check_index("geom1_id", geom1_id, ngeom as usize)?;
+        check_index("geom2_id", geom2_id, ngeom as usize)?;
         Ok(unsafe {
             mj_geomDistance(
                 self.model.ffi(), self.ffi_mut(),
@@ -1539,10 +1289,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
     pub fn try_local_to_global(&mut self, pos: &[MjtNum; 3], quat: &[MjtNum; 4], body_id: usize, sameframe: MjtSameFrame) -> Result<([MjtNum; 3], [MjtNum; 9]), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
         let mut xpos: [MjtNum; 3] = [0.0; 3];
         let mut xmat: [MjtNum; 9] = [0.0; 9];
         unsafe {
@@ -1670,10 +1417,7 @@ impl<M: ModelType> MjData<M> {
         pnt: &[MjtNum; 3], vec: &[MjtNum; 3],
         vertid: Option<&mut i32>, normal_out: Option<&mut [MjtNum; 3]>
     ) -> Result<MjtNum, MjDataError> {
-        let nflex = self.model.ffi().nflex as usize;
-        if flexid >= nflex {
-            return Err(MjDataError::IndexOutOfBounds { kind: "flexid", id: flexid, upper: nflex });
-        }
+        check_index("flexid", flexid, self.model.ffi().nflex as usize)?;
         Ok(unsafe { mj_rayFlex(
             self.model.ffi(), self.ffi(),
             flex_layer, flg_vert, flg_edge, flg_face, flg_skin, flexid as i32,
@@ -1693,16 +1437,24 @@ impl<M: ModelType> MjData<M> {
     pub fn copy_state_from_data<N: ModelType>(&mut self, src: &MjData<N>, spec: u32) -> Result<(), MjDataError> {
         // MuJoCo ends the process through mjERROR for an unknown bit.
         assert!(spec < 1 << mjtState::mjNSTATE as u32, "state spec {spec:#x} has an unknown bit");
-        if !self.model.is_compatible_with_model(&src.model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(src.model.layout()),
-                destination: Arc::clone(self.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, src.model.layout(), self.model.layout())?;
         unsafe {
             mj_copyState(self.model.ffi(), src.ffi(), self.ffi_mut(), spec as i32);
         }
         Ok(())
+    }
+
+    /// Returns an error if `obj_type` is not supported or if `obj_id` is out of bounds.
+    fn check_object_id(&self, obj_type: MjtObjBase, obj_id: usize) -> Result<(), MjDataError> {
+        let model = self.model.ffi();
+        let upper = match obj_type {
+            MjtObjBase::mjOBJ_BODY | MjtObjBase::mjOBJ_XBODY => model.nbody,
+            MjtObjBase::mjOBJ_GEOM => model.ngeom,
+            MjtObjBase::mjOBJ_SITE => model.nsite,
+            MjtObjBase::mjOBJ_CAMERA => model.ncam,
+            _ => return Err(MjDataError::UnsupportedObjectType(obj_type)),
+        };
+        check_index("obj_id", obj_id, upper as usize)
     }
 
     /// Returns an error if `geom_id` is out of bounds or if the geom is not of type `expected`.
@@ -1786,22 +1538,9 @@ impl<M: ModelType> MjData<M> {
         body: usize,
         qfrc_target: &mut [MjtNum],
     ) -> Result<(), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds {
-                kind: "body",
-                id: body,
-                upper: nbody as usize,
-            });
-        }
+        check_index("body", body, self.model.ffi().nbody as usize)?;
         let nv = self.model.ffi().nv as usize;
-        if qfrc_target.len() < nv {
-            return Err(MjDataError::BufferTooSmall {
-                name: "qfrc_target",
-                got: qfrc_target.len(),
-                needed: nv,
-            });
-        }
+        check_min_len("qfrc_target", qfrc_target.len(), nv)?;
         unsafe {
             mj_applyFT(self.model.ffi(), self.ffi_mut(), force, torque, point, body as i32, qfrc_target.as_mut_ptr());
         }
@@ -1848,13 +1587,7 @@ impl<M: ModelType> MjData<M> {
     /// On success, returns the number of [`MjtNum`] elements written.
     pub fn try_read_state_into(&self, spec: u32, destination: &mut [MjtNum]) -> Result<usize, MjDataError> {
         let state_size = self.model.state_size(spec);
-        if destination.len() < state_size {
-            return Err(MjDataError::BufferTooSmall {
-                name: "destination",
-                got: destination.len(),
-                needed: state_size,
-            });
-        }
+        check_min_len("destination", destination.len(), state_size)?;
         unsafe {
             mj_getState(self.model.ffi(), self.ffi(), destination.as_mut_ptr(), spec as i32);
         }
@@ -1891,13 +1624,7 @@ impl<M: ModelType> MjData<M> {
     /// Panics if `spec` is not below `1 << mjNSTATE`.
     pub fn set_state(&mut self, state: &[MjtNum], spec: u32) -> Result<(), MjDataError> {
         let required_len = self.model.state_size(spec);
-        if state.len() < required_len {
-            return Err(MjDataError::BufferTooSmall {
-                name: "state",
-                got: state.len(),
-                needed: required_len,
-            });
-        }
+        check_min_len("state", state.len(), required_len)?;
         // C uses the ring-buffer cursors as indices, without a check. The components of `state` follow
         // each other in the order of their bits.
         let history = MjtState::mjSTATE_HISTORY as u32;
@@ -1938,9 +1665,7 @@ impl<M: ModelType> MjData<M> {
     pub fn full_m(&self, dst: &mut [MjtNum]) -> Result<(), MjDataError> {
         let nv = self.model.ffi().nv as usize;
         let needed = nv * nv;
-        if dst.len() < needed {
-            return Err(MjDataError::BufferTooSmall { name: "dst", got: dst.len(), needed });
-        }
+        check_min_len("dst", dst.len(), needed)?;
         unsafe { mj_fullM(self.model.ffi(), self.ffi(), dst.as_mut_ptr()) };
         Ok(())
     }
@@ -1972,12 +1697,7 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IncompatibleModel`] if `destination` was created from a model that
     /// is not compatible with this data's model (see [`MjModel::is_compatible_with_model`]).
     pub fn copy_visual_to<N: ModelType>(&self, destination: &mut MjData<N>) -> Result<(), MjDataError> {
-        if !self.model.is_compatible_with_model(&destination.model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(self.model.layout()),
-                destination: Arc::clone(destination.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, self.model.layout(), destination.model.layout())?;
         unsafe {
             mjv_copyData(destination.ffi_mut(), self.model.ffi(), self.ffi());
         }
@@ -1997,12 +1717,7 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IncompatibleModel`] if `destination` was created from a model that
     /// is not compatible with this data's model (see [`MjModel::is_compatible_with_model`]).
     pub fn copy_to<N: ModelType>(&self, destination: &mut MjData<N>) -> Result<(), MjDataError> {
-        if !self.model.is_compatible_with_model(&destination.model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(self.model.layout()),
-                destination: Arc::clone(destination.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, self.model.layout(), destination.model.layout())?;
         unsafe {
             mj_copyData(destination.ffi_mut(), self.model.ffi(), self.ffi());
         }
@@ -2289,10 +2004,7 @@ impl<M: ModelTypeMut> MjData<M> {
     /// # Errors
     /// [`MjDataError::IndexOutOfBounds`] when `k` is equal or greater to [`MjModel::nkey`].
     pub fn save_keyframe(&mut self, k: usize) -> Result<(), MjDataError> {
-        let nkey = self.model.nkey() as usize;
-        if k >= nkey {
-            return Err(MjDataError::IndexOutOfBounds { kind: "keyframe_id", id: k, upper: nkey });
-        }
+        check_index("keyframe_id", k, self.model.nkey() as usize)?;
 
         // SAFETY: `k` is below `nkey` due to above check returning early. No other problems can occur.
         unsafe {
@@ -2491,11 +2203,33 @@ impl<M: ModelType> MjData<M> {
     }
 }
 
+/// Returns an error if `id` is not below `upper`.
+fn check_index(kind: &'static str, id: usize, upper: usize) -> Result<(), MjDataError> {
+    if id >= upper {
+        return Err(MjDataError::IndexOutOfBounds { kind, id, upper });
+    }
+    Ok(())
+}
+
+/// Returns an error if a buffer of `got` elements is shorter than `needed`.
+fn check_min_len(name: &'static str, got: usize, needed: usize) -> Result<(), MjDataError> {
+    if got < needed {
+        return Err(MjDataError::BufferTooSmall { name, got, needed });
+    }
+    Ok(())
+}
+
+/// Returns an error if a buffer of `got` elements does not hold exactly `expected` elements.
+fn check_len(name: &'static str, got: usize, expected: usize) -> Result<(), MjDataError> {
+    if got != expected {
+        return Err(MjDataError::LengthMismatch { name, expected, got });
+    }
+    Ok(())
+}
+
 /// Returns an error if `times` does not have `nsample` elements or is not strictly increasing.
 fn check_history_times(times: &[MjtNum], nsample: usize) -> Result<(), MjDataError> {
-    if times.len() != nsample {
-        return Err(MjDataError::LengthMismatch { name: "times", expected: nsample, got: times.len() });
-    }
+    check_len("times", times.len(), nsample)?;
     match times.array_windows().position(|[previous, next]| next - previous < mjMINVAL) {
         Some(i) => Err(MjDataError::NonIncreasingTimes { index: i + 1 }),
         None => Ok(()),
@@ -2521,101 +2255,101 @@ impl<M: ModelType + Clone> Clone for MjData<M> {
     }
 }
 
-info_with_view!(Data, actuator,
-    [ctrl: MjtNum,
-     [actuator_] length: MjtNum,
-     [actuator_] velocity: MjtNum,
-     [actuator_] force: MjtNum],
+info_with_view!(Data [model], actuator,
+    [ctrl: MjtNum = [range nu],
+     [actuator_] length: MjtNum = [range nout],
+     [actuator_] velocity: MjtNum = [range nout],
+     [actuator_] force: MjtNum = [range nout]],
     [],
-    [act: MjtNum], M: ModelType);
+    [act: MjtNum = [range na]], M: ModelType);
 
-info_with_view!(Data, body,
-    [xfrc_applied: MjtNum,
-     xpos: MjtNum,
-     xquat: MjtNum,
-     xmat: MjtNum,
-     xipos: MjtNum,
-     xiquat: MjtNum,
-     ximat: MjtNum,
-     subtree_com: MjtNum,
-     cinert: MjtNum,
-     crb: MjtNum,
-     cvel: MjtNum,
-     subtree_linvel: MjtNum,
-     subtree_angmom: MjtNum,
-     cacc: MjtNum,
-     cfrc_int: MjtNum,
-     cfrc_ext: MjtNum],
-    [[body_] awake: MjtSleepState [force]],
+info_with_view!(Data [model], body,
+    [xfrc_applied: MjtNum = [6],
+     xpos: MjtNum = [3],
+     xquat: MjtNum = [4],
+     xmat: MjtNum = [9],
+     xipos: MjtNum = [3],
+     xiquat: MjtNum = [4],
+     ximat: MjtNum = [9],
+     subtree_com: MjtNum = [3],
+     cinert: MjtNum = [10],
+     crb: MjtNum = [10],
+     cvel: MjtNum = [6],
+     subtree_linvel: MjtNum = [3],
+     subtree_angmom: MjtNum = [3],
+     cacc: MjtNum = [6],
+     cfrc_int: MjtNum = [6],
+     cfrc_ext: MjtNum = [6]],
+    [[body_] awake: MjtSleepState [force] = [1]],
     [], M: ModelType);
 
-info_with_view!(Data, camera,
-    [[cam_] xpos: MjtNum,
-     [cam_] xmat: MjtNum],
-    [],
-    [], M: ModelType);
-
-info_with_view!(Data, geom,
-    [[geom_] xpos: MjtNum,
-     [geom_] xquat: MjtNum,
-     [geom_] xmat: MjtNum],
+info_with_view!(Data [model], camera,
+    [[cam_] xpos: MjtNum = [3],
+     [cam_] xmat: MjtNum = [9]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, joint,
-    [qpos: MjtNum,
-     qvel: MjtNum,
-     qacc_warmstart: MjtNum,
-     qfrc_applied: MjtNum,
-     qacc: MjtNum,
-     xanchor: MjtNum,
-     xaxis: MjtNum,
-     qLDiagInv: MjtNum,
-     qfrc_bias: MjtNum,
-     qfrc_spring: MjtNum,
-     qfrc_damper: MjtNum,
-     qfrc_gravcomp: MjtNum,
-     qfrc_fluid: MjtNum,
-     qfrc_adhesion: MjtNum,
-     qfrc_passive: MjtNum,
-     qfrc_actuator: MjtNum,
-     qfrc_smooth: MjtNum,
-     qacc_smooth: MjtNum,
-     qfrc_constraint: MjtNum,
-     qfrc_inverse: MjtNum],
-    [],
-    [plastic: MjtNum], M: ModelType);
-
-info_with_view!(Data, light,
-    [[light_] xpos: MjtNum,
-     [light_] xdir: MjtNum],
+info_with_view!(Data [model], geom,
+    [[geom_] xpos: MjtNum = [3],
+     [geom_] xquat: MjtNum = [4],
+     [geom_] xmat: MjtNum = [9]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, sensor,
-    [[sensor] data: MjtNum],
+info_with_view!(Data [model], joint,
+    [qpos: MjtNum = [range nq],
+     qvel: MjtNum = [range nv],
+     qacc_warmstart: MjtNum = [range nv],
+     qfrc_applied: MjtNum = [range nv],
+     qacc: MjtNum = [range nv],
+     xanchor: MjtNum = [3],
+     xaxis: MjtNum = [3],
+     qLDiagInv: MjtNum = [range nv],
+     qfrc_bias: MjtNum = [range nv],
+     qfrc_spring: MjtNum = [range nv],
+     qfrc_damper: MjtNum = [range nv],
+     qfrc_gravcomp: MjtNum = [range nv],
+     qfrc_fluid: MjtNum = [range nv],
+     qfrc_adhesion: MjtNum = [range nv],
+     qfrc_passive: MjtNum = [range nv],
+     qfrc_actuator: MjtNum = [range nv],
+     qfrc_smooth: MjtNum = [range nv],
+     qacc_smooth: MjtNum = [range nv],
+     qfrc_constraint: MjtNum = [range nv],
+     qfrc_inverse: MjtNum = [range nv]],
+    [],
+    [plastic: MjtNum = [range jnt_plastic]], M: ModelType);
+
+info_with_view!(Data [model], light,
+    [[light_] xpos: MjtNum = [3],
+     [light_] xdir: MjtNum = [3]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, site,
-    [[site_] xpos: MjtNum,
-     [site_] xquat: MjtNum,
-     [site_] xmat: MjtNum],
+info_with_view!(Data [model], sensor,
+    [[sensor] data: MjtNum = [range nsensordata]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, tendon,
-    [[ten_] J: MjtNum,
-     [ten_] length: MjtNum,
-     [ten_] velocity: MjtNum,
-     [ten_] tref: MjtNum],
-    [[ten_] wrapadr: i32,
-     [ten_] wrapnum: i32,
-     [tendon_] efcadr: i32],
-    [[ten_] Jslip: MjtNum,
-     cap_beta: MjtNum,
-     cap_weight: MjtNum,
-     plastic: MjtNum], M: ModelType);
+info_with_view!(Data [model], site,
+    [[site_] xpos: MjtNum = [3],
+     [site_] xquat: MjtNum = [4],
+     [site_] xmat: MjtNum = [9]],
+    [],
+    [], M: ModelType);
+
+info_with_view!(Data [model], tendon,
+    [[ten_] J: MjtNum = [range nJten],
+     [ten_] length: MjtNum = [1],
+     [ten_] velocity: MjtNum = [1],
+     [ten_] tref: MjtNum = [1]],
+    [[ten_] wrapadr: i32 = [1],
+     [ten_] wrapnum: i32 = [1],
+     [tendon_] efcadr: i32 = [1]],
+    [[ten_] Jslip: MjtNum = [range nJtenslip],
+     cap_beta: MjtNum = [range ncap],
+     cap_weight: MjtNum = [range ncap],
+     plastic: MjtNum = [range tendon_plastic]], M: ModelType);
 
 /**************************************************************************************************/
 // Unit tests
@@ -2625,6 +2359,7 @@ info_with_view!(Data, tendon,
 // The loop indices are needed for FFI pointer arithmetic (e.g. `ptr.add(i * stride + j)`).
 #[allow(clippy::needless_range_loop)]
 mod test {
+    use crate::util::testing::assert_slice_relative_eq;
     use crate::wrappers::mj_editing::MjSpec;
     use crate::assert_relative_eq;
     use super::*;
@@ -2706,24 +2441,22 @@ mod test {
 
         joint_view = joint_info.view(&data);
         let body_view = body_info.view(&data);
-        /* Consistency in position */
-        assert_relative_eq!(joint_view.qpos[0], body_view.xpos[0], epsilon=1e-9);  // same position.
-        assert_relative_eq!(joint_view.qpos[1], body_view.xpos[1], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qpos[2], body_view.xpos[2], epsilon=1e-9);
+        /* Consistency in position and orientation */
+        assert_slice_relative_eq(&joint_view.qpos[..3], &body_view.xpos, 1e-9);
+        assert_slice_relative_eq(&joint_view.qpos[3..], &body_view.xquat, 1e-9);
 
-        assert_relative_eq!(joint_view.qpos[3], body_view.xquat[0], epsilon=1e-9);  // same orientation.
-        assert_relative_eq!(joint_view.qpos[4], body_view.xquat[1], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qpos[5], body_view.xquat[2], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qpos[6], body_view.xquat[3], epsilon=1e-9);
+        /* Consistency in linear and rotational velocity */
+        assert_slice_relative_eq(&joint_view.qvel[..3], &body_view.cvel[3..], 1e-9);
+        assert_slice_relative_eq(&joint_view.qvel[3..], &body_view.cvel[..3], 1e-9);
+    }
 
-        /* Consistency in velocity */
-        assert_relative_eq!(joint_view.qvel[0], body_view.cvel[3], epsilon=1e-9);  // same position velocity.
-        assert_relative_eq!(joint_view.qvel[1], body_view.cvel[4], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qvel[2], body_view.cvel[5], epsilon=1e-9);
-
-        assert_relative_eq!(joint_view.qvel[3], body_view.cvel[0], epsilon=1e-9);  // same rotational velocity.
-        assert_relative_eq!(joint_view.qvel[4], body_view.cvel[1], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qvel[5], body_view.cvel[2], epsilon=1e-9);
+    /// Creates a model with one body on a slide joint.
+    /// `sections` contains additional MJCF sections, which are inserted after the worldbody.
+    fn slide_model(sections: &str) -> MjModel {
+        MjModel::from_xml_string(&format!(
+            "<mujoco><worldbody><body><joint name='slide' type='slide'/><geom size='0.1'/></body>\
+             </worldbody>{sections}</mujoco>"
+        )).unwrap()
     }
 
     #[test]
@@ -2744,12 +2477,8 @@ mod test {
         // Use a loose epsilon because physics simulation results can differ by small
         // floating-point amounts across architectures (e.g. x86_64 vs aarch64).
         cvel = body_info.view(&data).cvel;
-        assert_relative_eq!(cvel[0], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[1], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[2], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[3], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[4], 0.0, epsilon=1e-5);
-        // assert_relative_eq!(cvel[5], 0.0);  // Ignore due to slight instability of the model.
+        // Ignore cvel[5] due to slight instability of the model.
+        assert_slice_relative_eq(&cvel[..5], &[0.0; 5], 1e-5);
 
         // Give the ball some velocity
         body_info.view_mut(&mut data).xfrc_applied[0] = 5.0;
@@ -2934,9 +2663,7 @@ mod test {
         let (xpos, _) = data.local_to_global(
             &[1.0, 2.0, 3.0], &[1.0, 0.0, 0.0, 0.0], ball_id, MjtSameFrame::mjSAMEFRAME_NONE
         );
-        for (actual, expected) in xpos.into_iter().zip([1.2, 2.2, 3.1]) {
-            assert_relative_eq!(actual, expected, epsilon=1e-12);
-        }
+        assert_slice_relative_eq(&xpos, &[1.2, 2.2, 3.1], 1e-12);
 
         // Down from (.2, .2, 1.1), the ray hits the top of green_sphere at z = 0.2.
         let start = [0.2, 0.2, 1.1];
@@ -2983,22 +2710,10 @@ mod test {
 
     #[test]
     fn test_init_history_ctrl() {
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <option timestep="0.015625"/>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide" delay="0.0625" nsample="6"/>
-  </actuator>
-</mujoco>
-"#;
-
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+        let model = slide_model(
+            "<option timestep='0.015625'/><actuator>\
+             <motor name='motor0' joint='slide' delay='0.0625' nsample='6'/></actuator>"
+        );
         let mut data = model.make_data();
 
         // mj_readCtrl reads at (time - delay). Times are binary-exact, because C
@@ -3056,9 +2771,7 @@ mod test {
         }
         data.forward_kinematics();
         let body_view = data.body("ball").unwrap().view(&data);
-        assert_relative_eq!(body_view.xpos[0], 0.42, epsilon=1e-9);
-        assert_relative_eq!(body_view.xpos[1], 0.43, epsilon=1e-9);
-        assert_relative_eq!(body_view.xpos[2], 0.44, epsilon=1e-9);
+        assert_slice_relative_eq(&body_view.xpos, &[0.42, 0.43, 0.44], 1e-9);
     }
 
     #[test]
@@ -3093,20 +2806,9 @@ mod test {
     /// `(cursor + 1 + logical) % nsample` on a negative cursor and indexes outside the buffer.
     #[test]
     fn test_set_state_rejects_out_of_range_history_cursor() {
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide" delay="0.05" nsample="6"/>
-  </actuator>
-</mujoco>
-"#;
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+        let model = slide_model(
+            "<actuator><motor name='motor0' joint='slide' delay='0.05' nsample='6'/></actuator>"
+        );
         let mut data = model.make_data();
 
         let spec = MjtState::mjSTATE_HISTORY as u32;
@@ -3145,21 +2847,9 @@ mod test {
 
     #[test]
     fn test_init_ctrl_history_all_combinations() {
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide" delay="0.05" nsample="6"/>
-  </actuator>
-</mujoco>
-"#;
-
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+        let model = slide_model(
+            "<actuator><motor name='motor0' joint='slide' delay='0.05' nsample='6'/></actuator>"
+        );
         let mut data = model.make_data();
 
         let times: Vec<MjtNum> = (0..6).map(|i| i as MjtNum * 0.01).collect();
@@ -3188,20 +2878,7 @@ mod test {
         assert!(matches!(err, MjDataError::IndexOutOfBounds { kind: "actuator_id", .. }));
 
         // actuator exists but has no history buffer -> NoHistoryBuffer
-        const NO_HIST_ACT_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body>
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide"/>
-  </actuator>
-</mujoco>
-"#;
-        let model2 = MjModel::from_xml_string(NO_HIST_ACT_MODEL).unwrap();
+        let model2 = slide_model("<actuator><motor name='motor0' joint='slide'/></actuator>");
         let mut data2 = model2.make_data();
         let err = data2.init_ctrl_history(0, Some(&times), &values).unwrap_err();
         assert!(matches!(err, MjDataError::NoHistoryBuffer { kind: "actuator", id: 0 }));
@@ -3209,21 +2886,10 @@ mod test {
 
     #[test]
     fn test_init_sensor_history_all_combinations() {
-        const HIST_SENSOR_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jointpos0" joint="slide" delay="0.025" interp="linear" nsample="4"/>
-  </sensor>
-</mujoco>
-"#;
-
-        let model = MjModel::from_xml_string(HIST_SENSOR_MODEL).unwrap();
+        let model = slide_model(
+            "<sensor>\
+             <jointpos name='jointpos0' joint='slide' delay='0.025' interp='linear' nsample='4'/></sensor>"
+        );
         let mut data = model.make_data();
 
         let times_sens: Vec<MjtNum> = (0..4).map(|i| i as MjtNum * 0.01).collect();
@@ -3252,20 +2918,7 @@ mod test {
         assert!(matches!(err.unwrap_err(), MjDataError::IndexOutOfBounds { kind: "sensor_id", .. }));
 
         // sensor exists but has no history buffer -> NoHistoryBuffer
-        const NO_HIST_SENS_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body>
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jointpos0" joint="slide"/>
-  </sensor>
-</mujoco>
-"#;
-        let model2 = MjModel::from_xml_string(NO_HIST_SENS_MODEL).unwrap();
+        let model2 = slide_model("<sensor><jointpos name='jointpos0' joint='slide'/></sensor>");
         let mut data2 = model2.make_data();
         let err = data2.init_sensor_history(0, Some(&times_sens), &values_sens, 0.0).unwrap_err();
         assert!(matches!(err, MjDataError::NoHistoryBuffer { kind: "sensor", id: 0 }));
@@ -3275,21 +2928,10 @@ mod test {
     fn test_read_sensor_variants() {
         // Model with a delayed sensor (history enabled) so we can test both
         // Cow::Borrowed (exact time match) and Cow::Owned (interpolation) paths.
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <option timestep="0.015625"/>
-  <worldbody>
-    <body>
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jp" joint="slide" delay="0.03125" interp="linear" nsample="4"/>
-  </sensor>
-</mujoco>
-"#;
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+        let model = slide_model(
+            "<option timestep='0.015625'/><sensor>\
+             <jointpos name='jp' joint='slide' delay='0.03125' interp='linear' nsample='4'/></sensor>"
+        );
         let mut data = model.make_data();
         let delay = model.sensor_delay()[0];
 
@@ -3447,12 +3089,7 @@ mod test {
         // and the next 3 are the rotational DOFs.
         // Since we applied it exactly at the COM, there should be no induced torque from the force position.
         let dof_adr = model.body_dofadr()[body_id] as usize;
-        assert!((qfrc[dof_adr] - 1.5).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 1] - 2.5).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 2] - 3.5).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 3] - 0.1).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 4] - 0.2).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 5] - 0.3).abs() < 1e-5);
+        assert_slice_relative_eq(&qfrc[dof_adr..dof_adr + 6], &[1.5, 2.5, 3.5, 0.1, 0.2, 0.3], 1e-5);
     }
 
     #[test]
@@ -3785,13 +3422,53 @@ mod test {
         }
     }
 
+    /// Returns the dense Jacobian row of the first tendon, obtained from the flat sparse arrays.
+    fn dense_ten_j(data: &MjData<&MjModel>) -> Vec<MjtNum> {
+        let model = data.model();
+        let (nnz, adr) = (model.ten_j_rownnz()[0] as usize, model.ten_j_rowadr()[0] as usize);
+        let mut dense = vec![0.0; model.nv() as usize];
+        for k in adr..adr + nnz {
+            dense[model.ten_j_colind()[k] as usize] = data.ten_j()[k];
+        }
+        dense
+    }
+
+    /// Returns the dense Jacobian row of the tendon `ten1`, obtained from the views.
+    fn dense_ten_j_view(data: &MjData<&MjModel>) -> Vec<MjtNum> {
+        let model = data.model();
+        let ten_view = data.tendon("ten1").unwrap().view(data);
+        let model_view = model.tendon("ten1").unwrap().view(model);
+        let mut dense = vec![0.0; model.nv() as usize];
+        for k in 0..model_view.J_rownnz[0] as usize {
+            dense[model_view.J_colind[k] as usize] = ten_view.J[k];
+        }
+        dense
+    }
+
+    /// Returns the distance between two sites and the Jacobian row of that distance.
+    /// The Jacobian row is calculated as `dir . (J_site2 - J_site1)`.
+    fn site_distance_jacobian(
+        data: &MjData<&MjModel>, site1: usize, site2: usize
+    ) -> (MjtNum, Vec<MjtNum>)
+    {
+        let nv = data.model().nv() as usize;
+        let (p1, p2) = (data.site_xpos()[site1], data.site_xpos()[site2]);
+        let diff = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+        let length = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+        let (jac1, _) = data.jac_site(true, false, site1);
+        let (jac2, _) = data.jac_site(true, false, site2);
+        let jacobian = (0..nv).map(|j| (0..3)
+            .map(|k| diff[k] / length * (jac2[k * nv + j] - jac1[k * nv + j])).sum()
+        ).collect();
+        (length, jacobian)
+    }
+
     /// Checks sparse ten_J against `dir^T * (J_s2 - J_s1)` from jac_site at the
     /// default pose and after 50 gravity steps. Both flat and view APIs are tested.
     #[test]
     fn test_ten_j_vs_jac_site() {
         let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
         let mut data = model.make_data();
-        let nv = model.nv() as usize;
 
         let s1_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s1").unwrap();
         let s2_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s2").unwrap();
@@ -3803,55 +3480,16 @@ mod test {
                 for _ in 0..50 { data.step(); }
             }
 
-            let ten_j = data.ten_j();
-            let rownnz = model.ten_j_rownnz();
-            let rowadr = model.ten_j_rowadr();
-            let colind = model.ten_j_colind();
-
-            let (jacp_s1, _) = data.jac_site(true, false, s1_id);
-            let (jacp_s2, _) = data.jac_site(true, false, s2_id);
-
-            let p1 = data.site_xpos()[s1_id];
-            let p2 = data.site_xpos()[s2_id];
-            let diff = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
-            let length = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
-            assert!(length > 1e-10);
-            let dir = [diff[0] / length, diff[1] / length, diff[2] / length];
-
-            // J_ten[j] = sum_k dir[k] * (J_s2[k,j] - J_s1[k,j])
-            let mut expected = vec![0.0 as MjtNum; nv];
-            for j in 0..nv {
-                for k in 0..3 {
-                    expected[j] += dir[k] * (jacp_s2[k * nv + j] - jacp_s1[k * nv + j]);
-                }
-            }
-
-            // Sparse -> dense
-            let nnz = rownnz[0] as usize;
-            let adr = rowadr[0] as usize;
-            assert!(nnz > 0);
-            let mut actual = vec![0.0 as MjtNum; nv];
-            for k in 0..nnz {
-                actual[colind[adr + k] as usize] = ten_j[adr + k];
-            }
-
+            let (length, expected) = site_distance_jacobian(&data, s1_id, s2_id);
+            let actual = dense_ten_j(&data);
             let max_abs = actual.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
             assert!(max_abs > 0.1, "config {config}: max |J| = {max_abs}");
-            for j in 0..nv {
-                assert_relative_eq!(actual[j], expected[j], epsilon = 1e-10);
-            }
+            assert_slice_relative_eq(&actual, &expected, 1e-10);
 
             // Same check via view API
             let ten_view = data.tendon("ten1").unwrap().view(&data);
-            let model_view = model.tendon("ten1").unwrap().view(&model);
-            let view_nnz = model_view.J_rownnz[0] as usize;
-            let mut view_dense = vec![0.0 as MjtNum; nv];
-            for k in 0..view_nnz {
-                view_dense[model_view.J_colind[k] as usize] = ten_view.J[k];
-            }
-            for j in 0..nv {
-                assert_relative_eq!(view_dense[j], expected[j], epsilon = 1e-10);
-            }
+            let view_dense = dense_ten_j_view(&data);
+            assert_slice_relative_eq(&view_dense, &expected, 1e-10);
 
             // Tendon length: view == flat == Euclidean distance
             let ten_info = data.tendon("ten1").unwrap();
@@ -4037,53 +3675,10 @@ mod test {
         let s1_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s1").unwrap();
         let s2_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s2").unwrap();
 
-        let to_dense = |data: &MjData<_>, model: &MjModel| -> Vec<MjtNum> {
-            let ten_j = data.ten_j();
-            let nnz = model.ten_j_rownnz()[0] as usize;
-            let adr = model.ten_j_rowadr()[0] as usize;
-            let colind = model.ten_j_colind();
-            let mut dense = vec![0.0 as MjtNum; nv];
-            for k in 0..nnz {
-                dense[colind[adr + k] as usize] = ten_j[adr + k];
-            }
-            dense
-        };
-
-        let to_dense_view = |data: &MjData<_>, model: &MjModel| -> Vec<MjtNum> {
-            let ten_view = data.tendon("ten1").unwrap().view(data);
-            let model_view = model.tendon("ten1").unwrap().view(model);
-            let view_nnz = model_view.J_rownnz[0] as usize;
-            let mut dense = vec![0.0 as MjtNum; nv];
-            for k in 0..view_nnz {
-                dense[model_view.J_colind[k] as usize] = ten_view.J[k];
-            }
-            dense
-        };
-
-        // J_ten[j] = dir . (J_s2[:,j] - J_s1[:,j])
-        let from_jac_site = |data: &MjData<_>| -> Vec<MjtNum> {
-            let p1 = data.site_xpos()[s1_id];
-            let p2 = data.site_xpos()[s2_id];
-            let d = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
-            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let dir = [d[0] / len, d[1] / len, d[2] / len];
-            let (jp1, _) = data.jac_site(true, false, s1_id);
-            let (jp2, _) = data.jac_site(true, false, s2_id);
-            let mut expected = vec![0.0 as MjtNum; nv];
-            for j in 0..nv {
-                let mut v: MjtNum = 0.0;
-                for k in 0..3 {
-                    v += dir[k] * (jp2[k * nv + j] - jp1[k * nv + j]);
-                }
-                expected[j] = v;
-            }
-            expected
-        };
-
         let check_j = |data: &MjData<_>, expected: &[MjtNum; 2]| {
-            let dense = to_dense(data, &model);
-            let dense_v = to_dense_view(data, &model);
-            let from_jac = from_jac_site(data);
+            let dense = dense_ten_j(data);
+            let dense_v = dense_ten_j_view(data);
+            let (_, from_jac) = site_distance_jacobian(data, s1_id, s2_id);
             for j in 0..nv {
                 assert_relative_eq!(dense[j], expected[j], epsilon = 1e-10);
                 assert_relative_eq!(dense_v[j], expected[j], epsilon = 1e-10);
@@ -4257,16 +3852,7 @@ mod test {
 
         // Derived quantity (xpos) should be approximately restored
         // (forward() recomputes from scratch, minor floating-point differences possible)
-        let restored_xpos = data.xpos();
-        for i in 0..saved_xpos.len() {
-            for j in 0..3 {
-                assert!(
-                    (restored_xpos[i][j] - saved_xpos[i][j]).abs() < 1e-10,
-                    "xpos[{}][{}] should approximately match saved state: got {} vs {}",
-                    i, j, restored_xpos[i][j], saved_xpos[i][j]
-                );
-            }
-        }
+        assert_slice_relative_eq(data.xpos().as_flattened(), saved_xpos.as_flattened(), 1e-10);
     }
 
     /// Exercises the `nsensordata` arm of `mj_model_dyn_range!` by calling
@@ -4274,18 +3860,7 @@ mod test {
     /// that contains a single `jointpos` sensor.
     #[test]
     fn test_sensor_info_nsensordata_arm() {
-        const SENSOR_MODEL: &str = r#"<mujoco>
-  <worldbody>
-    <body>
-      <joint name="hinge" type="hinge"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jp" joint="hinge"/>
-  </sensor>
-</mujoco>"#;
-        let model = MjModel::from_xml_string(SENSOR_MODEL).expect("model load failed");
+        let model = slide_model("<sensor><jointpos name='jp' joint='slide'/></sensor>");
         let data = model.make_data();
         let info = data.sensor("jp").expect("sensor 'jp' not found");
         let view = info.view(&data);

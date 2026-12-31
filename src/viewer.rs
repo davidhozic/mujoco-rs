@@ -27,7 +27,9 @@ use bitflags::bitflags;
 
 use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFont, MjtFontScale, MjtGridPos};
 use crate::util::{optional_sparse_addr_range, LockUnpoison, ThreeWayMerge};
-use crate::vis_common::{sync_geoms, flip_image_vertically, write_png};
+use crate::vis_common::{
+    sync_geoms, flip_image_vertically, write_png, model_near_far, linearize_depth, depth_range, encode_depth
+};
 use crate::wrappers::mj_auxiliary::{MjVisual, MjStatistic};
 use crate::winit_gl_base::{RenderBaseGlState, RenderBase};
 use crate::wrappers::mj_primitive::{MjtNum, MjtSize};
@@ -1292,30 +1294,12 @@ impl Viewer {
             flip_image_vertically(&mut depth_buf, h, w);
 
             // Linearize raw OpenGL depth into metric distance.
-            let (map, stat) = {
-                let lock = self.shared_state.lock_unpoison();
-                let model = lock.data_passive.model();
-                (model.vis().map.clone(), model.stat().clone())
-            };
-            let extent = stat.extent as f32;
-            let near = map.znear * extent;
-            let far = map.zfar * extent;
-            for value in &mut depth_buf {
-                *value = near / (1.0 - *value * (1.0 - near / far));
-            }
+            let (near, far) = model_near_far(self.shared_state.lock_unpoison().data_passive.model());
+            linearize_depth(&mut depth_buf, near, far);
 
             // Normalize to 16-bit range.
-            let max = depth_buf.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            let min = depth_buf.iter().cloned().fold(f32::INFINITY, f32::min);
-            let scale = u16::MAX as f32;
-            let range = max - min;
-            let encoded: Box<[u8]> = depth_buf
-                .iter()
-                .flat_map(|&x| {
-                    let norm = if range > 0.0 { (x - min) / range } else { 0.0 };
-                    ((norm * scale).clamp(0.0, scale) as u16).to_be_bytes()
-                })
-                .collect();
+            let (min, max) = depth_range(&depth_buf);
+            let encoded = encode_depth(&depth_buf, min, max);
 
             let path = format!("screenshot_{timestamp}_depth.png");
             if let Err(e) = write_png(
@@ -1691,167 +1675,14 @@ impl Viewer {
                     self.process_cursor_pos(x, y);
                 }
 
-                // Request a close on Ctrl+Q (or open exit modal under `viewer-ui` feature enabled).
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::KeyQ),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } if self.modifiers.state().control_key()  => {
-                    self.request_close();
-                }
-
                 // Request a close on window close (or open exit modal under `viewer-ui` feature enabled).
                 WindowEvent::CloseRequested => {
                     self.request_close();
                 }
 
-                // Free the camera from tracking.
                 WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::Escape),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } => {
-                    self.camera.free();
-                }
-
-                // Toggle help menu
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::F1),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } => {
-                    self.status.toggle(ViewerStatusBit::HELP);
-                }
-
-                 // Toggle info menu
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::F2),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } => {
-                    self.status.toggle(ViewerStatusBit::INFO);
-                }
-
-                // Toggle VSync
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::F3), state: ElementState::Pressed, ..},
-                    ..
-                } => {
-                    self.status.toggle(ViewerStatusBit::VSYNC);
-                    self.update_vsync();
-                }
-
-                // Non-realtime warnings
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::F4), state: ElementState::Pressed, ..},
-                    ..
-                } => {
-                    self.status.toggle(ViewerStatusBit::WARN_REALTIME);
-                }
-
-                // Full screen
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::F5),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } => {
-                    self.toggle_full_screen();
-                }
-
-                // Reset the simulation (the data).
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::Backspace),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } => {
-                    let mut lock = self.shared_state.lock_unpoison();
-                    lock.data_passive.reset();
-                    lock.data_passive.forward();
-                }
-
-                // Cycle to the next camera
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::BracketRight),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } => {
-                    self.cycle_camera(1);
-                }
-
-                // Cycle to the previous camera
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::BracketLeft),
-                        state: ElementState::Pressed, ..
-                    }, ..
-                } => {
-                    self.cycle_camera(-1);
-                }
-
-                // Toggles camera visualization.
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyC), state: ElementState::Pressed, ..},
-                    ..
-                } => {
-                    if self.modifiers.state().control_key() {  // Control + C is reserved for copy
-                        continue;
-                    }
-
-                    self.toggle_opt_flag(MjtVisFlag::mjVIS_CAMERA);
-                }
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyU), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_ACTUATOR),
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyJ), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_JOINT),
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyM), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_COM),
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyH), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_CONVEXHULL),
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyZ), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_LIGHT),
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyT), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_TRANSPARENT),
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyI), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_INERTIA),
-
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyE), state: ElementState::Pressed, ..},
-                    ..
-                } => self.toggle_opt_flag(MjtVisFlag::mjVIS_CONSTRAINT),
-
-                #[cfg(feature = "viewer-ui")]
-                WindowEvent::KeyboardInput {
-                    event: KeyEvent {physical_key: PhysicalKey::Code(KeyCode::KeyX), state: ElementState::Pressed, ..},
-                    ..
-                } => self.status.toggle(ViewerStatusBit::UI),
+                    event: KeyEvent { physical_key: PhysicalKey::Code(key), state: ElementState::Pressed, .. }, ..
+                } => self.process_key(key),
 
                 // Zoom in/out
                 WindowEvent::MouseWheel {delta, ..} => {
@@ -1869,6 +1700,46 @@ impl Viewer {
 
                 _ => {}  // ignore other events
             }
+        }
+    }
+
+    /// Processes a key press and performs the action assigned to the key.
+    fn process_key(&mut self, key: KeyCode) {
+        let control = self.modifiers.state().control_key();
+        match key {
+            // Request a close (or open exit modal under `viewer-ui` feature enabled).
+            KeyCode::KeyQ if control => self.request_close(),
+            // Free the camera from tracking.
+            KeyCode::Escape => self.camera.free(),
+            KeyCode::F1 => self.status.toggle(ViewerStatusBit::HELP),
+            KeyCode::F2 => self.status.toggle(ViewerStatusBit::INFO),
+            KeyCode::F3 => {
+                self.status.toggle(ViewerStatusBit::VSYNC);
+                self.update_vsync();
+            }
+            KeyCode::F4 => self.status.toggle(ViewerStatusBit::WARN_REALTIME),
+            KeyCode::F5 => self.toggle_full_screen(),
+            // Reset the simulation (the data).
+            KeyCode::Backspace => {
+                let mut lock = self.shared_state.lock_unpoison();
+                lock.data_passive.reset();
+                lock.data_passive.forward();
+            }
+            KeyCode::BracketRight => self.cycle_camera(1),
+            KeyCode::BracketLeft => self.cycle_camera(-1),
+            // Control + C is reserved for copy.
+            KeyCode::KeyC if !control => self.toggle_opt_flag(MjtVisFlag::mjVIS_CAMERA),
+            KeyCode::KeyU => self.toggle_opt_flag(MjtVisFlag::mjVIS_ACTUATOR),
+            KeyCode::KeyJ => self.toggle_opt_flag(MjtVisFlag::mjVIS_JOINT),
+            KeyCode::KeyM => self.toggle_opt_flag(MjtVisFlag::mjVIS_COM),
+            KeyCode::KeyH => self.toggle_opt_flag(MjtVisFlag::mjVIS_CONVEXHULL),
+            KeyCode::KeyZ => self.toggle_opt_flag(MjtVisFlag::mjVIS_LIGHT),
+            KeyCode::KeyT => self.toggle_opt_flag(MjtVisFlag::mjVIS_TRANSPARENT),
+            KeyCode::KeyI => self.toggle_opt_flag(MjtVisFlag::mjVIS_INERTIA),
+            KeyCode::KeyE => self.toggle_opt_flag(MjtVisFlag::mjVIS_CONSTRAINT),
+            #[cfg(feature = "viewer-ui")]
+            KeyCode::KeyX => self.status.toggle(ViewerStatusBit::UI),
+            _ => {}  // ignore other keys
         }
     }
 
