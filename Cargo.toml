@@ -197,6 +197,9 @@ ffi-regenerate = ["dep:regex", "dep:bindgen"]  # Generate the ffi bindings. Only
 download-dynamic-mujoco = ["dep:ureq", "dep:flate2", "dep:tar", "dep:zip", "dep:sha2"]
 download-static-mujoco = ["dep:ureq", "dep:flate2", "dep:tar", "dep:zip", "dep:sha2"]
 
+# Locate an installed MuJoCo through pkg-config (Linux and macOS)
+pkg-config = ["dep:pkg-config"]
+
 default = []
 
 [dependencies]
@@ -229,7 +232,7 @@ tar = {version = "0.4.46", optional = true}
 zip = {version = "9.9.0", default-features = false, features = ["deflate"], optional = true}
 
 [target.'cfg(unix)'.build-dependencies]
-pkg-config = "0.3.34"
+pkg-config = {version = "0.3.34", optional = true}
 
 [dev-dependencies]
 env_logger = { version = "0.11.11", default-features = false }

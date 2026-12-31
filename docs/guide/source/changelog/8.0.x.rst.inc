@@ -104,6 +104,9 @@
     :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData`.
 
 - Removed the deprecated Cargo feature ``auto-download-mujoco``. Use ``download-dynamic-mujoco`` instead.
+- MuJoCo is now located through pkg-config only when the ``pkg-config`` Cargo feature :sup:`new` is enabled.
+  The feature can not be combined with ``download-dynamic-mujoco`` or ``download-static-mujoco``.
+  See :ref:`the migration guide <migrate_8_0_pkg_config>`.
 - Removed unreachable error variants that MuJoCo-rs no longer ever returned:
 
   - ``LoadFailed`` and ``Unknown`` of :docs-rs:`~~mujoco_rs::error::<enum>MjVfsError`;

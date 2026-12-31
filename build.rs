@@ -269,6 +269,21 @@ fn main() {
     #[cfg(all(feature = "download-dynamic-mujoco", feature = "download-static-mujoco"))]
     compile_error!("cannot have both dynamic and static MuJoCo library downloads enabled, pick one!");
 
+    #[cfg(all(
+        feature = "pkg-config",
+        any(feature = "download-dynamic-mujoco", feature = "download-static-mujoco")
+    ))]
+    compile_error!("cannot have both 'pkg-config' and a MuJoCo library download enabled, pick one!");
+
+    // Not supported due to the complexity of MuJoCo's packaging for macOS.
+    // Feel free to submit a PR if you believe this can be universally implemented easily.
+    #[cfg(all(target_os = "macos", feature = "download-dynamic-mujoco"))]
+    compile_error!(
+        "download-dynamic-mujoco is not supported on macOS, enable the download-static-mujoco feature \
+        for an automatic download of an unofficial statically linked build of the MuJoCo library, \
+        or enable the pkg-config feature to link to a system-installed MuJoCo library."
+    );
+
     // Use cargo's target host instead of env!(), for cross-compilation purposes.
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
@@ -351,12 +366,8 @@ fn main() {
         path_lib_dir
     }
 
-    /* pkg-config / auto-download fallback */
+    /* Automatic download / pkg-config */
     else {
-        #[cfg_attr(
-            all(windows, not(any(feature = "download-static-mujoco", feature = "download-dynamic-mujoco"))),
-            expect(unused_variables, reason = "only pkg-config and the downloads use the version")
-        )]
         let mujoco_version = env!("CARGO_PKG_VERSION").split_once("mj-").unwrap().1;
 
         // In build.rs, a target_os predicate evaluates against the HOST, not the target.
@@ -381,48 +392,17 @@ fn main() {
             feature = "download-static-mujoco" => download_mujoco_static(mujoco_version, &target_os),
 
             // ---- Same-OS builds only below this point ----
-            // TODO in future: make pkg-config an explicit Cargo feature.
-            _ => {
-                cfg_select! {
-                    unix => pkg_config::Config::new()
-                        .exactly_version(mujoco_version)
-                        .probe("mujoco").map(
-                            |library| library.link_paths.into_iter().next()
-                                .or_else(||
-                                    pkg_config::get_variable("mujoco", "libdir").ok()
-                                        .filter(|libdir| !libdir.is_empty()).map(PathBuf::from)
-                                )
-                                .unwrap_or_else(|| panic!(
-                                    "pkg-config located MuJoCo, but its 'mujoco.pc' gives neither a '-L' flag nor a \
-                                    'libdir' variable --- set {MUJOCO_STATIC_LIB_PATH_VAR} or {MUJOCO_DYN_LIB_PATH_VAR} instead."
-                            )))
-                        .inspect_err(|err| eprintln!(  // output is suppressed until panics.
-                            "{err}\n---------------- ^^^ pkg-config output ^^^ ----------------\n"
-                        ))
-                        .ok(),
-                    _ => None
-                }.unwrap_or_else(||  // pkg-config did not find library or we are on Windows
-                    cfg_select! {
-                        // Download the official build of the dynamically linked library.
-                        feature = "download-dynamic-mujoco" => {cfg_select! {
-                            // We don't support macOS here due to the complexity of MuJoCo's packaging for macOS.
-                            // Feel free to submit a PR if you believe this can be universally implemented easily.
-                            target_os = "macos" => compile_error!("download-dynamic-mujoco is not supported on macOS, use download-static-mujoco"),
-                            _ => download_mujoco_dynamic(mujoco_version, HOST_OS)
-                        }}
-
-                        _ => {
-                            panic!(
-                                "Unable to locate MuJoCo via pkg-config and neither {MUJOCO_STATIC_LIB_PATH_VAR} \
-                                nor {MUJOCO_DYN_LIB_PATH_VAR} is set.\
-                                \nConsider enabling automatic download:\n\
-                                \t- Dynamic linking (official):  cargo add mujoco-rs --features \"download-dynamic-mujoco\"\n\
-                                \t- Static linking (unofficial): cargo add mujoco-rs --features \"download-static-mujoco\""
-                            )
-                        }
-                    }
-                )
-            }
+            // Official build of the dynamically linked library.
+            feature = "download-dynamic-mujoco" => download_mujoco_dynamic(mujoco_version, HOST_OS),
+            all(unix, feature = "pkg-config") => locate_mujoco_pkg_config(mujoco_version),
+            _ => panic!(
+                "Unable to locate MuJoCo {mujoco_version}: neither {MUJOCO_STATIC_LIB_PATH_VAR} \
+                nor {MUJOCO_DYN_LIB_PATH_VAR} is set.\
+                \nConsider enabling one of the following Cargo features:\n\
+                \t- Dynamic linking (official; Linux and Windows):   cargo add mujoco-rs --features \"download-dynamic-mujoco\"\n\
+                \t- Static linking (unofficial):                     cargo add mujoco-rs --features \"download-static-mujoco\"\n\
+                \t- Installed library via pkg-config (Linux, macOS): cargo add mujoco-rs --features \"pkg-config\""
+            )
         }
     };
 
@@ -436,6 +416,22 @@ fn main() {
 
     #[cfg(feature = "ffi-regenerate")]
     build_dependencies::generate_ffi();
+}
+
+/// Locates an installed MuJoCo library through pkg-config and returns its library directory.
+/// pkg-config also emits the required link flags.
+#[cfg(all(unix, feature = "pkg-config"))]
+fn locate_mujoco_pkg_config(mujoco_version: &str) -> PathBuf {
+    let library = pkg_config::Config::new()
+        .exactly_version(mujoco_version)
+        .probe("mujoco")
+        .unwrap_or_else(|err| panic!("unable to locate MuJoCo via pkg-config:\n{err}"));
+
+    library.link_paths.into_iter().next()
+        .or_else(|| pkg_config::get_variable("mujoco", "libdir").ok()
+            .filter(|libdir| !libdir.is_empty())
+            .map(PathBuf::from))
+        .expect("'mujoco.pc' gives neither a '-L' flag nor a 'libdir' variable")
 }
 
 fn link_dynamic() {

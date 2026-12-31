@@ -103,8 +103,9 @@ You have multiple ways of providing it:
 .. |checkmark| unicode:: U+2713
 
 MuJoCo-rs uses the first available configuration, in this order: ``MUJOCO_STATIC_LINK_DIR``,
-``MUJOCO_DYNAMIC_LINK_DIR``, automatic download of static MuJoCo library, pkg-config,
-automatic download of dynamic MuJoCo library.
+``MUJOCO_DYNAMIC_LINK_DIR``, then the one that is enabled through a Cargo feature
+(automatic download of static MuJoCo library, automatic download of dynamic MuJoCo library or pkg-config).
+Only one of these Cargo features can be enabled at a time.
 
 .. note::
 
@@ -119,21 +120,21 @@ automatic download of dynamic MuJoCo library.
 pkg-config
 ~~~~~~~~~~~~~
 On **Linux** and **macOS** platforms, pkg-config can be used to streamline the configuration.
-You need to set this up yourself. See `this pull request <https://github.com/davidhozic/mujoco-rs/pull/94>`_
+To use it, enable MuJoCo-rs's Cargo feature ``pkg-config``:
+
+::
+
+    cargo add mujoco-rs --features "pkg-config"
+
+You need to provide the ``mujoco.pc`` file yourself. See `this pull request <https://github.com/davidhozic/mujoco-rs/pull/94>`_
 for more info. The MuJoCo version that pkg-config reports must be exactly |MUJOCO_VERSION_BOLD|.
 
 Depending on where the library is placed, you may still need to set up the dynamic loader
 environment variable, as described in :ref:`here <runtime_library_path>`.
 
-.. attention::
+.. note::
 
-    Currently, **pkg-config precedes the automatic download of the dynamically linked MuJoCo library**
-    (described below).
-    This is an old behavior allowing to preserve backward compatibility. It will change in the next
-    major (by SemVer standards) release.
-
-    Automatic downloads of statically linked library, as well as manual linking of either
-    dynamic or static MuJoCo libraries, precede pkg-config. 
+    The ``pkg-config`` feature can not be combined with ``download-dynamic-mujoco`` or ``download-static-mujoco``.
 
 .. _dynamic_linking:
 

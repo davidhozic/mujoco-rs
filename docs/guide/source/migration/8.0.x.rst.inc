@@ -237,6 +237,21 @@ The deprecated Cargo feature ``auto-download-mujoco`` has been removed. Use ``do
     # After
     mujoco-rs = { version = "8.0.0", features = ["download-dynamic-mujoco"] }
 
+.. _migrate_8_0_pkg_config:
+
+pkg-config is now a Cargo feature
+---------------------------------
+
+MuJoCo-rs no longer searches for MuJoCo through pkg-config by default. Enable the ``pkg-config`` Cargo feature.
+
+.. code-block:: toml
+
+    # Before
+    mujoco-rs = "7.2.1"
+
+    # After
+    mujoco-rs = { version = "8.0.0", features = ["pkg-config"] }
+
 Overlay text errors
 -------------------
 
