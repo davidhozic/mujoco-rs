@@ -185,9 +185,6 @@ impl MjVfs {
         }
     }
 
-    // TODO: The three queries below need no mutable borrow. MuJoCo only reads `impl_` of the
-    // `mjVFS` and locks the mutex of the VFS object behind it, so relax them to `&self`.
-
     /// Check if a file, that [`MjVfs::add_file`] or [`MjVfs::add_file_from`] added, exists in VFS.
     /// 
     /// Wraps [`mj_containsFileVFS`].

@@ -84,6 +84,11 @@
 //!   - The environment variable `MUJOCO_DOWNLOAD_DIR` can be set to the absolute path of the download
 //!     location (if not given, it will be downloaded somewhere within the `target/` directory).
 //!
+//! - `pkg-config`: MuJoCo dependency will be located through pkg-config.
+//!
+//!   - This is only available on Linux and macOS.
+//!   - This can not be combined with the automatic download features.
+//!
 //! By default, no optional features are enabled. Enable the features you need explicitly
 //! (e.g. `cargo add mujoco-rs --features "viewer-ui renderer-winit-fallback"` for support
 //! with the viewer and the viewer's extra UI, and the render with invisible window as a fallback).

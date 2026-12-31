@@ -103,6 +103,10 @@
   - ``try_clone`` of :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel` and
     :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData`.
 
+- Removed the deprecated Cargo feature ``auto-download-mujoco``. Use ``download-dynamic-mujoco`` instead.
+- MuJoCo is now located through pkg-config only when the ``pkg-config`` Cargo feature :sup:`new` is enabled.
+  The feature can not be combined with ``download-dynamic-mujoco`` or ``download-static-mujoco``.
+  See :ref:`the migration guide <migrate_8_0_pkg_config>`.
 - Removed unreachable error variants that MuJoCo-rs no longer ever returned:
 
   - ``LoadFailed`` and ``Unknown`` of :docs-rs:`~~mujoco_rs::error::<enum>MjVfsError`;
@@ -250,6 +254,8 @@
 - The physics panel can now select the friction mixing rule and the solver parameter mixing rule.
 - The physics panel now accepts ``0`` to ``3`` for "SDF Iter" and no longer shows "SDF Init", which MuJoCo ignores.
 - Copying and pasting text in the user interface now uses the system clipboard.
+- The "Print camera" button is now "Copy camera". It copies the MJCF of the camera to the clipboard
+  instead of logging it.
 
 .. rubric:: Bug fixes
 
