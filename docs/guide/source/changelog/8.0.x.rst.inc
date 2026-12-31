@@ -235,8 +235,8 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_rownnz`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_rowadr`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_rowsuper` and
-  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_colind` are no longer ``unsafe``.
-  They now return an empty slice when the constraint Jacobian is dense. Their ``_mut`` variants remain ``unsafe``.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>efc_j_colind` now return an empty slice
+  when the constraint Jacobian is dense.
 
 *Model*
 
