@@ -886,40 +886,47 @@ impl MjvScene {
         assert!(self.is_compatible_with_model(model), "the model is not compatible with the scene");
     }
 
-    /// Panics if `geom`'s parameters would make [`MjvScene::render`] read out of bounds.
+    /// Checks that `geom`'s parameters don't make [`MjvScene::render`] read out of bounds.
     #[cfg(any(feature = "viewer", feature = "renderer"))]
-    pub(crate) fn assert_valid_geom(&self, geom: &MjvGeom) {
+    pub(crate) fn check_geom(&self, geom: &MjvGeom) -> Result<(), MjSceneError> {
         let MjvGeom { type_, matid, texid, objid, dataid, size, .. } = *geom;
-        assert!(
-            MjtSize::from(matid) < self.nmat,
-            "geom matid {matid} is out of range for {} materials", self.nmat
-        );
-        assert!(
-            MjtSize::from(texid) < self.ntex,
-            "geom texid {texid} is out of range for {} textures", self.ntex
-        );
-        assert!(geom.label.contains(&0), "geom label is not NUL-terminated");
+
+        // Negative means none.
+        if MjtSize::from(matid) >= self.nmat {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "matid", id: matid, upper: self.nmat as usize });
+        }
+        if MjtSize::from(texid) >= self.ntex {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "texid", id: texid, upper: self.ntex as usize });
+        }
+
+        // The label must end with NUL.
+        if !geom.label.contains(&0) {
+            let len = geom.label.len();
+            return Err(MjSceneError::LabelTooLong { len, capacity: len - 1 });
+        }
 
         if type_ == MjtGeom::mjGEOM_FLEX as i32 {
-            assert!(
-                (0..self.ffi.nflex).contains(&objid),
-                "geom objid {objid} is out of range for {} flexes", self.ffi.nflex
-            );
+            if !(0..self.ffi.nflex).contains(&objid) {
+                return Err(MjSceneError::IndexOutOfBounds { kind: "objid", id: objid, upper: self.ffi.nflex as usize });
+            }
             // When dataid >= 0, size[1] is the first face and size[2] is the number of faces.
             if dataid >= 0 {
                 let (start, count) = (f64::from(size[1]), f64::from(size[2]));
-                let n_face = self.flexfacenum()[objid as usize];
-                assert!(
-                    start >= 0.0 && count >= 0.0 && start + count <= f64::from(n_face),
-                    "geom faces (start {start}, count {count}) are out of range for {n_face} flex faces"
-                );
+                let nface = f64::from(self.flexfacenum()[objid as usize]);
+                // NaN is also refused.
+                if !(0.0..=nface).contains(&start) {
+                    return Err(MjSceneError::IndexOutOfBounds { kind: "size[1]", id: start as i32, upper: nface as usize });
+                }
+                let max_count = nface - start;
+                if !(0.0..=max_count).contains(&count) {
+                    return Err(MjSceneError::IndexOutOfBounds { kind: "size[2]", id: count as i32, upper: max_count as usize + 1 });
+                }
             }
-        } else if type_ == MjtGeom::mjGEOM_SKIN as i32 {
-            assert!(
-                (0..self.ffi.nskin).contains(&objid),
-                "geom objid {objid} is out of range for {} skins", self.ffi.nskin
-            );
+        } else if type_ == MjtGeom::mjGEOM_SKIN as i32 && !(0..self.ffi.nskin).contains(&objid) {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "objid", id: objid, upper: self.ffi.nskin as usize });
         }
+
+        Ok(())
     }
 
     /// Panics if the `frustum_near` of a scene camera is not positive, as in a new scene.

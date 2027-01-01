@@ -82,13 +82,18 @@ pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError
 /// # Note
 /// If the scene is already full, this will skip the geoms that would overflow the scene buffer.
 ///
-/// # Panics
-/// Panics if any of the copied geoms has:
-/// - `matid` or `texid` out of range (negative means none);
-/// - `objid` out of range, when the geom is a flex or a skin (negative is also invalid);
-/// - `size[1]..size[1] + size[2]` outside the flex's faces, when the geom is a flex with `dataid >= 0`;
-/// - `label` without a NUL terminator.
-pub fn copy_user_geoms(geoms: &[MjvGeom], target_scene: &mut MjvScene) {
+/// # Errors
+/// Regardless, if the `target_scene` is already full,
+/// all checks are skipped and [`Ok`] is returned.
+/// 
+/// Otherwise, when any of the `geoms` is invalid, an error is returned.
+/// Specifically, the following errors are possible:
+/// - [`MjSceneError::IndexOutOfBounds`] if:
+///   - `matid` or `texid` is out of range (negative means none);
+///   - `objid` of a flex or a skin is out of range (negative is also invalid);
+///   - `size[1]..size[1] + size[2]` is outside the flex's faces, when the geom is a flex with `dataid >= 0`.
+/// - [`MjSceneError::LabelTooLong`] if `label` has no NUL terminator.
+pub fn copy_user_geoms(geoms: &[MjvGeom], target_scene: &mut MjvScene) -> Result<(), MjSceneError> {
     let max_geom = target_scene.maxgeom() as usize;
     let scene_n_geoms = target_scene.ngeom() as usize;
     let length_to_copy = geoms.len().min(max_geom - scene_n_geoms);
@@ -101,12 +106,12 @@ pub fn copy_user_geoms(geoms: &[MjvGeom], target_scene: &mut MjvScene) {
     }
 
     if length_to_copy == 0 {
-        return;
+        return Ok(());
     }
 
     let geoms = &geoms[..length_to_copy];
     for geom in geoms {
-        target_scene.assert_valid_geom(geom);
+        target_scene.check_geom(geom)?;
     }
 
     // SAFETY: 0 < length_to_copy <= maxgeom - ngeom.
@@ -119,6 +124,7 @@ pub fn copy_user_geoms(geoms: &[MjvGeom], target_scene: &mut MjvScene) {
         );
         ffi.ngeom += length_to_copy as i32;
     }
+    Ok(())
 }
 
 /// Computes the depth near/far clip planes in metres from the model.

@@ -216,6 +216,16 @@ pub enum MjSceneError {
     InvalidCameraType(i32),
     /// The model scaling of a scene is below `mjMINVAL`.
     ScaleTooSmall,
+    /// An index field of an [`MjvGeom`](crate::wrappers::mj_visualization::MjvGeom)
+    /// is out of the valid range.
+    IndexOutOfBounds {
+        /// Name of the index field, e.g. `"matid"`.
+        kind: &'static str,
+        /// The index value of the field.
+        id: i32,
+        /// Exclusive upper bound of the valid range.
+        upper: usize,
+    },
 }
 
 impl fmt::Display for MjSceneError {
@@ -261,6 +271,9 @@ impl fmt::Display for MjSceneError {
                 write!(f, "unknown camera type {raw}")
             }
             Self::ScaleTooSmall => write!(f, "scene scale is below {mjMINVAL:e}"),
+            Self::IndexOutOfBounds { kind, id, upper } => {
+                write!(f, "geom {kind} {id} is out of bounds [0, {upper})")
+            }
         }
     }
 }

@@ -151,6 +151,10 @@
     replaced with :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms` and
     :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms_mut`.
 
+  Rendering now returns :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>IndexOutOfBounds` :sup:`new` or
+  :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>LabelTooLong`
+  when a custom (user) geom is invalid.
+
   :docs-rs:`~mujoco_rs::vis_common::<fn>sync_geoms` is also deprecated. All will be removed in 9.0.0.
 
 - The following are also deprecated, however due to Rust's limits, we cannot force a compiler deprecation warning:

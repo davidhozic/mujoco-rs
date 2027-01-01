@@ -398,7 +398,7 @@ impl Renderer {
     /// the internal rendered scene upon each render.
     ///
     /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
-    /// [`Renderer::render`] panic (see [`copy_user_geoms`]).
+    /// [`Renderer::render`] return an error (see [`copy_user_geoms`]).
     pub fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
         &mut self.user_geoms
     }
@@ -824,7 +824,8 @@ impl Renderer {
     ///
     /// # Errors
     /// - [`RendererError::GlutinError`] if the OpenGL context could not be made current.
-    /// - [`RendererError::SceneError`] if the user-scene sync overflows the geom buffer.
+    /// - [`RendererError::SceneError`] if the user-scene sync overflows the geom buffer
+    ///   or any of the user geoms is invalid (see [`copy_user_geoms`]).
     /// - [`RendererError::ContextError`] if reading pixels from the framebuffer fails.
     ///
     /// # Panics
@@ -833,8 +834,6 @@ impl Renderer {
     /// or the camera is of type
     /// [`MjtCamera::mjCAMERA_USER`](crate::wrappers::mj_visualization::MjtCamera::mjCAMERA_USER),
     /// making cameras not initialized.
-    ///
-    /// Also panics when any of the user geoms is invalid (see [`copy_user_geoms`]).
     pub fn render(&mut self) -> Result<(), RendererError> {
         self.gl_state.make_current().map_err(RendererError::GlutinError)?;
         let vp = MjrRectangle::new(0, 0, self.width as i32, self.height as i32);
@@ -845,12 +844,15 @@ impl Renderer {
         // TODO: remove the user scene in 9.0.0
         #[expect(deprecated)]
         crate::vis_common::sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
-        copy_user_geoms(&self.user_geoms, &mut self.scene);
+        let copy_result = copy_user_geoms(&self.user_geoms, &mut self.scene);
+        if copy_result.is_ok() {
+            self.scene.render(&vp, &self.context);
+        }
 
-        self.scene.render(&vp, &self.context);
         // Drop the user geoms again, otherwise the next render without a sync would duplicate them.
         // SAFETY: the first `ngeom` geoms stay valid.
         unsafe { self.scene.ffi_mut() }.ngeom = ngeom;
+        copy_result?;
 
         /* Fully flatten everything */
         let flat_rgb = self.rgb.as_deref_mut();

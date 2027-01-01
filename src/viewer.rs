@@ -412,7 +412,7 @@ impl ViewerSharedState {
     /// however, a syncs that swap [`MjModel`] change clear the geoms.
     ///
     /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
-    /// [`Viewer::render`] panic (see [`copy_user_geoms`]).
+    /// [`Viewer::render`] return an error (see [`copy_user_geoms`]).
     pub fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
         &mut self.user_geoms
     }
@@ -1192,11 +1192,8 @@ impl Viewer {
     /// # Errors
     /// - [`ViewerError::GlutinError`] if the OpenGL context cannot be made current or the buffer swap fails.
     /// - [`ViewerError::SceneError`] if synchronizing user scene geoms fails (e.g. the scene is
-    ///   full).
+    ///   full) or any of the user geoms is invalid (see [`copy_user_geoms`]).
     /// - [`ViewerError::ContextError`] if reading pixels for a pending screenshot fails.
-    ///
-    /// # Panics
-    /// Panics when any of the user geoms is invalid (see [`copy_user_geoms`]).
     pub fn render(&mut self) -> Result<(), ViewerError> {
         let RenderBaseGlState {
             gl_context,
@@ -1464,7 +1461,7 @@ impl Viewer {
             // Draw geoms drawn through the user scene and the user geoms.
             #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
             crate::vis_common::sync_geoms(user_scene, &mut self.scene)?;
-            copy_user_geoms(user_geoms, &mut self.scene);
+            copy_user_geoms(user_geoms, &mut self.scene)?;
         }
         self.scene.render(&self.rect_full, &self.context);
         Ok(())
