@@ -35,7 +35,8 @@ which removes all the existing geoms, and then push new geoms to it.
 .. warning::
 
         The Rust viewer and the renderer return an error at render when a geom is not valid for the model.
-        See :docs-rs:`~mujoco_rs::vis_common::<fn>copy_user_geoms` for the conditions.
+        See :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>copy_user_geoms`
+        for the conditions.
         ``MjvGeom::default()`` sets all ids to ``-1`` (none).
 
 This :gh-example:`example <visualization/viewer/drawing_scene_viewer.rs>` shows how to draw a line between two balls.

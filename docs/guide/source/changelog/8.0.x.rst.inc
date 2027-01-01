@@ -159,7 +159,8 @@
   when a custom (user) geom is invalid.
 
   :docs-rs:`~mujoco_rs::vis_common::<fn>sync_geoms` is also deprecated, replaced with
-  :docs-rs:`~mujoco_rs::vis_common::<fn>copy_user_geoms` :sup:`new`. All deprecated items will be removed in 9.0.0.
+  :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>copy_user_geoms` :sup:`new`.
+  All deprecated items will be removed in 9.0.0.
 
 - The following are also deprecated, however due to Rust's limits, we cannot force a compiler deprecation warning:
 

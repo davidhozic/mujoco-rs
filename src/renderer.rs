@@ -10,7 +10,7 @@ use crate::renderer::egl::GlStateEgl;
 
 use crate::vis_common::{
     depth_range, encode_depth, flip_image_vertically, linearize_depth, model_near_far,
-    copy_user_geoms, write_png
+    write_png
 };
 use crate::builder_setters;
 
@@ -391,7 +391,8 @@ impl Renderer {
     /// the internal rendered scene upon each render.
     ///
     /// Geoms are preserved between calls to [`Renderer::sync_data`],
-    /// however, a sync that changes the [`MjModel`] clears them.
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
     pub fn user_geoms(&self) -> &[MjvGeom] {
         &self.user_geoms
     }
@@ -400,10 +401,13 @@ impl Renderer {
     /// the internal rendered scene upon each render.
     ///
     /// Geoms are preserved between calls to [`Renderer::sync_data`],
-    /// however, a sync that changes the [`MjModel`] clears them.
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
     ///
     /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
-    /// [`Renderer::render`] return an error (see [`copy_user_geoms`]).
+    /// [`Renderer::render`] return an error (see [`MjvScene::copy_user_geoms`]).
+    ///
+    /// Note that `size` is not converted like in [`MjvScene::create_geom`] (see [`MjvGeom`]).
     pub fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
         &mut self.user_geoms
     }
@@ -626,8 +630,8 @@ impl Renderer {
 
     /// Update the scene with new data from data.
     /// When `data`'s model is not compatible with the renderer's scene or rendering context, the
-    /// internal scene and the rendering context are recreated for the new model.
-    /// In case of latter, user geoms are cleared as well.
+    /// internal scene, the user scene and the rendering context are recreated for the new model.
+    /// This also clears the user geoms.
     /// Recreating the context can stop the process; see [`MjrContext::new`].
     ///
     /// # Errors
@@ -655,7 +659,7 @@ impl Renderer {
             self.scene = MjvScene::new(data.model(), new_ngeom + self.extra_geom);
             self.user_scene = MjvScene::new(data.model(), user_geom_cap);
 
-            // Clear old geoms, which are possibly incompatible with new the model.
+            // Clear old geoms, which are possibly incompatible with the new model.
             self.user_geoms.clear();
 
             // Recreate the rendering context so that GPU resources (textures,
@@ -834,7 +838,7 @@ impl Renderer {
     /// # Errors
     /// - [`RendererError::GlutinError`] if the OpenGL context could not be made current.
     /// - [`RendererError::SceneError`] if the user-scene sync overflows the geom buffer
-    ///   or any of the user geoms is invalid (see [`copy_user_geoms`]).
+    ///   or any of the user geoms is invalid (see [`MjvScene::copy_user_geoms`]).
     /// - [`RendererError::ContextError`] if reading pixels from the framebuffer fails.
     ///
     /// # Panics
@@ -853,7 +857,7 @@ impl Renderer {
         // TODO: remove the user scene in 9.0.0
         #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         crate::vis_common::sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
-        let copy_result = copy_user_geoms(&self.user_geoms, &mut self.scene);
+        let copy_result = self.scene.copy_user_geoms(&self.user_geoms);
         if copy_result.is_ok() {
             self.scene.render(&vp, &self.context);
         }

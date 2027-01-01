@@ -92,6 +92,7 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     /// (`dataid`, `matid`, `texid`, `objid`) is `-1` or in range of its model array.
     /// The `objid` of a flex or a skin geom must not be `-1`. A flex geom with a non-negative `dataid`
     /// must also keep `size[1]..size[1] + size[2]` inside the face range of its flex.
+    /// The `label` must contain a NUL terminator.
     pub unsafe fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
         &mut self.user_geoms
     }
@@ -160,7 +161,7 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
     /// viewer renders on the same thread.
     ///
     /// # Panics
-    /// Panics if the load thread panics.
+    /// Panics if `max_user_geom` exceeds [`i32::MAX`] or if the load thread panics.
     pub unsafe fn launch_passive(data: MjData<M>, max_user_geom: usize) -> Self {
         let model = data.model();
 

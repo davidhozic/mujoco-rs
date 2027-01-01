@@ -4,6 +4,8 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::ptr;
 
+use log::warn;
+
 use super::mj_rendering::{MjrContext, MjrRectangle};
 use super::mj_primitive::{MjtNum, MjtByte, MjtSize};
 use super::mj_model::{MjModel, MjModelLayout, MjtGeom, MjtObj};
@@ -385,6 +387,14 @@ impl MjvGLCamera {
 ** MjvGeom
 ***********************************************************************************************************************/
 /// Visual geometry element (type, size, material, RGBA, label, etc.) used in a scene.
+///
+/// The `size` field is the scale in X, Y and Z:
+/// - sphere: `[radius, radius, radius]`;
+/// - capsule, cylinder: `[radius, radius, half_length]`;
+/// - box, ellipsoid: half-sizes.
+///
+/// This is different from [`MjvScene::create_geom`], which takes the same sizes as the
+/// MJCF (XML) and converts them. E.g., a capsule is `[radius, half_length, 0.0]`.
 pub type MjvGeom = mjvGeom;
 
 impl MjvGeom {
@@ -802,9 +812,7 @@ pub struct MjvScene {
     nflexedge: MjtSize,
     nflexvert: MjtSize,
     nskinvert: MjtSize,
-    #[cfg(any(feature = "viewer", feature = "renderer"))]
     nmat: MjtSize,
-    #[cfg(any(feature = "viewer", feature = "renderer"))]
     ntex: MjtSize,
 }
 
@@ -860,9 +868,7 @@ impl MjvScene {
         Self {
             ffi: scene, layout, nflexedge: model_ffi.nflexedge, nflexvert: model_ffi.nflexvert,
             nskinvert: model_ffi.nskinvert,
-            #[cfg(any(feature = "viewer", feature = "renderer"))]
             nmat: model_ffi.nmat,
-            #[cfg(any(feature = "viewer", feature = "renderer"))]
             ntex: model_ffi.ntex,
         }
     }
@@ -887,8 +893,7 @@ impl MjvScene {
     }
 
     /// Checks that `geom`'s parameters don't make [`MjvScene::render`] read out of bounds.
-    #[cfg(any(feature = "viewer", feature = "renderer"))]
-    pub(crate) fn check_geom(&self, geom: &MjvGeom) -> Result<(), MjSceneError> {
+    fn check_geom(&self, geom: &MjvGeom) -> Result<(), MjSceneError> {
         let MjvGeom { type_, matid, texid, objid, dataid, size, .. } = *geom;
 
         // Negative means none.
@@ -1065,6 +1070,55 @@ impl MjvScene {
             self.ffi.ngeom += 1;
             Ok(&mut *p_geom)
         }
+    }
+
+    /// Appends user geoms ([`MjvGeom`]) to the scene.
+    ///
+    /// # Note
+    /// If the scene is already full, this will skip the geoms that would overflow the scene buffer.
+    /// A warning is logged only once per scene.
+    ///
+    /// # Errors
+    /// Returns an error when any of the geoms to copy is invalid, in which case nothing is copied.
+    /// The skipped geoms are not checked.
+    ///
+    /// The following errors are possible:
+    /// - [`MjSceneError::IndexOutOfBounds`] if:
+    ///   - `matid` or `texid` is out of range (negative means none);
+    ///   - `objid` of a flex or a skin is out of range (negative is also invalid);
+    ///   - `size[1]..size[1] + size[2]` is outside the flex's faces, when the geom is a flex with `dataid >= 0`.
+    /// - [`MjSceneError::NanIndex`] if `size[1]` or `size[2]` of such a flex is NaN.
+    /// - [`MjSceneError::LabelTooLong`] if `label` has no NUL terminator.
+    pub fn copy_user_geoms(&mut self, geoms: &[MjvGeom]) -> Result<(), MjSceneError> {
+        let max_geom = self.ffi.maxgeom as usize;
+        let scene_n_geoms = self.ffi.ngeom as usize;
+        let length_to_copy = geoms.len().min(max_geom - scene_n_geoms);
+
+        // Like MuJoCo, warn only once per scene, otherwise each render would log.
+        if length_to_copy < geoms.len() && self.ffi.status == 0 {
+            self.ffi.status = 1;
+            warn!(
+                "the scene is full (maxgeom = {max_geom}): skipped {} of {} user geoms",
+                geoms.len() - length_to_copy, geoms.len()
+            );
+        }
+
+        if length_to_copy == 0 {
+            return Ok(());
+        }
+
+        let geoms = &geoms[..length_to_copy];
+        for geom in geoms {
+            self.check_geom(geom)?;
+        }
+
+        // SAFETY: 0 < length_to_copy <= maxgeom - ngeom.
+        // Target buffer is part of the scene, thus no overlap can occur.
+        unsafe {
+            ptr::copy_nonoverlapping(geoms.as_ptr(), self.ffi.geoms.add(scene_n_geoms), length_to_copy);
+        }
+        self.ffi.ngeom += length_to_copy as i32;
+        Ok(())
     }
 
     /// Clears the created geoms.
@@ -1569,19 +1623,16 @@ mod tests {
 
     /// Tests whether scene skips copying geoms after its geom buffer is full.
     /// Also tests whether geoms are appended instead of overwritten.
-    #[cfg(any(feature = "viewer", feature = "renderer"))]
     #[test]
     fn test_copy_user_geoms_skips_overflow() {
-        use crate::vis_common::copy_user_geoms;
-
         let mut scene = MjvScene::new(&load_model(), 3);
         let geoms = [1, 2, 3, 4].map(|segid| MjvGeom { segid, ..Default::default() });
 
-        copy_user_geoms(&geoms[..1], &mut scene).unwrap();
-        copy_user_geoms(&geoms[1..], &mut scene).unwrap();  // should append
+        scene.copy_user_geoms(&geoms[..1]).unwrap();
+        scene.copy_user_geoms(&geoms[1..]).unwrap();  // should append
         assert_eq!(scene.geoms().iter().map(|geom| geom.segid).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(scene.ffi().status, 1);  // prevents the warning from repeating on each render.
-        copy_user_geoms(&geoms, &mut scene).unwrap();  // should not copy anything, considering we're full.
+        scene.copy_user_geoms(&geoms).unwrap();  // should not copy anything, considering we're full.
         assert_eq!(scene.ngeom(), 3);
     }
 }

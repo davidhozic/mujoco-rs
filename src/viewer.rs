@@ -29,7 +29,7 @@ use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFont, MjtFontSc
 use crate::util::{optional_sparse_addr_range, LockUnpoison, ThreeWayMerge};
 use crate::vis_common::{
     depth_range, encode_depth, flip_image_vertically, linearize_depth, model_near_far,
-    copy_user_geoms, write_png
+    write_png
 };
 use crate::wrappers::mj_auxiliary::{MjVisual, MjStatistic};
 use crate::winit_gl_base::{RenderBaseGlState, RenderBase};
@@ -400,7 +400,8 @@ impl ViewerSharedState {
     /// the internal rendered scene upon each render.
     ///
     /// Geoms are preserved between calls to [`ViewerSharedState::sync_data`],
-    /// however, a sync that changes the [`MjModel`] clears them.
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
     pub fn user_geoms(&self) -> &[MjvGeom] {
         &self.user_geoms
     }
@@ -409,10 +410,13 @@ impl ViewerSharedState {
     /// the internal rendered scene upon each render.
     ///
     /// Geoms are preserved between calls to [`ViewerSharedState::sync_data`],
-    /// however, a sync that changes the [`MjModel`] clears them.
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
     ///
     /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
-    /// [`Viewer::render`] return an error (see [`copy_user_geoms`]).
+    /// [`Viewer::render`] return an error (see [`MjvScene::copy_user_geoms`]).
+    ///
+    /// Note that `size` is not converted like in [`MjvScene::create_geom`] (see [`MjvGeom`]).
     pub fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
         &mut self.user_geoms
     }
@@ -1192,7 +1196,7 @@ impl Viewer {
     /// # Errors
     /// - [`ViewerError::GlutinError`] if the OpenGL context cannot be made current or the buffer swap fails.
     /// - [`ViewerError::SceneError`] if synchronizing user scene geoms fails (e.g. the scene is
-    ///   full) or any of the user geoms is invalid (see [`copy_user_geoms`]).
+    ///   full) or any of the user geoms is invalid (see [`MjvScene::copy_user_geoms`]).
     /// - [`ViewerError::ContextError`] if reading pixels for a pending screenshot fails.
     pub fn render(&mut self) -> Result<(), ViewerError> {
         let RenderBaseGlState {
@@ -1461,7 +1465,7 @@ impl Viewer {
             // Draw geoms drawn through the user scene and the user geoms.
             #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
             crate::vis_common::sync_geoms(user_scene, &mut self.scene)?;
-            copy_user_geoms(user_geoms, &mut self.scene)?;
+            self.scene.copy_user_geoms(user_geoms)?;
         }
         self.scene.render(&self.rect_full, &self.context);
         Ok(())
@@ -1970,7 +1974,7 @@ impl Drop for Viewer {
 pub struct ViewerBuilder {
     /// The name shown on the window decoration.
     window_name: Cow<'static, str>,
-    /// Maximum number of geoms that can be given by the user for custom visualization.
+    /// Scene space reserved for geoms drawn by the user, in addition to the regular geoms.
     max_user_geoms: usize,
     /// Start the viewer with vertical synchronization. This should be used only if rendering
     /// and simulation are separated by threads and you are ok with [`Viewer::render`]

@@ -1,11 +1,7 @@
 //! Common visualization utilities shared by the viewer and off-screen renderer.
 //!
-//! This module provides helpers for geometry synchronisation between
-//! [`MjvScene`] instances,
-//! in-place image flipping, and PNG export.
-use log::warn;
-
-use crate::wrappers::mj_visualization::{MjvGeom, MjvScene};
+//! This module provides helpers for in-place image flipping and PNG export.
+use crate::wrappers::mj_visualization::MjvScene;
 use crate::wrappers::mj_model::MjModel;
 use crate::error::MjSceneError;
 
@@ -30,7 +26,7 @@ const DEPTH_U16_SCALE: f32 = u16::MAX as f32;
 /// # Panics
 /// Panics if `src` and `dst` were created for models that are not compatible
 /// (see [`MjvScene::is_compatible_with_scene`]).
-#[deprecated(since = "8.0.0", note = "will be removed in 9.0.0 due to geoms being synced directly, without a user scene")]
+#[deprecated(since = "8.0.0", note = "replaced with MjvScene::copy_user_geoms()")]
 pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError> {
     // A copied mjvGeom keeps its objid, which the renderer uses as an unchecked index into the
     // DESTINATION scene's flex and skin arrays, sized by the model that scene was built for.
@@ -74,60 +70,6 @@ pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError
     ) };
 
     ffi_dst.ngeom = new_len;
-    Ok(())
-}
-
-/// Appends user geoms ([`MjvGeom`]) to the rendered scene.
-///
-/// # Note
-/// If the scene is already full, this will skip the geoms that would overflow the scene buffer.
-/// A warning is logged only once per scene.
-///
-/// # Errors
-/// Returns an error when any of the geoms to copy is invalid, in which case nothing is copied.
-/// The skipped geoms are not checked.
-///
-/// The following errors are possible:
-/// - [`MjSceneError::IndexOutOfBounds`] if:
-///   - `matid` or `texid` is out of range (negative means none);
-///   - `objid` of a flex or a skin is out of range (negative is also invalid);
-///   - `size[1]..size[1] + size[2]` is outside the flex's faces, when the geom is a flex with `dataid >= 0`.
-/// - [`MjSceneError::NanIndex`] if `size[1]` or `size[2]` of such a flex is NaN.
-/// - [`MjSceneError::LabelTooLong`] if `label` has no NUL terminator.
-pub fn copy_user_geoms(geoms: &[MjvGeom], target_scene: &mut MjvScene) -> Result<(), MjSceneError> {
-    let max_geom = target_scene.maxgeom() as usize;
-    let scene_n_geoms = target_scene.ngeom() as usize;
-    let length_to_copy = geoms.len().min(max_geom - scene_n_geoms);
-
-    // Like MuJoCo, warn only once per scene, otherwise each render would log.
-    if length_to_copy < geoms.len() && target_scene.ffi().status == 0 {
-        // SAFETY: the status only marks that the warning was issued.
-        unsafe { target_scene.ffi_mut() }.status = 1;
-        warn!(
-            "the scene is full (maxgeom = {max_geom}): skipped {} of {} user geoms",
-            geoms.len() - length_to_copy, geoms.len()
-        );
-    }
-
-    if length_to_copy == 0 {
-        return Ok(());
-    }
-
-    let geoms = &geoms[..length_to_copy];
-    for geom in geoms {
-        target_scene.check_geom(geom)?;
-    }
-
-    // SAFETY: 0 < length_to_copy <= maxgeom - ngeom.
-    // Target buffer is part of the scene, thus no overlap can occur.
-    unsafe {
-        let ffi = target_scene.ffi_mut();
-        std::ptr::copy_nonoverlapping(
-            geoms.as_ptr(), ffi.geoms.add(scene_n_geoms),
-            length_to_copy
-        );
-        ffi.ngeom += length_to_copy as i32;
-    }
     Ok(())
 }
 

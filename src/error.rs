@@ -221,7 +221,7 @@ pub enum MjSceneError {
     IndexOutOfBounds {
         /// Name of the index field, e.g. `"matid"`.
         kind: &'static str,
-        /// The index value of the field.
+        /// The index value of the field (rounded away from zero when fractional).
         id: i32,
         /// Exclusive upper bound of the valid range.
         upper: usize,
