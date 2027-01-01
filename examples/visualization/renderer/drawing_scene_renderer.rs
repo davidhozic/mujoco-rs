@@ -59,7 +59,7 @@ fn main() {
     /* Renderer for rendering at 1920x1080 px (width x height) */
     let mut renderer = Renderer::builder()
         .width(0).height(0)  // set to width(0) and height(0) to set automatically based on <global offwidth="1920" offheight="1080"/>
-        .num_visual_user_geom(5)  // maximum number of visual-only geoms as result of the user
+        .num_visual_user_geom(5)  // scene space reserved for visual-only geoms drawn by the user
         .num_visual_internal_geom(0)  // maximum number of visual-only geoms not as result of the user
         .font_scale(MjtFontScale::mjFONTSCALE_100)  // scale of the font drawn by OpenGL
         .rgb(true)  // rgb rendering
@@ -100,7 +100,7 @@ fn main() {
             // Adjust size, pos and mat to make the line connect the ball and the box.
             geom.connect(0.05, from, to);
 
-            // Add into the user-scene list
+            // Add to the user geoms.
             geoms.push(geom);
 
             // Sync, render and save.

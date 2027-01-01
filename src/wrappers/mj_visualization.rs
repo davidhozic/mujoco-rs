@@ -1047,8 +1047,8 @@ impl MjvScene {
         let mat_ptr  = mat.as_ref().map_or(ptr::null(), |x| x);
         let rgba_ptr = rgba.as_ref().map_or(ptr::null(), |x| x);
 
-        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer
-        // `p_geom`` is non-null because mjv_makeScene allocated it.
+        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer.
+        // `p_geom` is non-null because mjv_makeScene allocated it.
         unsafe {
             let p_geom = self.ffi.geoms.add(self.ffi.ngeom as usize);
             p_geom.write(MjvGeom { segid: self.ffi.ngeom, ..Default::default() });
@@ -1556,5 +1556,22 @@ mod tests {
 
         // SAFETY: MjvScene::new zeroes every buffer mjv_makeScene leaves untouched.
         unsafe { scene.probe_dynamic_arrays_unsafe() };
+    }
+
+    /// Tests whether scene skips copying geoms after its geom buffer is full.
+    /// Also tests whether geoms are appended instead of overwritten.
+    #[cfg(any(feature = "viewer", feature = "renderer"))]
+    #[test]
+    fn test_copy_user_geoms_skips_overflow() {
+        use crate::vis_common::copy_user_geoms;
+
+        let mut scene = MjvScene::new(&load_model(), 3);
+        let geoms = [1, 2, 3, 4].map(|segid| MjvGeom { segid, ..Default::default() });
+
+        copy_user_geoms(&geoms[..1], &mut scene).unwrap();
+        copy_user_geoms(&geoms[1..], &mut scene).unwrap();  // should append
+        assert_eq!(scene.geoms().iter().map(|geom| geom.segid).collect::<Vec<_>>(), [1, 2, 3]);
+        copy_user_geoms(&geoms, &mut scene).unwrap();  // should not copy anything, considering we're full.
+        assert_eq!(scene.ngeom(), 3);
     }
 }

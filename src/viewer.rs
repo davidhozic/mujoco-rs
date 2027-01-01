@@ -400,7 +400,7 @@ impl ViewerSharedState {
     /// the internal rendered scene upon each render.
     ///
     /// Geoms are preserved between calls to [`ViewerSharedState::sync_data`],
-    /// however, a syncs that swap [`MjModel`] change clear the geoms.
+    /// however, a sync that changes the [`MjModel`] clears them.
     pub fn user_geoms(&self) -> &[MjvGeom] {
         &self.user_geoms
     }
@@ -409,7 +409,7 @@ impl ViewerSharedState {
     /// the internal rendered scene upon each render.
     ///
     /// Geoms are preserved between calls to [`ViewerSharedState::sync_data`],
-    /// however, a syncs that swap [`MjModel`] change clear the geoms.
+    /// however, a sync that changes the [`MjModel`] clears them.
     ///
     /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
     /// [`Viewer::render`] return an error (see [`copy_user_geoms`]).
@@ -1987,7 +1987,7 @@ pub struct ViewerBuilder {
 impl ViewerBuilder {
     builder_setters! {
         window_name: S where S: Into<Cow<'static, str>>; "text shown in the title of the window.";
-        max_user_geoms: usize; "maximum number of geoms that can be drawn by the user in addition to the regular geoms.";
+        max_user_geoms: usize; "scene space reserved for geoms drawn by the user, in addition to the regular geoms.";
         vsync: bool; "enable vertical synchronization by default.";
         warn_non_realtime: bool; "enable showing an overlay when the simulation state isn't synced in realtime (deviation larger than 2 %).";
     }

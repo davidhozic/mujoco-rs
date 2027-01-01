@@ -64,7 +64,7 @@ The viewer can be launched in two ways:
           /* Launch the viewer  */
           let mut viewer = Viewer::builder()
               .window_name("My Simulation")    // text shown in the window title bar.
-              .max_user_geoms(0)               // maximum additional geoms drawn by the user.
+              .max_user_geoms(0)               // scene space reserved for geoms drawn by the user.
               .vsync(false)                    // vertical synchronization (use true with a separate simulation thread).
               .warn_non_realtime(false)        // show an overlay when the simulation lags behind realtime.
               .build_passive(&model).expect("could not launch the viewer");

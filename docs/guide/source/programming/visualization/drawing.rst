@@ -14,7 +14,7 @@ onto an existing 3D scene.
 
     Custom visualization requires the ``viewer`` (or ``viewer-ui``), ``renderer``, or ``cpp-viewer`` Cargo feature to be enabled.
 
-In MuJoCo-rs, drawing is done through a ``Vec`` of |mjv_geom|, which is copied to the scene at render.
+In MuJoCo-rs, drawing is done through a ``Vec`` of |mjv_geom|.
 There are three things that accept custom visual-only geoms:
 
 - :ref:`mj_rust_viewer` (:docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms_mut`).

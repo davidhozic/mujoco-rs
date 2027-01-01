@@ -26,7 +26,7 @@ By default, RGB rendering is enabled, while depth rendering is disabled.
     /* Build the renderer */
     let mut renderer = Renderer::builder()
         .width(0).height(0)  // set to width(0) and height(0) to set automatically based on <global offwidth="1920" offheight="1080"/>
-        .num_visual_user_geom(5)  // maximum number of visual-only geoms as a result of the user
+        .num_visual_user_geom(5)  // scene space reserved for visual-only geoms drawn by the user
         .num_visual_internal_geom(100)  // headroom for MuJoCo's own decor geoms
         .font_scale(MjtFontScale::mjFONTSCALE_100)  // scale of the font drawn by OpenGL
         .rgb(true)  // rgb rendering
@@ -68,7 +68,8 @@ followed by a call to
 the internal scene from ``data`` without rendering.
 :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>render` performs the
 actual offscreen render pass. Splitting the two steps lets you insert custom
-logic (e.g. adding user-scene geoms) between sync and render.
+logic (e.g. adding geoms through
+:docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms_mut`) between sync and render.
 
 
 .. note::

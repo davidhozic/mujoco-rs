@@ -175,7 +175,7 @@ which can be configured at the top of the model's XML like so:
             Note that the total number of geoms in the internal scene will be
             `model.ngeom` + `num_visual_internal_geom` + `num_visual_user_geom`.";
 
-        num_visual_user_geom: u32;      "maximum number of additional visual-only user geoms (drawn by the user).";
+        num_visual_user_geom: u32;      "scene space reserved for visual-only user geoms (drawn by the user).";
         rgb: bool;                      "RGB rendering enabled (true) or disabled (false).";
         depth: bool;                    "depth rendering enabled (true) or disabled (false).";
         png_compression: png::Compression; "PNG compression level used by [`Renderer::save_rgb`] and [`Renderer::save_depth`].";
@@ -243,7 +243,7 @@ which can be configured at the top of the model's XML like so:
         );
 
         // Construct the renderer and create allocated buffers.
-        #[expect(deprecated)]
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         let renderer = Renderer {
             scene, user_scene, context, camera: self.camera, option: self.opts,
             flags: RendererFlags::empty(), rgb: None, depth: None,
@@ -310,9 +310,8 @@ impl Renderer {
     /// defines how much space will be allocated for additional, user-defined visual-only geoms.
     /// It can thus be set to 0 if no additional geoms will be drawn by the user.
     /// # Scene allocation
-    /// The renderer uses two scenes:
-    /// - the internal scene: used by the renderer to draw the model's state.
-    /// - the user scene: used by the user to add additional geoms to the internal scene
+    /// The renderer draws the model's state through an internal scene. User geoms
+    /// ([`Renderer::user_geoms_mut`]) get copied to it upon each render.
     ///
     /// The **internal scene** allocates the amount of space needed to fit every pre-existing
     /// model geom + user visual-only geoms + additional visual-only geoms that aren't from the user (e.g., tendons).
@@ -377,25 +376,31 @@ impl Renderer {
     /// Return an immutable reference to a user scene for drawing custom visual-only geoms.
     #[deprecated(since = "8.0.0", note = "replaced with user_geoms()")]
     pub fn user_scene(&self) -> &MjvScene {
-        #[expect(deprecated)]
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         &self.user_scene
     }
 
     /// Return a mutable reference to a user scene for drawing custom visual-only geoms.
     #[deprecated(since = "8.0.0", note = "replaced with user_geoms_mut()")]
     pub fn user_scene_mut(&mut self) -> &mut MjvScene {
-        #[expect(deprecated)]
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         &mut self.user_scene
     }
 
     /// Returns an immutable slice to the user geoms, which get copied to
     /// the internal rendered scene upon each render.
+    ///
+    /// Geoms are preserved between calls to [`Renderer::sync_data`],
+    /// however, a sync that changes the [`MjModel`] clears them.
     pub fn user_geoms(&self) -> &[MjvGeom] {
         &self.user_geoms
     }
 
     /// Returns a mutable reference to the [`Vec`] that holds user geoms, which get copied to
     /// the internal rendered scene upon each render.
+    ///
+    /// Geoms are preserved between calls to [`Renderer::sync_data`],
+    /// however, a sync that changes the [`MjModel`] clears them.
     ///
     /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
     /// [`Renderer::render`] return an error (see [`copy_user_geoms`]).
@@ -621,7 +626,8 @@ impl Renderer {
 
     /// Update the scene with new data from data.
     /// When `data`'s model is not compatible with the renderer's scene or rendering context, the
-    /// internal scene, the user scene and the rendering context are recreated for the new model.
+    /// internal scene and the rendering context are recreated for the new model.
+    /// In case of latter, user geoms are cleared as well.
     /// Recreating the context can stop the process; see [`MjrContext::new`].
     ///
     /// # Errors
@@ -648,6 +654,9 @@ impl Renderer {
             let new_ngeom = data.model().ffi().ngeom as usize;
             self.scene = MjvScene::new(data.model(), new_ngeom + self.extra_geom);
             self.user_scene = MjvScene::new(data.model(), user_geom_cap);
+
+            // Clear old geoms, which are possibly incompatible with new the model.
+            self.user_geoms.clear();
 
             // Recreate the rendering context so that GPU resources (textures,
             // meshes, heightfields, skins) match the new model.
@@ -842,7 +851,7 @@ impl Renderer {
         let ngeom = self.scene.ffi().ngeom;
 
         // TODO: remove the user scene in 9.0.0
-        #[expect(deprecated)]
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         crate::vis_common::sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
         let copy_result = copy_user_geoms(&self.user_geoms, &mut self.scene);
         if copy_result.is_ok() {

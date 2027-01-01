@@ -83,11 +83,10 @@ pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError
 /// If the scene is already full, this will skip the geoms that would overflow the scene buffer.
 ///
 /// # Errors
-/// Regardless, if the `target_scene` is already full,
-/// all checks are skipped and [`Ok`] is returned.
-/// 
-/// Otherwise, when any of the `geoms` is invalid, an error is returned.
-/// Specifically, the following errors are possible:
+/// Returns an error when any of the geoms to copy is invalid, in which case nothing is copied.
+/// The skipped geoms are not checked.
+///
+/// The following errors are possible:
 /// - [`MjSceneError::IndexOutOfBounds`] if:
 ///   - `matid` or `texid` is out of range (negative means none);
 ///   - `objid` of a flex or a skin is out of range (negative is also invalid);

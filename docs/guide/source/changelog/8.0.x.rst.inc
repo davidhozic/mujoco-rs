@@ -144,18 +144,19 @@
 
   - :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_scene` and
     :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_scene_mut`,
-    replaced with :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms` and
-    :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms_mut`.
+    replaced with :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms` :sup:`new` and
+    :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms_mut` :sup:`new`.
   - :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_scene` and
     :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_scene_mut`,
-    replaced with :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms` and
-    :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms_mut`.
+    replaced with :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms` :sup:`new` and
+    :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms_mut` :sup:`new`.
 
   Rendering now returns :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>IndexOutOfBounds` :sup:`new` or
   :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>LabelTooLong`
   when a custom (user) geom is invalid.
 
-  :docs-rs:`~mujoco_rs::vis_common::<fn>sync_geoms` is also deprecated. All will be removed in 9.0.0.
+  :docs-rs:`~mujoco_rs::vis_common::<fn>sync_geoms` is also deprecated, replaced with
+  :docs-rs:`~mujoco_rs::vis_common::<fn>copy_user_geoms` :sup:`new`. All deprecated items will be removed in 9.0.0.
 
 - The following are also deprecated, however due to Rust's limits, we cannot force a compiler deprecation warning:
 
@@ -264,7 +265,7 @@
 *Visualization*
 
 - :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvGeom` now implements ``Default``,
-  which creates a tiny gray sphere..
+  which creates a tiny gray sphere.
 
 *Prelude*
 
@@ -290,6 +291,8 @@
   for a compatible model too, thus the depth is correct when the new model has a different extent.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>from_xml_string` can now load XML
   that refers to a file named ``model.xml``.
+- :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>render` no longer duplicates custom geoms
+  when it is called repeatedly without a sync.
 - Dropping a |renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
 - :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>save_rgb`,
   :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>save_depth` and
