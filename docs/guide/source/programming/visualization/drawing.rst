@@ -29,7 +29,7 @@ which removes all the existing geoms, and then push new geoms to it.
 
 .. note::
 
-        The Rust viewer and the renderer skip the geoms that don't fit in the scene and log a warning.
+        The Rust viewer and the renderer skip the geoms that don't fit in the scene and log a warning once.
         Increase the configured user-geom capacity if you hit this limit.
 
 .. warning::

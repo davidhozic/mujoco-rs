@@ -81,6 +81,7 @@ pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError
 ///
 /// # Note
 /// If the scene is already full, this will skip the geoms that would overflow the scene buffer.
+/// A warning is logged only once per scene.
 ///
 /// # Errors
 /// Returns an error when any of the geoms to copy is invalid, in which case nothing is copied.
@@ -91,13 +92,17 @@ pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError
 ///   - `matid` or `texid` is out of range (negative means none);
 ///   - `objid` of a flex or a skin is out of range (negative is also invalid);
 ///   - `size[1]..size[1] + size[2]` is outside the flex's faces, when the geom is a flex with `dataid >= 0`.
+/// - [`MjSceneError::NanIndex`] if `size[1]` or `size[2]` of such a flex is NaN.
 /// - [`MjSceneError::LabelTooLong`] if `label` has no NUL terminator.
 pub fn copy_user_geoms(geoms: &[MjvGeom], target_scene: &mut MjvScene) -> Result<(), MjSceneError> {
     let max_geom = target_scene.maxgeom() as usize;
     let scene_n_geoms = target_scene.ngeom() as usize;
     let length_to_copy = geoms.len().min(max_geom - scene_n_geoms);
 
-    if length_to_copy < geoms.len() {
+    // Like MuJoCo, warn only once per scene, otherwise each render would log.
+    if length_to_copy < geoms.len() && target_scene.ffi().status == 0 {
+        // SAFETY: the status only marks that the warning was issued.
+        unsafe { target_scene.ffi_mut() }.status = 1;
         warn!(
             "the scene is full (maxgeom = {max_geom}): skipped {} of {} user geoms",
             geoms.len() - length_to_copy, geoms.len()

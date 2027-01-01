@@ -913,13 +913,22 @@ impl MjvScene {
             if dataid >= 0 {
                 let (start, count) = (f64::from(size[1]), f64::from(size[2]));
                 let nface = f64::from(self.flexfacenum()[objid as usize]);
+                let invalid_index = |kind, value: f64, max: f64| {
+                    if value.is_nan() {
+                        return MjSceneError::NanIndex { kind };
+                    }
+                    // Round away from the valid range, otherwise -0.5 would be reported as 0.
+                    let id = if value < 0.0 { value.floor() } else { value.ceil() } as i32;
+                    MjSceneError::IndexOutOfBounds { kind, id, upper: max as usize + 1 }
+                };
+
                 // NaN is also refused.
                 if !(0.0..=nface).contains(&start) {
-                    return Err(MjSceneError::IndexOutOfBounds { kind: "size[1]", id: start as i32, upper: nface as usize });
+                    return Err(invalid_index("size[1]", start, nface));
                 }
                 let max_count = nface - start;
                 if !(0.0..=max_count).contains(&count) {
-                    return Err(MjSceneError::IndexOutOfBounds { kind: "size[2]", id: count as i32, upper: max_count as usize + 1 });
+                    return Err(invalid_index("size[2]", count, max_count));
                 }
             }
         } else if type_ == MjtGeom::mjGEOM_SKIN as i32 && !(0..self.ffi.nskin).contains(&objid) {
@@ -1571,6 +1580,7 @@ mod tests {
         copy_user_geoms(&geoms[..1], &mut scene).unwrap();
         copy_user_geoms(&geoms[1..], &mut scene).unwrap();  // should append
         assert_eq!(scene.geoms().iter().map(|geom| geom.segid).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(scene.ffi().status, 1);  // prevents the warning from repeating on each render.
         copy_user_geoms(&geoms, &mut scene).unwrap();  // should not copy anything, considering we're full.
         assert_eq!(scene.ngeom(), 3);
     }

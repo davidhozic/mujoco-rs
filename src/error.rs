@@ -226,6 +226,12 @@ pub enum MjSceneError {
         /// Exclusive upper bound of the valid range.
         upper: usize,
     },
+    /// A floating-point index field of an [`MjvGeom`](crate::wrappers::mj_visualization::MjvGeom)
+    /// is NaN.
+    NanIndex {
+        /// Name of the index field, e.g. `"size[1]"`.
+        kind: &'static str,
+    },
 }
 
 impl fmt::Display for MjSceneError {
@@ -274,6 +280,7 @@ impl fmt::Display for MjSceneError {
             Self::IndexOutOfBounds { kind, id, upper } => {
                 write!(f, "geom {kind} {id} is out of bounds [0, {upper})")
             }
+            Self::NanIndex { kind } => write!(f, "geom {kind} is NaN"),
         }
     }
 }

@@ -153,7 +153,8 @@
     replaced with :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms` :sup:`new` and
     :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms_mut` :sup:`new`.
 
-  Rendering now returns :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>IndexOutOfBounds` :sup:`new` or
+  Rendering now returns :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>IndexOutOfBounds` :sup:`new`,
+  :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>NanIndex` :sup:`new` or
   :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>LabelTooLong`
   when a custom (user) geom is invalid.
 
