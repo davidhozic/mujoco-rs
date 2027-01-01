@@ -140,6 +140,18 @@
   they are now deprecated and will cause deprecation warnings.
 - All items re-exported directly to the :docs-rs:`mujoco_rs::wrappers` module are also deprecated, as
   different modules have no semantic similarities.
+- Drawing through a user scene is deprecated. Custom geoms are now pushed to a ``Vec``, without ``unsafe``:
+
+  - :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_scene` and
+    :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_scene_mut`,
+    replaced with :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms` and
+    :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms_mut`.
+  - :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_scene` and
+    :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_scene_mut`,
+    replaced with :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms` and
+    :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms_mut`.
+
+  :docs-rs:`~mujoco_rs::vis_common::<fn>sync_geoms` is also deprecated. All will be removed in 9.0.0.
 
 - The following are also deprecated, however due to Rust's limits, we cannot force a compiler deprecation warning:
 
