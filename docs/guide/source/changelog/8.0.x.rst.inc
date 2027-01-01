@@ -130,6 +130,8 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>with_scale`
   panics under conditions where ``set_scale`` would return an error.
   See :ref:`the migration guide <migrate_8_0_scene_scale>`.
+- (runtime-breaking) :docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjViewerCpp::<method>sync_user_geoms` no longer
+  clears the user geoms, which matches the Rust viewer. Clear the ``Vec`` before pushing new geoms.
 
 .. rubric:: Deprecations
 

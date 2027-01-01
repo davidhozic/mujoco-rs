@@ -231,15 +231,15 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
     /// Synchronizes user-added visual-only geometries ([`MjvGeom`]) with the
     /// internal user scene, which MuJoCo's C++ Simulate viewer uses for the
     /// actual additional rendering of user geometries.
-    /// 
-    /// # Note
-    /// This method clears the user-geom buffer contained in the shared state.
+    ///
+    /// Geoms are preserved between calls. To replace them, clear the [`Vec`]
+    /// returned by [`MjCppViewerSharedState::user_geoms_mut`].
     ///
     /// # Panics
     /// Panics when the shared state holds more geoms than the `max_user_geom` given to
     /// [`MjViewerCpp::launch_passive`].
     pub fn sync_user_geoms(&mut self) {
-        let geoms = &mut self.state.lock_unpoison().user_geoms;
+        let geoms = &self.state.lock_unpoison().user_geoms;
         let n_geom = geoms.len();
 
         assert!(n_geom <= self.user_scn.maxgeom() as usize, "too many user geoms");
@@ -248,7 +248,6 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
         unsafe {
             self.user_scn.ffi_mut().ngeom = n_geom as i32;
             self.user_scn.geoms_mut()[..n_geom].clone_from_slice(geoms);
-            geoms.clear();
         }
     }
 
