@@ -1,8 +1,6 @@
 //! Common visualization utilities shared by the viewer and off-screen renderer.
 //!
-//! This module provides helpers for geometry synchronisation between
-//! [`MjvScene`] instances,
-//! in-place image flipping, and PNG export.
+//! This module provides helpers for in-place image flipping and PNG export.
 use crate::wrappers::mj_visualization::MjvScene;
 use crate::wrappers::mj_model::MjModel;
 use crate::error::MjSceneError;
@@ -28,6 +26,7 @@ const DEPTH_U16_SCALE: f32 = u16::MAX as f32;
 /// # Panics
 /// Panics if `src` and `dst` were created for models that are not compatible
 /// (see [`MjvScene::is_compatible_with_scene`]).
+#[deprecated(since = "8.0.0", note = "replaced with MjvScene::copy_user_geoms()")]
 pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError> {
     // A copied mjvGeom keeps its objid, which the renderer uses as an unchecked index into the
     // DESTINATION scene's flex and skin arrays, sized by the model that scene was built for.

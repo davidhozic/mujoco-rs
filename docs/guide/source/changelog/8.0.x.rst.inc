@@ -130,6 +130,8 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>with_scale`
   panics under conditions where ``set_scale`` would return an error.
   See :ref:`the migration guide <migrate_8_0_scene_scale>`.
+- (runtime-breaking) :docs-rs:`~~mujoco_rs::cpp_viewer::<struct>MjViewerCpp::<method>sync_user_geoms` no longer
+  clears the user geoms, which matches the Rust viewer. Clear the ``Vec`` before pushing new geoms.
 
 .. rubric:: Deprecations
 
@@ -140,6 +142,25 @@
   they are now deprecated and will cause deprecation warnings.
 - All items re-exported directly to the :docs-rs:`mujoco_rs::wrappers` module are also deprecated, as
   different modules have no semantic similarities.
+- Drawing through a user scene is deprecated. Custom geoms are now pushed to a ``Vec``, without ``unsafe``:
+
+  - :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_scene` and
+    :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_scene_mut`,
+    replaced with :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms` :sup:`new` and
+    :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>user_geoms_mut` :sup:`new`.
+  - :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_scene` and
+    :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_scene_mut`,
+    replaced with :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms` :sup:`new` and
+    :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>user_geoms_mut` :sup:`new`.
+
+  Rendering now returns :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>IndexOutOfBounds` :sup:`new`,
+  :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>NanIndex` :sup:`new` or
+  :docs-rs:`~~mujoco_rs::error::<enum>MjSceneError::<variant>LabelTooLong`
+  when a custom (user) geom is invalid.
+
+  :docs-rs:`~mujoco_rs::vis_common::<fn>sync_geoms` is also deprecated, replaced with
+  :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>copy_user_geoms` :sup:`new`.
+  All deprecated items will be removed in 9.0.0.
 
 - The following are also deprecated, however due to Rust's limits, we cannot force a compiler deprecation warning:
 
@@ -245,6 +266,11 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_centered_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>wrap_prm_mut` are no longer ``unsafe``.
 
+*Visualization*
+
+- :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvGeom` now implements ``Default``,
+  which creates a tiny gray sphere.
+
 *Prelude*
 
 - The prelude now exports :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsBody`, and also
@@ -269,6 +295,8 @@
   for a compatible model too, thus the depth is correct when the new model has a different extent.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>from_xml_string` can now load XML
   that refers to a file named ``model.xml``.
+- :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>render` no longer duplicates custom geoms
+  when it is called repeatedly without a sync.
 - Dropping a |renderer| now releases its OpenGL context, such that a viewer can open on the same thread (on X11).
 - :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>save_rgb`,
   :docs-rs:`~~mujoco_rs::renderer::<struct>Renderer::<method>save_depth` and

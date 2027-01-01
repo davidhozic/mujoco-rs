@@ -4,6 +4,8 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::ptr;
 
+use log::warn;
+
 use super::mj_rendering::{MjrContext, MjrRectangle};
 use super::mj_primitive::{MjtNum, MjtByte, MjtSize};
 use super::mj_model::{MjModel, MjModelLayout, MjtGeom, MjtObj};
@@ -385,6 +387,14 @@ impl MjvGLCamera {
 ** MjvGeom
 ***********************************************************************************************************************/
 /// Visual geometry element (type, size, material, RGBA, label, etc.) used in a scene.
+///
+/// The `size` field is the scale in X, Y and Z:
+/// - sphere: `[radius, radius, radius]`;
+/// - capsule, cylinder: `[radius, radius, half_length]`;
+/// - box, ellipsoid: half-sizes.
+///
+/// This is different from [`MjvScene::create_geom`], which takes the same sizes as the
+/// MJCF (XML) and converts them. E.g., a capsule is `[radius, half_length, 0.0]`.
 pub type MjvGeom = mjvGeom;
 
 impl MjvGeom {
@@ -439,6 +449,31 @@ impl MjvGeom {
         target.copy_from_slice(s.as_bytes());
         self.label[s.len()] = 0;
         Ok(())
+    }
+}
+
+impl Default for MjvGeom {
+    /// Creates a default [`MjvGeom`], which is a gray decorative sphere with a
+    /// radius of 0.1 at the origin.
+    ///
+    /// All ids (`objid`, `matid`, `texid`, `dataid`, `segid`) are `-1` (none).
+    fn default() -> Self {
+        // SAFETY: Zero-bytes are valid for mjvGeom. Nulls are valid optional parameters.
+        let mut geom = unsafe {
+            let mut geom = MaybeUninit::<Self>::zeroed().assume_init();
+            mjv_initGeom(
+                &mut geom, MjtGeom::mjGEOM_SPHERE as i32,
+                ptr::null(), ptr::null(), ptr::null(), ptr::null()
+            );
+            geom
+        };
+
+        // Not set by mjv_initGeom.
+        geom.objtype  = MjtObj::mjOBJ_UNKNOWN as i32;
+        geom.objid    = -1;
+        geom.category = MjtCatBit::mjCAT_DECOR as i32;
+        geom.segid    = -1;
+        geom
     }
 }
 
@@ -777,6 +812,8 @@ pub struct MjvScene {
     nflexedge: MjtSize,
     nflexvert: MjtSize,
     nskinvert: MjtSize,
+    nmat: MjtSize,
+    ntex: MjtSize,
 }
 
 impl MjvScene {
@@ -831,6 +868,8 @@ impl MjvScene {
         Self {
             ffi: scene, layout, nflexedge: model_ffi.nflexedge, nflexvert: model_ffi.nflexvert,
             nskinvert: model_ffi.nskinvert,
+            nmat: model_ffi.nmat,
+            ntex: model_ffi.ntex,
         }
     }
 
@@ -851,6 +890,57 @@ impl MjvScene {
     /// Panics if `model` is not compatible with the model used to create the scene.
     fn assert_compatible(&self, model: &MjModel) {
         assert!(self.is_compatible_with_model(model), "the model is not compatible with the scene");
+    }
+
+    /// Checks that `geom`'s parameters don't make [`MjvScene::render`] read out of bounds.
+    fn check_geom(&self, geom: &MjvGeom) -> Result<(), MjSceneError> {
+        let MjvGeom { type_, matid, texid, objid, dataid, size, .. } = *geom;
+
+        // Negative means none.
+        if MjtSize::from(matid) >= self.nmat {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "matid", id: matid, upper: self.nmat as usize });
+        }
+        if MjtSize::from(texid) >= self.ntex {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "texid", id: texid, upper: self.ntex as usize });
+        }
+
+        // The label must end with NUL.
+        if !geom.label.contains(&0) {
+            let len = geom.label.len();
+            return Err(MjSceneError::LabelTooLong { len, capacity: len - 1 });
+        }
+
+        if type_ == MjtGeom::mjGEOM_FLEX as i32 {
+            if !(0..self.ffi.nflex).contains(&objid) {
+                return Err(MjSceneError::IndexOutOfBounds { kind: "objid", id: objid, upper: self.ffi.nflex as usize });
+            }
+            // When dataid >= 0, size[1] is the first face and size[2] is the number of faces.
+            if dataid >= 0 {
+                let (start, count) = (f64::from(size[1]), f64::from(size[2]));
+                let nface = f64::from(self.flexfacenum()[objid as usize]);
+                let invalid_index = |kind, value: f64, max: f64| {
+                    if value.is_nan() {
+                        return MjSceneError::NanIndex { kind };
+                    }
+                    // Round away from the valid range, otherwise -0.5 would be reported as 0.
+                    let id = if value < 0.0 { value.floor() } else { value.ceil() } as i32;
+                    MjSceneError::IndexOutOfBounds { kind, id, upper: max as usize + 1 }
+                };
+
+                // NaN is also refused.
+                if !(0.0..=nface).contains(&start) {
+                    return Err(invalid_index("size[1]", start, nface));
+                }
+                let max_count = nface - start;
+                if !(0.0..=max_count).contains(&count) {
+                    return Err(invalid_index("size[2]", count, max_count));
+                }
+            }
+        } else if type_ == MjtGeom::mjGEOM_SKIN as i32 && !(0..self.ffi.nskin).contains(&objid) {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "objid", id: objid, upper: self.ffi.nskin as usize });
+        }
+
+        Ok(())
     }
 
     /// Panics if the `frustum_near` of a scene camera is not positive, as in a new scene.
@@ -971,25 +1061,64 @@ impl MjvScene {
         let mat_ptr  = mat.as_ref().map_or(ptr::null(), |x| x);
         let rgba_ptr = rgba.as_ref().map_or(ptr::null(), |x| x);
 
-        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer, and p_geom is
-        // non-null because mjv_makeScene allocated it. mjv_initGeom writes every other field, so
-        // the assignments below leave no byte of the mju_malloc slot uninitialized.
+        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer.
+        // `p_geom` is non-null because mjv_makeScene allocated it.
         unsafe {
             let p_geom = self.ffi.geoms.add(self.ffi.ngeom as usize);
+            p_geom.write(MjvGeom { segid: self.ffi.ngeom, ..Default::default() });
             mjv_initGeom(p_geom, geom_type as i32, size_ptr, pos_ptr, mat_ptr, rgba_ptr);
-            // A created geom decorates the scene and belongs to no model element, so it carries
-            // the "none" ids. mjv_initGeom writes only the first byte of label, and mjr_render
-            // recomputes camdist and transparent before it reads them.
-            (*p_geom).objtype     = MjtObj::mjOBJ_UNKNOWN as i32;
-            (*p_geom).objid       = -1;
-            (*p_geom).category    = MjtCatBit::mjCAT_DECOR as i32;
-            (*p_geom).segid       = self.ffi.ngeom;
-            (*p_geom).label       = [0; 100];
-            (*p_geom).camdist     = 0.0;
-            (*p_geom).transparent = 0;
             self.ffi.ngeom += 1;
             Ok(&mut *p_geom)
         }
+    }
+
+    /// Appends user geoms ([`MjvGeom`]) to the scene.
+    ///
+    /// # Note
+    /// If the scene is already full, this will skip the geoms that would overflow the scene buffer.
+    /// A warning is logged only once per scene.
+    ///
+    /// # Errors
+    /// Returns an error when any of the geoms to copy is invalid, in which case nothing is copied.
+    /// The skipped geoms are not checked.
+    ///
+    /// The following errors are possible:
+    /// - [`MjSceneError::IndexOutOfBounds`] if:
+    ///   - `matid` or `texid` is out of range (negative means none);
+    ///   - `objid` of a flex or a skin is out of range (negative is also invalid);
+    ///   - `size[1]..size[1] + size[2]` is outside the flex's faces, when the geom is a flex with `dataid >= 0`.
+    /// - [`MjSceneError::NanIndex`] if `size[1]` or `size[2]` of such a flex is NaN.
+    /// - [`MjSceneError::LabelTooLong`] if `label` has no NUL terminator.
+    pub fn copy_user_geoms(&mut self, geoms: &[MjvGeom]) -> Result<(), MjSceneError> {
+        let max_geom = self.ffi.maxgeom as usize;
+        let scene_n_geoms = self.ffi.ngeom as usize;
+        let length_to_copy = geoms.len().min(max_geom - scene_n_geoms);
+
+        // Like MuJoCo, warn only once per scene, otherwise each render would log.
+        if length_to_copy < geoms.len() && self.ffi.status == 0 {
+            self.ffi.status = 1;
+            warn!(
+                "the scene is full (maxgeom = {max_geom}): skipped {} of {} user geoms",
+                geoms.len() - length_to_copy, geoms.len()
+            );
+        }
+
+        if length_to_copy == 0 {
+            return Ok(());
+        }
+
+        let geoms = &geoms[..length_to_copy];
+        for geom in geoms {
+            self.check_geom(geom)?;
+        }
+
+        // SAFETY: 0 < length_to_copy <= maxgeom - ngeom.
+        // Target buffer is part of the scene, thus no overlap can occur.
+        unsafe {
+            ptr::copy_nonoverlapping(geoms.as_ptr(), self.ffi.geoms.add(scene_n_geoms), length_to_copy);
+        }
+        self.ffi.ngeom += length_to_copy as i32;
+        Ok(())
     }
 
     /// Clears the created geoms.
@@ -1490,5 +1619,20 @@ mod tests {
 
         // SAFETY: MjvScene::new zeroes every buffer mjv_makeScene leaves untouched.
         unsafe { scene.probe_dynamic_arrays_unsafe() };
+    }
+
+    /// Tests whether scene skips copying geoms after its geom buffer is full.
+    /// Also tests whether geoms are appended instead of overwritten.
+    #[test]
+    fn test_copy_user_geoms_skips_overflow() {
+        let mut scene = MjvScene::new(&load_model(), 3);
+        let geoms = [1, 2, 3, 4].map(|segid| MjvGeom { segid, ..Default::default() });
+
+        scene.copy_user_geoms(&geoms[..1]).unwrap();
+        scene.copy_user_geoms(&geoms[1..]).unwrap();  // should append
+        assert_eq!(scene.geoms().iter().map(|geom| geom.segid).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(scene.ffi().status, 1);  // prevents the warning from repeating on each render.
+        scene.copy_user_geoms(&geoms).unwrap();  // should not copy anything, considering we're full.
+        assert_eq!(scene.ngeom(), 3);
     }
 }

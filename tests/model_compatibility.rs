@@ -382,6 +382,7 @@ fn test_an_unchecked_swap_installs_a_refused_model() {
 #[cfg(any(feature = "viewer", feature = "renderer"))]
 #[test]
 #[should_panic(expected = "models that are not compatible")]
+#[expect(deprecated, reason = "tested until removed in 9.0.0")]
 fn test_sync_geoms_refuses_a_different_model() {
     use mujoco_rs::wrappers::mj_model::MjtGeom;
 

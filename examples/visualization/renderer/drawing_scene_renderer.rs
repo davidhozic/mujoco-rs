@@ -1,7 +1,7 @@
 //! This example shows how to draw custom geoms to [`Renderer`].
 use std::fs;
 
-use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse};
+use mujoco_rs::wrappers::mj_visualization::{MjtMouse, MjvCamera, MjvGeom};
 use mujoco_rs::wrappers::mj_rendering::MjtFontScale;
 use mujoco_rs::wrappers::mj_model::MjtGeom;
 use mujoco_rs::renderer::Renderer;
@@ -59,7 +59,7 @@ fn main() {
     /* Renderer for rendering at 1920x1080 px (width x height) */
     let mut renderer = Renderer::builder()
         .width(0).height(0)  // set to width(0) and height(0) to set automatically based on <global offwidth="1920" offheight="1080"/>
-        .num_visual_user_geom(5)  // maximum number of visual-only geoms as result of the user
+        .num_visual_user_geom(5)  // scene space reserved for visual-only geoms drawn by the user
         .num_visual_internal_geom(0)  // maximum number of visual-only geoms not as result of the user
         .font_scale(MjtFontScale::mjFONTSCALE_100)  // scale of the font drawn by OpenGL
         .rgb(true)  // rgb rendering
@@ -77,7 +77,6 @@ fn main() {
     let ball_joint_info = data.joint("ball").unwrap();
     let box_joint_info = data.joint("box").unwrap();
 
-    let mut scene;
     for i in 0..1000 {
         data.step();
 
@@ -88,17 +87,23 @@ fn main() {
             let to = box_joint_info.view(&data).qpos[..3].try_into().unwrap();
 
             /* Draw a line between the ball and the box */
-            scene = renderer.user_scene_mut();
-            scene.clear_geom();
-            // SAFETY: the geom keeps the material, texture and object ids that create_geom sets to none.
-            unsafe {
-                scene.create_geom(
-                    MjtGeom::mjGEOM_LINE,
-                    None, None, None,
-                    Some([1.0, 1.0, 1.0, 1.0])
-                )
-            }.connect(0.05, from, to);  // adjust size, pos and mat to make the line connect the ball and the box.
+            let geoms = renderer.user_geoms_mut();
+            geoms.clear();
 
+            // Create a white line from a default geom.
+            let mut geom = MjvGeom {
+                type_: MjtGeom::mjGEOM_LINE as i32,
+                rgba: [1.0, 1.0, 1.0, 1.0],
+                ..Default::default()
+            };
+
+            // Adjust size, pos and mat to make the line connect the ball and the box.
+            geom.connect(0.05, from, to);
+
+            // Add to the user geoms.
+            geoms.push(geom);
+
+            // Sync, render and save.
             renderer.sync_data(&mut data).unwrap();
             renderer.render().unwrap();
             renderer.save_rgb(format!("{OUTPUT_DIRECTORY}/img_rgb{i}.png")).unwrap();

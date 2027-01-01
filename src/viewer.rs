@@ -28,7 +28,8 @@ use bitflags::bitflags;
 use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFont, MjtFontScale, MjtGridPos};
 use crate::util::{optional_sparse_addr_range, LockUnpoison, ThreeWayMerge};
 use crate::vis_common::{
-    sync_geoms, flip_image_vertically, write_png, model_near_far, linearize_depth, depth_range, encode_depth
+    depth_range, encode_depth, flip_image_vertically, linearize_depth, model_near_far,
+    write_png
 };
 use crate::wrappers::mj_auxiliary::{MjVisual, MjStatistic};
 use crate::winit_gl_base::{RenderBaseGlState, RenderBase};
@@ -253,7 +254,9 @@ pub struct ViewerSharedState {
     pub(crate) data_passive: MjData<Box<MjModel>>,
     pert: MjvPerturb,
     running: Arc<AtomicBool>,
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms()")]
     user_scene: MjvScene,
+    user_geoms: Vec<MjvGeom>,
 
     /* Internals */
     last_sync_time: Instant,
@@ -291,12 +294,14 @@ impl ViewerSharedState {
         let empty_data = MjData::new(empty_model);
         let empty_scene = MjvScene::new(empty_data.model(), 0);
 
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         let mut shared_state = Self {
             data_passive: empty_data,
             data_passive_state: empty.clone(),
             data_passive_state_old: empty.clone(),
             data_state_buffer: empty,
             user_scene: empty_scene,
+            user_geoms: Vec::new(),
             pert: MjvPerturb::default(),
             running: Arc::new(AtomicBool::new(true)),
             last_sync_time: Instant::now(),
@@ -351,7 +356,10 @@ impl ViewerSharedState {
         self.data_state_buffer = data_passive_state.clone();
         self.data_passive_state = data_passive_state;
         self.data_passive = data_passive;
-        self.user_scene = user_scene;
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
+        { self.user_scene = user_scene; }
+        // The ids of the old geoms may not exist in the new model.
+        self.user_geoms.clear();
         self.prev_opt = prev_opt;  // opt, vis and state would be resyced using the three-way-merge.
         self.prev_vis = prev_vis;
         self.prev_stat = prev_stat;
@@ -373,15 +381,44 @@ impl ViewerSharedState {
     /// Returns an immutable reference to a user scene for drawing custom visual-only geoms.
     /// Geoms in the user scene are preserved between calls to [`ViewerSharedState::sync_data`],
     /// but a sync that detects a model change discards them.
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms()")]
     pub fn user_scene(&self) -> &MjvScene {
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         &self.user_scene
     }
 
     /// Returns a mutable reference to a user scene for drawing custom visual-only geoms.
     /// Geoms in the user scene are preserved between calls to [`ViewerSharedState::sync_data`],
     /// but a sync that detects a model change discards them.
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms_mut()")]
     pub fn user_scene_mut(&mut self) -> &mut MjvScene {
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         &mut self.user_scene
+    }
+
+    /// Returns an immutable slice to the user geoms, which get copied to
+    /// the internal rendered scene upon each render.
+    ///
+    /// Geoms are preserved between calls to [`ViewerSharedState::sync_data`],
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
+    pub fn user_geoms(&self) -> &[MjvGeom] {
+        &self.user_geoms
+    }
+
+    /// Returns a mutable reference to the [`Vec`] that holds user geoms, which get copied to
+    /// the internal rendered scene upon each render.
+    ///
+    /// Geoms are preserved between calls to [`ViewerSharedState::sync_data`],
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
+    ///
+    /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
+    /// [`Viewer::render`] return an error (see [`MjvScene::copy_user_geoms`]).
+    ///
+    /// Note that `size` is not converted like in [`MjvScene::create_geom`] (see [`MjvGeom`]).
+    pub fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
+        &mut self.user_geoms
     }
 
     /// Performs a bidirectional three-way merge of model's `opt`, `vis`, and `stat` parameters
@@ -392,6 +429,7 @@ impl ViewerSharedState {
     pub fn sync_model(&mut self, model: &mut MjModel) {
         if !self.data_passive.model().is_compatible_with_model(model) {
             // Model changed: reload internal state.
+            #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
             let max_user_geom = self.user_scene.maxgeom() as usize;
             self.reload_model(model, max_user_geom);
         }
@@ -714,6 +752,7 @@ impl ViewerSharedState {
     fn _sync_data<M: ModelType>(&mut self, data: &mut MjData<M>, full_sync: bool) {
         // Recreate internal data and user scene when the model changes
         if !self.data_passive.model().is_compatible_with_model(data.model()) {
+            #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
             let max_user_geom = self.user_scene.maxgeom() as usize;
             self.reload_model(data.model(), max_user_geom);
         }
@@ -917,6 +956,7 @@ impl Viewer {
     ///
     /// # Example
     /// ```no_run
+    /// # use mujoco_rs::wrappers::mj_visualization::MjvGeom;
     /// # use mujoco_rs::wrappers::mj_model::MjtGeom;
     /// # use mujoco_rs::viewer::Viewer;
     /// # use mujoco_rs::prelude::*;
@@ -924,11 +964,11 @@ impl Viewer {
     /// let mut viewer = Viewer::builder().max_user_geoms(1)
     ///     .build_passive(&model).unwrap();
     /// viewer.with_state_lock(|mut lock| {
-    ///     let scene = lock.user_scene_mut();
-    ///     // SAFETY: the geom keeps the material, texture and object ids that `create_geom` sets to none.
-    ///     unsafe {
-    ///         scene.create_geom(MjtGeom::mjGEOM_BOX, Some([1.0, 1.0, 1.0]), Some([0.0, 0.0, 0.0]), None, None);
-    ///     }
+    ///     lock.user_geoms_mut().push(MjvGeom {
+    ///         type_: MjtGeom::mjGEOM_BOX as i32,
+    ///         size: [1.0, 1.0, 1.0],
+    ///         ..Default::default()
+    ///     });
     /// }).unwrap();
     /// ```
     pub fn with_state_lock<F, R>(&self, fun: F) -> Result<R, PoisonError<MutexGuard<'_, ViewerSharedState>>>
@@ -1156,7 +1196,7 @@ impl Viewer {
     /// # Errors
     /// - [`ViewerError::GlutinError`] if the OpenGL context cannot be made current or the buffer swap fails.
     /// - [`ViewerError::SceneError`] if synchronizing user scene geoms fails (e.g. the scene is
-    ///   full).
+    ///   full) or any of the user geoms is invalid (see [`MjvScene::copy_user_geoms`]).
     /// - [`ViewerError::ContextError`] if reading pixels for a pending screenshot fails.
     pub fn render(&mut self) -> Result<(), ViewerError> {
         let RenderBaseGlState {
@@ -1364,8 +1404,10 @@ impl Viewer {
     fn update_scene(&mut self) -> Result<(), ViewerError> {
         {
             let mut lock = self.shared_state.lock_unpoison();
+            // TODO: remove the user scene in 9.0.0
+            #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
             let ViewerSharedState {
-                data_passive, pert, user_scene,
+                data_passive, pert, user_scene, user_geoms,
                 texture_reupload_pending, mesh_reupload_pending,
                 hfield_reupload_pending, model_reloaded, ..
             } = lock.deref_mut();
@@ -1420,8 +1462,10 @@ impl Viewer {
                 self.context.upload_hfield(data_passive.model(), id)?;
             }
 
-            // Draw geoms drawn through the user scene.
-            sync_geoms(user_scene, &mut self.scene)?;
+            // Draw geoms drawn through the user scene and the user geoms.
+            #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
+            crate::vis_common::sync_geoms(user_scene, &mut self.scene)?;
+            self.scene.copy_user_geoms(user_geoms)?;
         }
         self.scene.render(&self.rect_full, &self.context);
         Ok(())
@@ -1930,7 +1974,7 @@ impl Drop for Viewer {
 pub struct ViewerBuilder {
     /// The name shown on the window decoration.
     window_name: Cow<'static, str>,
-    /// Maximum number of geoms that can be given by the user for custom visualization.
+    /// Scene space reserved for geoms drawn by the user, in addition to the regular geoms.
     max_user_geoms: usize,
     /// Start the viewer with vertical synchronization. This should be used only if rendering
     /// and simulation are separated by threads and you are ok with [`Viewer::render`]
@@ -1947,7 +1991,7 @@ pub struct ViewerBuilder {
 impl ViewerBuilder {
     builder_setters! {
         window_name: S where S: Into<Cow<'static, str>>; "text shown in the title of the window.";
-        max_user_geoms: usize; "maximum number of geoms that can be drawn by the user in addition to the regular geoms.";
+        max_user_geoms: usize; "scene space reserved for geoms drawn by the user, in addition to the regular geoms.";
         vsync: bool; "enable vertical synchronization by default.";
         warn_non_realtime: bool; "enable showing an overlay when the simulation state isn't synced in realtime (deviation larger than 2 %).";
     }
@@ -2183,5 +2227,20 @@ mod tests {
             state.data_passive.model().ffi().opt.gravity[2], expected,
             "the edit must also reach the passive model"
         );
+    }
+
+    /// Tests whether the user geoms work without panics and are cleared when the model changes.
+    #[test]
+    fn test_user_geoms_are_discarded_on_model_change() {
+        let model_hinge = MjModel::from_xml_string(MODEL_HINGE).unwrap();
+        let model_free = MjModel::from_xml_string(MODEL_FREE).unwrap();
+        let mut state = ViewerSharedState::new(&model_hinge, 1);
+        state.user_geoms_mut().push(MjvGeom::default());
+
+        state.sync_data(&mut MjData::new(&model_hinge));
+        assert_eq!(state.user_geoms().len(), 1);
+
+        state.sync_data(&mut MjData::new(&model_free));
+        assert!(state.user_geoms().is_empty());
     }
 }
