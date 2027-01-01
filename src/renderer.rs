@@ -1,5 +1,5 @@
 //! Module related to implementation of the [`Renderer`].
-use crate::wrappers::mj_visualization::{MjvCamera, MjvOption, MjvPerturb, MjvScene};
+use crate::wrappers::mj_visualization::{MjvCamera, MjvGeom, MjvOption, MjvPerturb, MjvScene};
 use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFontScale};
 use crate::wrappers::mj_model::traits::ModelType;
 use crate::wrappers::mj_model::MjModel;
@@ -9,7 +9,8 @@ use crate::wrappers::mj_data::MjData;
 use crate::renderer::egl::GlStateEgl;
 
 use crate::vis_common::{
-    sync_geoms, flip_image_vertically, write_png, model_near_far, linearize_depth, depth_range, encode_depth
+    depth_range, encode_depth, flip_image_vertically, linearize_depth, model_near_far,
+    copy_user_geoms, write_png
 };
 use crate::builder_setters;
 
@@ -242,12 +243,13 @@ which can be configured at the top of the model's XML like so:
         );
 
         // Construct the renderer and create allocated buffers.
+        #[expect(deprecated)]
         let renderer = Renderer {
             scene, user_scene, context, camera: self.camera, option: self.opts,
             flags: RendererFlags::empty(), rgb: None, depth: None,
             width: width as usize, height: height as usize, gl_state,
             png_compression: self.png_compression, font_scale: self.font_scale,
-            near, far, extra_geom,
+            near, far, extra_geom, user_geoms: Vec::new()
         }   // These require special care
             .with_rgb_rendering(self.rgb)
             .with_depth_rendering(self.depth);
@@ -270,7 +272,9 @@ impl Default for RendererBuilder {
 #[derive(Debug)]
 pub struct Renderer {
     scene: MjvScene,
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms()")]
     user_scene: MjvScene,
+    user_geoms: Vec<MjvGeom>,
     context: MjrContext,
 
     /* OpenGL */
@@ -371,13 +375,32 @@ impl Renderer {
     }
 
     /// Return an immutable reference to a user scene for drawing custom visual-only geoms.
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms()")]
     pub fn user_scene(&self) -> &MjvScene {
+        #[expect(deprecated)]
         &self.user_scene
     }
 
     /// Return a mutable reference to a user scene for drawing custom visual-only geoms.
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms_mut()")]
     pub fn user_scene_mut(&mut self) -> &mut MjvScene {
+        #[expect(deprecated)]
         &mut self.user_scene
+    }
+
+    /// Returns an immutable slice to the user geoms, which get copied to
+    /// the internal rendered scene upon each render.
+    pub fn user_geoms(&self) -> &[MjvGeom] {
+        &self.user_geoms
+    }
+
+    /// Returns a mutable reference to the [`Vec`] that holds user geoms, which get copied to
+    /// the internal rendered scene upon each render.
+    ///
+    /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
+    /// [`Renderer::render`] panic (see [`copy_user_geoms`]).
+    pub fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
+        &mut self.user_geoms
     }
 
     /// Return an immutable reference to visualization options.
@@ -609,6 +632,7 @@ impl Renderer {
     /// # Panics
     /// Panics if the renderer's camera is not valid for `data`'s model
     /// (see [`MjvScene::update_with_catmask`]).
+    #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
     pub fn sync_data<M: ModelType>(&mut self, data: &mut MjData<M>) -> Result<(), RendererError> {
         if !(
             self.scene.is_compatible_with_model(data.model()) &&
@@ -809,13 +833,24 @@ impl Renderer {
     /// or the camera is of type
     /// [`MjtCamera::mjCAMERA_USER`](crate::wrappers::mj_visualization::MjtCamera::mjCAMERA_USER),
     /// making cameras not initialized.
+    ///
+    /// Also panics when any of the user geoms is invalid (see [`copy_user_geoms`]).
     pub fn render(&mut self) -> Result<(), RendererError> {
-        /* Sync user scene geoms into the main scene before rendering */
-        sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
-
         self.gl_state.make_current().map_err(RendererError::GlutinError)?;
         let vp = MjrRectangle::new(0, 0, self.width as i32, self.height as i32);
+
+        /* Sync user scene geoms into the main scene before rendering */
+        let ngeom = self.scene.ffi().ngeom;
+
+        // TODO: remove the user scene in 9.0.0
+        #[expect(deprecated)]
+        crate::vis_common::sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
+        copy_user_geoms(&self.user_geoms, &mut self.scene);
+
         self.scene.render(&vp, &self.context);
+        // Drop the user geoms again, otherwise the next render without a sync would duplicate them.
+        // SAFETY: the first `ngeom` geoms stay valid.
+        unsafe { self.scene.ffi_mut() }.ngeom = ngeom;
 
         /* Fully flatten everything */
         let flat_rgb = self.rgb.as_deref_mut();

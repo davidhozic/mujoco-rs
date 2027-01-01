@@ -442,6 +442,31 @@ impl MjvGeom {
     }
 }
 
+impl Default for MjvGeom {
+    /// Creates a default [`MjvGeom`], which is a gray decorative sphere with a
+    /// radius of 0.1 at the origin.
+    ///
+    /// All ids (`objid`, `matid`, `texid`, `dataid`, `segid`) are `-1` (none).
+    fn default() -> Self {
+        // SAFETY: Zero-bytes are valid for mjvGeom. Nulls are valid optional parameters.
+        let mut geom = unsafe {
+            let mut geom = MaybeUninit::<Self>::zeroed().assume_init();
+            mjv_initGeom(
+                &mut geom, MjtGeom::mjGEOM_SPHERE as i32,
+                ptr::null(), ptr::null(), ptr::null(), ptr::null()
+            );
+            geom
+        };
+
+        // Not set by mjv_initGeom.
+        geom.objtype  = MjtObj::mjOBJ_UNKNOWN as i32;
+        geom.objid    = -1;
+        geom.category = MjtCatBit::mjCAT_DECOR as i32;
+        geom.segid    = -1;
+        geom
+    }
+}
+
 /***********************************************************************************************************************
 ** MjvLight
 ***********************************************************************************************************************/
@@ -777,6 +802,10 @@ pub struct MjvScene {
     nflexedge: MjtSize,
     nflexvert: MjtSize,
     nskinvert: MjtSize,
+    #[cfg(any(feature = "viewer", feature = "renderer"))]
+    nmat: MjtSize,
+    #[cfg(any(feature = "viewer", feature = "renderer"))]
+    ntex: MjtSize,
 }
 
 impl MjvScene {
@@ -831,6 +860,10 @@ impl MjvScene {
         Self {
             ffi: scene, layout, nflexedge: model_ffi.nflexedge, nflexvert: model_ffi.nflexvert,
             nskinvert: model_ffi.nskinvert,
+            #[cfg(any(feature = "viewer", feature = "renderer"))]
+            nmat: model_ffi.nmat,
+            #[cfg(any(feature = "viewer", feature = "renderer"))]
+            ntex: model_ffi.ntex,
         }
     }
 
@@ -851,6 +884,42 @@ impl MjvScene {
     /// Panics if `model` is not compatible with the model used to create the scene.
     fn assert_compatible(&self, model: &MjModel) {
         assert!(self.is_compatible_with_model(model), "the model is not compatible with the scene");
+    }
+
+    /// Panics if `geom`'s parameters would make [`MjvScene::render`] read out of bounds.
+    #[cfg(any(feature = "viewer", feature = "renderer"))]
+    pub(crate) fn assert_valid_geom(&self, geom: &MjvGeom) {
+        let MjvGeom { type_, matid, texid, objid, dataid, size, .. } = *geom;
+        assert!(
+            MjtSize::from(matid) < self.nmat,
+            "geom matid {matid} is out of range for {} materials", self.nmat
+        );
+        assert!(
+            MjtSize::from(texid) < self.ntex,
+            "geom texid {texid} is out of range for {} textures", self.ntex
+        );
+        assert!(geom.label.contains(&0), "geom label is not NUL-terminated");
+
+        if type_ == MjtGeom::mjGEOM_FLEX as i32 {
+            assert!(
+                (0..self.ffi.nflex).contains(&objid),
+                "geom objid {objid} is out of range for {} flexes", self.ffi.nflex
+            );
+            // When dataid >= 0, size[1] is the first face and size[2] is the number of faces.
+            if dataid >= 0 {
+                let (start, count) = (f64::from(size[1]), f64::from(size[2]));
+                let n_face = self.flexfacenum()[objid as usize];
+                assert!(
+                    start >= 0.0 && count >= 0.0 && start + count <= f64::from(n_face),
+                    "geom faces (start {start}, count {count}) are out of range for {n_face} flex faces"
+                );
+            }
+        } else if type_ == MjtGeom::mjGEOM_SKIN as i32 {
+            assert!(
+                (0..self.ffi.nskin).contains(&objid),
+                "geom objid {objid} is out of range for {} skins", self.ffi.nskin
+            );
+        }
     }
 
     /// Panics if the `frustum_near` of a scene camera is not positive, as in a new scene.
@@ -971,22 +1040,12 @@ impl MjvScene {
         let mat_ptr  = mat.as_ref().map_or(ptr::null(), |x| x);
         let rgba_ptr = rgba.as_ref().map_or(ptr::null(), |x| x);
 
-        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer, and p_geom is
-        // non-null because mjv_makeScene allocated it. mjv_initGeom writes every other field, so
-        // the assignments below leave no byte of the mju_malloc slot uninitialized.
+        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer
+        // `p_geom`` is non-null because mjv_makeScene allocated it.
         unsafe {
             let p_geom = self.ffi.geoms.add(self.ffi.ngeom as usize);
+            p_geom.write(MjvGeom { segid: self.ffi.ngeom, ..Default::default() });
             mjv_initGeom(p_geom, geom_type as i32, size_ptr, pos_ptr, mat_ptr, rgba_ptr);
-            // A created geom decorates the scene and belongs to no model element, so it carries
-            // the "none" ids. mjv_initGeom writes only the first byte of label, and mjr_render
-            // recomputes camdist and transparent before it reads them.
-            (*p_geom).objtype     = MjtObj::mjOBJ_UNKNOWN as i32;
-            (*p_geom).objid       = -1;
-            (*p_geom).category    = MjtCatBit::mjCAT_DECOR as i32;
-            (*p_geom).segid       = self.ffi.ngeom;
-            (*p_geom).label       = [0; 100];
-            (*p_geom).camdist     = 0.0;
-            (*p_geom).transparent = 0;
             self.ffi.ngeom += 1;
             Ok(&mut *p_geom)
         }

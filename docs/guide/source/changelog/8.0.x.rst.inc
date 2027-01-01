@@ -245,6 +245,11 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>flex_centered_mut` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>wrap_prm_mut` are no longer ``unsafe``.
 
+*Visualization*
+
+- :docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvGeom` now implements ``Default``,
+  which creates a tiny gray sphere..
+
 *Prelude*
 
 - The prelude now exports :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsBody`, and also

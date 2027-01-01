@@ -28,7 +28,7 @@ use bitflags::bitflags;
 use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFont, MjtFontScale, MjtGridPos};
 use crate::util::{optional_sparse_addr_range, LockUnpoison, ThreeWayMerge};
 use crate::vis_common::{
-    sync_geoms, flip_image_vertically, write_png, model_near_far, linearize_depth, depth_range, encode_depth
+    flip_image_vertically, write_png, model_near_far, linearize_depth, depth_range, encode_depth
 };
 use crate::wrappers::mj_auxiliary::{MjVisual, MjStatistic};
 use crate::winit_gl_base::{RenderBaseGlState, RenderBase};
@@ -1421,7 +1421,8 @@ impl Viewer {
             }
 
             // Draw geoms drawn through the user scene.
-            sync_geoms(user_scene, &mut self.scene)?;
+            #[expect(deprecated, reason = "viewer still uses the user scene")]
+            crate::vis_common::sync_geoms(user_scene, &mut self.scene)?;
         }
         self.scene.render(&self.rect_full, &self.context);
         Ok(())
