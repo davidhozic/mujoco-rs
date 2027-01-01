@@ -71,11 +71,21 @@ cargo +nightly run --example basic --target x86_64-unknown-linux-gnu --no-defaul
 > and readable traces, use `RelWithDebInfo` for the CMake build
 > (`-DCMAKE_BUILD_TYPE:STRING=RelWithDebInfo`) and add `-C debuginfo=1` to `RUSTFLAGS`.
 
-**IMPORTANT:** Always run the `examples/miri_test.rs` example with address sanitizer as well (in addition to other tests).
+**IMPORTANT:** Always run the `examples/testing/miri_test.rs` example with address sanitizer as well (in addition to other tests).
 
 > [!TIP]
 > **Why `--target x86_64-unknown-linux-gnu`?**
 > Cargo requires the target triple to be explicitly provided when using `-Zsanitizer=address`, even if compiling for the host system.
+
+## Memory and time limits
+
+ASan keeps freed memory, so a probe can use all RAM. Follow these limits for each probe:
+
+- Set `ASAN_OPTIONS=quarantine_size_mb=64`. Keep `max_malloc_fill_size` at 50000000 or less.
+- Limit the memory with `systemd-run --user --scope -q -p MemoryHigh=1200M <command>`. Do not use
+  `MemoryMax`: the system then kills the probe and shows a desktop message.
+- Set a time limit for each run: `timeout -k 5 20 <command>`. Use a longer limit only for a planned long run.
+- Run at most 6 probes at once. Use small models, and at most two `MjData` in one probe.
 
 ## Error Reporting
 If a memory violation occurs on either the C or Rust side (e.g., invalid reference casting, out-of-bounds array access, use-after-free), AddressSanitizer will intercept it and immediately dump a stack trace (`ERROR: AddressSanitizer: ...`) pinpointing exactly which line violated the memory rules.
@@ -93,7 +103,7 @@ Contents:
 
 - A header noting the toolchain (Clang/LLVM, nightly), the sanitizers enabled
   (`address,undefined`), and exactly which targets were run (the test suite, the
-  `examples/miri_test.rs` example, and any other examples).
+  `examples/testing/miri_test.rs` example, and any other examples).
 - A **run table**: `Run (test / example) | Features | Result (clean / error pill) | Notes`.
 - One **finding card** per sanitizer error: the error kind (`heap-buffer-overflow`,
   `use-after-free`, UBSan check, leak, etc.), the C-or-Rust side, the offending `file:line` from

@@ -2,7 +2,7 @@
 //!
 //! Demonstrates:
 //! - Enabling contact-point and contact-force visualisation on an
-//!   [`MjRenderer`] via [`MjRenderer::opts_mut`].
+//!   [`Renderer`] via [`Renderer::opts_mut`].
 //! - Reading the number of detected contacts from [`MjData::ncon`] and the
 //!   contact-force vector from [`MjData::contact_force`].
 //! - Saving rendered frames as PNG images for offline inspection.
@@ -18,12 +18,14 @@
 //! Rendered images are written to `./output_contact_forces/`.
 //!
 //! Based on the MuJoCo Python tutorial:
-//! <https://colab.research.google.com/github/google-deepmind/mujoco/blob/3.17.0/python/tutorial.ipynb>
+//! <https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/tutorial.ipynb>
 
 use std::fs;
 
+use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse, MjtVisFlag};
+use mujoco_rs::renderer::Renderer;
 use mujoco_rs::prelude::*;
-use mujoco_rs::renderer::MjRenderer;
+
 use env_logger::Env;
 
 // ---------------------------------------------------------------------------
@@ -92,7 +94,7 @@ fn main() {
 
     // Build an off-screen renderer at 1280x720.
     // Width/height 0 picks up the values from `<global offwidth/offheight>`.
-    let mut renderer = MjRenderer::builder()
+    let mut renderer = Renderer::builder()
         .width(0)
         .height(0)
         .rgb(true)

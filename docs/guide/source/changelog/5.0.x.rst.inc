@@ -161,7 +161,7 @@
 - Deprecated ``SpecItem::delete``
   due to it relying on **undefined behavior**.
   Users are expected to use
-  :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>delete_element`
+  ``MjSpec::delete_element``
   instead.
 - Deprecated |mjs_tendon|'s ``try_wrap_site``, ``try_wrap_geom``, ``try_wrap_joint``, and
   ``try_wrap_pulley`` --- their ``MjEditError::AllocationFailed`` arm is unreachable and an
@@ -185,7 +185,7 @@ New error types:
 
 New error variants in pre-existing enums:
 
-- :docs-rs:`~mujoco_rs::viewer::<enum>MjViewerError`: ``SignatureMismatch`` (model structure does
+- :docs-rs:`MjViewerError <mujoco_rs::viewer::<enum>ViewerError>`: ``SignatureMismatch`` (model structure does
   not match the viewer's passive model), ``IndexOutOfBounds { id, len }`` (asset ID out of range),
   ``ContextError(MjrContextError)`` (wraps a rendering-context error, e.g. from pixel read-back
   during screenshot capture).
@@ -226,13 +226,17 @@ New error variants in pre-existing enums:
 The Rust viewer now supports re-uploading textures, meshes, and heightfields to the GPU at
 runtime, mirroring the behaviour of MuJoCo's C++ Simulate viewer.
 
-- The singular methods :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_texture_from`,
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_mesh_from`, and
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_hfield_from` copy and mark one
+- The singular methods :docs-rs:`MjViewer::update_texture_from
+  <mujoco_rs::viewer::<struct>Viewer::<method>update_texture_from>`,
+  :docs-rs:`MjViewer::update_mesh_from <mujoco_rs::viewer::<struct>Viewer::<method>update_mesh_from>`, and
+  :docs-rs:`MjViewer::update_hfield_from
+  <mujoco_rs::viewer::<struct>Viewer::<method>update_hfield_from>` copy and mark one
   asset at a time. All methods return ``Result<(), MjViewerError>``.
-- The plural methods :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_textures_from`,
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_meshes_from`, and
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_hfields_from` copy and mark all
+- The plural methods :docs-rs:`MjViewer::update_textures_from
+  <mujoco_rs::viewer::<struct>Viewer::<method>update_textures_from>`,
+  :docs-rs:`MjViewer::update_meshes_from <mujoco_rs::viewer::<struct>Viewer::<method>update_meshes_from>`, and
+  :docs-rs:`MjViewer::update_hfields_from
+  <mujoco_rs::viewer::<struct>Viewer::<method>update_hfields_from>` copy and mark all
   assets of that type. All methods return ``Result<(), MjViewerError>``.
 - For multi-threaded programs the same singular and plural methods are available on the
   shared-state guard:
@@ -248,13 +252,17 @@ runtime, mirroring the behaviour of MuJoCo's C++ Simulate viewer.
 The Rust renderer now supports re-uploading textures, meshes, and heightfields to the GPU at
 runtime.
 
-- The singular methods :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>update_texture_from`,
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>update_mesh_from`, and
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>update_hfield_from` upload one
+- The singular methods :docs-rs:`MjRenderer::update_texture_from
+  <mujoco_rs::renderer::<struct>Renderer::<method>update_texture_from>`,
+  :docs-rs:`MjRenderer::update_mesh_from <mujoco_rs::renderer::<struct>Renderer::<method>update_mesh_from>`, and
+  :docs-rs:`MjRenderer::update_hfield_from
+  <mujoco_rs::renderer::<struct>Renderer::<method>update_hfield_from>` upload one
   asset immediately. All methods return ``Result<(), RendererError>``.
-- The plural methods :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>update_textures_from`,
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>update_meshes_from`, and
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>update_hfields_from` upload all
+- The plural methods :docs-rs:`MjRenderer::update_textures_from
+  <mujoco_rs::renderer::<struct>Renderer::<method>update_textures_from>`,
+  :docs-rs:`MjRenderer::update_meshes_from <mujoco_rs::renderer::<struct>Renderer::<method>update_meshes_from>`, and
+  :docs-rs:`MjRenderer::update_hfields_from
+  <mujoco_rs::renderer::<struct>Renderer::<method>update_hfields_from>` upload all
   assets of that type immediately. All methods return ``Result<(), RendererError>``.
 
 *Model-editing and utility API additions*
@@ -273,7 +281,7 @@ runtime.
     for named child lookup.
   - :docs-rs:`~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>id`
     for retrieving optional element IDs.
-  - :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>delete_element`
+  - ``delete_element``
     for deleting a spec element by its FFI pointer --- the sound replacement for the deprecated
     ``SpecItem::delete``.
 

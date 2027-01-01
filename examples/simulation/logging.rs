@@ -16,7 +16,13 @@
 //! MuJoCo join them in the same backend. Note that `log_error` ends the process, while
 //! `log::error!` returns.
 
+use mujoco_rs::wrappers::mj_logging::{
+    MjtLogLevel, MjtLogTopic, MjLogMessage, log_config, set_log_config, log_message, log_info,
+    log_warning,
+};
+use mujoco_rs::logging::set_log_handler;
 use mujoco_rs::prelude::*;
+
 use log::LevelFilter;
 
 /// A handler that receives the structured message, instead of the `log` backend.

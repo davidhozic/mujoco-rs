@@ -5,7 +5,7 @@
 //! [`MjData::swap_model`].
 //!
 //! Not all model parameters are safe to change at runtime.
-//! See [MuJoCo's docs](https://mujoco.readthedocs.io/en/3.17.0/programming/simulation.html#mjmodel-changes)
+//! See [MuJoCo's docs](https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes)
 //! for the full list.
 
 use mujoco_rs::prelude::*;
@@ -49,7 +49,8 @@ fn main() {
     // model_opt_mut: direct in-place mutation (requires M: ModelTypeMut).
     data.reset();
     let half_gravity = default_gravity / 2.0;
-    data.model_opt_mut().gravity[2] = half_gravity;
+    // SAFETY: the gravity has no requirements.
+    unsafe { data.model_opt_mut() }.gravity[2] = half_gravity;
     for _ in 0..STEPS {
         data.step();
     }
@@ -57,7 +58,8 @@ fn main() {
     log::info!("model_opt_mut z={z_mut:.4}  (gravity={half_gravity:.2})");
 
     // Restore gravity for the next method.
-    data.model_opt_mut().gravity[2] = default_gravity;
+    // SAFETY: the gravity has no requirements.
+    unsafe { data.model_opt_mut() }.gravity[2] = default_gravity;
     data.reset();
 
     // swap_model: swap in a modified model (works with any M).

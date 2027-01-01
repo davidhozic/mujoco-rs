@@ -5,7 +5,7 @@
 //! This example uses the viewer in single-threaded fashion.
 use std::time::Duration;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;
 
@@ -18,7 +18,7 @@ fn main() {
 
     let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("could not load the model");
     let mut data = MjData::new(&model);
-    let mut viewer = MjViewer::builder()
+    let mut viewer = Viewer::builder()
         .max_user_geoms(0)
         .build_passive(&model).unwrap();
 
@@ -106,8 +106,7 @@ const EXAMPLE_MODEL: &str = stringify! {
 
     <flexcomp name="mat" type="grid" count="13 13 1" spacing="0.1 0.1 0.1" pos="0 0 0.6"
               radius="0.015" mass="2" dim="2" rgba="0.15 0.25 0.6 1">
-      <edge damping="3"/>
-      <elasticity young="1e7" thickness="1e-2" elastic2d="stretch"/>
+      <elasticity young="1e7" thickness="1e-2" damping="0.01" elastic2d="stretch"/>
       <pin gridrange="0 0 12 0 0 12 12 12 0 0 0 12 12 0 12 12"/>
     </flexcomp>
 

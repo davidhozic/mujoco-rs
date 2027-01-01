@@ -19,12 +19,12 @@
 //! chaotic motion live.
 //!
 //! Based on the MuJoCo Python tutorial:
-//! <https://colab.research.google.com/github/google-deepmind/mujoco/blob/3.17.0/python/tutorial.ipynb>
+//! <https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/tutorial.ipynb>
 
 use std::time::Duration;
 
 use mujoco_rs::prelude::*;
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use env_logger::Env;
 
 // ---------------------------------------------------------------------------
@@ -171,7 +171,7 @@ fn main() {
     let mut data = MjData::new(&model);
     root_info.view_mut(&mut data).qvel[0] = ROOT_VEL;
 
-    let mut viewer = MjViewer::launch_passive(&model, 0)
+    let mut viewer = Viewer::launch_passive(&model, 0)
         .expect("could not launch the viewer");
 
     let mut step_count: usize = 0;

@@ -10,6 +10,8 @@
 //!
 //! # Example
 //! ```
+//! use mujoco_rs::wrappers::mj_logging::{MjLogMessage, log_warning};
+//! use mujoco_rs::logging::set_log_handler;
 //! use mujoco_rs::prelude::*;
 //!
 //! fn handler(message: &MjLogMessage) {
@@ -75,6 +77,9 @@ static LOGGING_HOOK_INSTALLED: Once = Once::new();
 /// No other thread may use MuJoCo while this call runs. Call it at the start of the program,
 /// before any thread that steps a simulation, loads a model, or emits a message.
 ///
+/// The handler must not call MuJoCo functions, due to the handler being possibly called
+/// upon MuJoCo emitting an error, after which any calls to MuJoCo functions may be undefined-behavior.
+///
 /// # Note
 /// <div class="warning">
 /// A message with level `mjLOG_ERROR` ends the process with exit code 1 after the handler returns,
@@ -82,8 +87,6 @@ static LOGGING_HOOK_INSTALLED: Once = Once::new();
 /// because the handler runs across an FFI boundary.
 ///
 /// The handler must be thread-safe.
-/// The handler must not call [`log_error`](crate::wrappers::mj_logging::log_error),
-/// as it would cause infinite recursion.
 /// </div>
 pub unsafe fn set_log_handler(handler: LoggingHandler) {
     // Release, and Acquire in the hook: no thread observes the hook without the handler behind it.
@@ -110,6 +113,9 @@ pub unsafe fn set_log_handler(handler: LoggingHandler) {
 /// # Safety
 /// No other thread may use MuJoCo while this call runs. Call it at the start of the program,
 /// before any thread that steps a simulation, loads a model, or emits a message.
+///
+/// The backend of the [`log`] crate must not call MuJoCo functions, due to the backend being possibly
+/// called upon MuJoCo emitting an error, after which any calls to MuJoCo functions may be undefined-behavior.
 ///
 /// # Notes
 /// A message with level [`MjtLogLevel::mjLOG_ERROR`] will exit the program with code 1.

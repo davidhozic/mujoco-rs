@@ -4,19 +4,19 @@ use std::sync::{Arc, Mutex};
 use egui_winit::egui;
 use egui::RichText;
 
-use crate::viewer::ui::widget_extras::{name_scalar_row, name_array_row};
-use crate::viewer::ui::{HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH};
+use crate::viewer::ui::widget_extras::{name_scalar_row, name_array_row, name_combo_row};
+use crate::viewer::ui::{HEADING_FONT, MAIN_FONT};
 use crate::mujoco_c::{mjNGROUP, mjMINIMP, mjMAXIMP, mjMINMU};
 use crate::wrappers::mj_model::{MjtDisableBit, MjtEnableBit};
+use crate::util::{LockUnpoison, ThreeWayMerge};
 use crate::viewer::ViewerSharedState;
-use crate::util::LockUnpoison;
 use crate::set_flag;
 
 use super::MODEL_SYNC_MESSAGE_TIMEOUT;
 
 const MODEL_OPT_SYNC_WARNING: &str = "[WARNING] Physics options not synced!";
 
-/// Maps integrator modes to their string representations
+/// Maps integrator modes to their string representations.
 const INTEGRATOR_MAP: [&str; 5] = [
     "Euler",
     "RK4",
@@ -25,27 +25,40 @@ const INTEGRATOR_MAP: [&str; 5] = [
     "discrete"
 ];
 
-/// Maps friction cone types to their string representations
+/// Maps friction cone types to their string representations.
 const CONE_MAP: [&str; 2] = [
     "Pyramidal",
     "Elliptic"
 ];
 
-/// Maps Jacobian types to their string representations
+/// Maps Jacobian types to their string representations.
 const JACOBIAN_MAP: [&str; 3] = [
     "Dense",
     "Sparse",
     "Auto"
 ];
 
-/// Maps solver algorithms to their string representations
+/// Maps solver algorithms to their string representations.
 const SOLVER_MAP: [&str; 3] = [
     "PGS",
     "CG",
     "Newton"
 ];
 
-/// Maps MuJoCo disable flag bits to their string representations
+/// Maps friction mixing rules to their string representations.
+const FRICMIX_MAP: [&str; 3] = [
+    "Max",
+    "Geometric",
+    "Min"
+];
+
+/// Maps solver parameter mixing rules to their string representations.
+const SOLMIX_MAP: [&str; 2] = [
+    "Average",
+    "Series"
+];
+
+/// Maps MuJoCo disable flag bits to their string representations.
 const DISABLE_FLAGS: &[(&str, MjtDisableBit)] = &[
     ("Constraint", MjtDisableBit::mjDSBL_CONSTRAINT),
     ("Equality", MjtDisableBit::mjDSBL_EQUALITY),
@@ -70,7 +83,7 @@ const DISABLE_FLAGS: &[(&str, MjtDisableBit)] = &[
 ];
 const _: () = assert!(DISABLE_FLAGS.len() == crate::mujoco_c::mjtDisableBit::mjNDISABLE as usize);
 
-/// Maps MuJoCo enable flag bits to their string representations
+/// Maps MuJoCo enable flag bits to their string representations.
 const ENABLE_FLAGS: &[(&str, MjtEnableBit)] = &[
     ("Override", MjtEnableBit::mjENBL_OVERRIDE),
     ("Energy", MjtEnableBit::mjENBL_ENERGY),
@@ -78,7 +91,9 @@ const ENABLE_FLAGS: &[(&str, MjtEnableBit)] = &[
     ("Inverse Discrete", MjtEnableBit::mjENBL_INVDISCRETE),
     ("Sleep", MjtEnableBit::mjENBL_SLEEP),
     ("DiagExact", MjtEnableBit::mjENBL_DIAGEXACT),
-    ("IPC", MjtEnableBit::mjENBL_IPC)
+    ("IPC", MjtEnableBit::mjENBL_IPC),
+    ("Speculative", MjtEnableBit::mjENBL_SPECULATIVE),
+    ("Primal Noslip", MjtEnableBit::mjENBL_PRIMALNOSLIP)
 ];
 const _: () = assert!(ENABLE_FLAGS.len() == crate::mujoco_c::mjtEnableBit::mjNENABLE as usize);
 
@@ -94,69 +109,19 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
                 state.data_passive.model().opt().clone(),
             )
         };
+        let mut options_old = options.clone();
         if !opt_is_editable {
             ui.colored_label(egui::Color32::YELLOW, MODEL_OPT_SYNC_WARNING);
         }
 
         // Physics solver and method selectors (top level)
         egui::Grid::new("physics_enum_grid").num_columns(2).show(ui, |ui| {
-            ui.label(RichText::new("Integrator").font(MAIN_FONT));
-            let combo_width = ui.available_width().min(MAX_SPAN_WIDTH);
-
-            let current_integrator = INTEGRATOR_MAP.get(options.integrator as usize).copied().unwrap_or("Unknown");
-            let mut integrator_idx = options.integrator as usize;
-            egui::ComboBox::from_id_salt("integrator_combo")
-                .selected_text(current_integrator)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, integrator_name) in INTEGRATOR_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut integrator_idx, i, *integrator_name);
-                    }
-                });
-            options.integrator = integrator_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Cone").font(MAIN_FONT));
-            let current_cone = CONE_MAP.get(options.cone as usize).copied().unwrap_or("Unknown");
-            let mut cone_idx = options.cone as usize;
-            egui::ComboBox::from_id_salt("cone_combo")
-                .selected_text(current_cone)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, cone_name) in CONE_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut cone_idx, i, *cone_name);
-                    }
-                });
-            options.cone = cone_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Jacobian").font(MAIN_FONT));
-            let current_jacobian = JACOBIAN_MAP.get(options.jacobian as usize).copied().unwrap_or("Unknown");
-            let mut jacobian_idx = options.jacobian as usize;
-            egui::ComboBox::from_id_salt("jacobian_combo")
-                .selected_text(current_jacobian)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, jacobian_name) in JACOBIAN_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut jacobian_idx, i, *jacobian_name);
-                    }
-                });
-            options.jacobian = jacobian_idx as i32;
-            ui.end_row();
-
-            ui.label(RichText::new("Solver").font(MAIN_FONT));
-            let current_solver = SOLVER_MAP.get(options.solver as usize).copied().unwrap_or("Unknown");
-            let mut solver_idx = options.solver as usize;
-            egui::ComboBox::from_id_salt("solver_combo")
-                .selected_text(current_solver)
-                .width(combo_width)
-                .show_ui(ui, |ui| {
-                    for (i, solver_name) in SOLVER_MAP.iter().enumerate() {
-                        ui.selectable_value(&mut solver_idx, i, *solver_name);
-                    }
-                });
-            options.solver = solver_idx as i32;
-            ui.end_row();
+            name_combo_row(ui, "Integrator",   "integrator_combo", &mut options.integrator, &INTEGRATOR_MAP);
+            name_combo_row(ui, "Cone",         "cone_combo",       &mut options.cone,       &CONE_MAP);
+            name_combo_row(ui, "Jacobian",     "jacobian_combo",   &mut options.jacobian,   &JACOBIAN_MAP);
+            name_combo_row(ui, "Solver",       "solver_combo",     &mut options.solver,     &SOLVER_MAP);
+            name_combo_row(ui, "Friction mix", "fricmix_combo",    &mut options.fricmix,    &FRICMIX_MAP);
+            name_combo_row(ui, "Solver mix",   "solmix_combo",     &mut options.solmix,     &SOLMIX_MAP);
         });
 
         ui.collapsing(RichText::new("Algorithm parameters").font(MAIN_FONT), |ui| {
@@ -177,8 +142,7 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
                     ui, "Sleep Tol", &mut options.sleep_tolerance, 1e-8,
                     0.0..=f64::INFINITY
                 );
-                name_scalar_row(ui, "SDF Iter", &mut options.sdf_iterations, 1.0, 1..=i32::MAX);
-                name_scalar_row(ui, "SDF Init", &mut options.sdf_initpoints, 1.0, 0..=i32::MAX);
+                name_scalar_row(ui, "SDF Iter", &mut options.sdf_iterations, 1.0, 0..=3);
             });
         });
 
@@ -248,6 +212,12 @@ pub fn show(ui: &mut egui::Ui, shared_viewer_state: &Arc<Mutex<ViewerSharedState
         if lock.model_reloaded {
             return;
         }
-        *lock.data_passive.model_opt_mut() = options;
+
+        // Perform three-way merge with the purpose of only copying fields that changed since last lock,
+        // instead of everything. Doing otherwise would erase any changes made to `data_passive` (e.g., external sync)
+        // while the viewer is processing UI components.
+        // After `cone` changes from elliptic to pyramidal, `mj_contactForce` can read past the contact's
+        // old forces until recomputed results are synced. This is a MuJoCo bug.
+        ThreeWayMerge::merge(unsafe { lock.data_passive.model_opt_mut() }, &mut options, &mut options_old);
     });
 }

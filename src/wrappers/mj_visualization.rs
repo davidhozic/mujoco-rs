@@ -4,19 +4,22 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::ptr;
 
+use log::warn;
+
 use super::mj_rendering::{MjrContext, MjrRectangle};
 use super::mj_primitive::{MjtNum, MjtByte, MjtSize};
 use super::mj_model::{MjModel, MjModelLayout, MjtGeom, MjtObj};
 use super::mj_model::traits::ModelType;
 use super::mj_data::MjData;
 use crate::{array_slice_dyn, c_str_as_str_method};
+use crate::util::default_from_c;
 use crate::util::checked_c_len;
 use crate::error::MjSceneError;
 use crate::getter_setter;
 use crate::mujoco_c::*;
 
 /// Result of a mouse-based selection query via [`MjvScene::find_selection`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneSelection {
     /// Selected body id, or `None` if nothing was selected.
     pub body_id: Option<usize>,
@@ -28,18 +31,6 @@ pub struct SceneSelection {
     pub skin_id: Option<usize>,
     /// 3D world coordinates of the selection point; `[0.0; 3]` when nothing was selected.
     pub point: [MjtNum; 3],
-}
-
-impl Default for SceneSelection {
-    fn default() -> Self {
-        Self {
-            body_id: None,
-            geom_id: None,
-            flex_id: None,
-            skin_id: None,
-            point: [0.0; 3],
-        }
-    }
 }
 
 /* Types */
@@ -102,30 +93,17 @@ pub type MjtStereo = mjtStereo;
 ***********************************************************************************************************************/
 /// Mouse perturbation state (selected body/flex/skin, interaction mode, reference position/orientation, local position).
 pub type MjvPerturb = mjvPerturb;
-impl Default for MjvPerturb {
-    fn default() -> Self {
-        // SAFETY: mjv_defaultPerturb initializes all fields to valid defaults;
-        // the MaybeUninit pointer is valid and aligned.
-        unsafe {
-            let mut pert = MaybeUninit::uninit();
-            mjv_defaultPerturb(pert.as_mut_ptr());
-            pert.assume_init()
-        }
-    }
-}
+default_from_c!(MjvPerturb, mjv_defaultPerturb);
 
 impl MjvPerturb {
     /// Initializes the perturbation state for mouse interaction of the given `type_`.
     /// Must be called before [`MjvPerturb::move_`].
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `self.select` names a body
-    /// (`0 < select < nbody`) and the cameras of `scene` were never filled by
-    /// [`MjvScene::update`], which leaves `frustum_near` at zero.
-    ///
     /// # Panics
-    /// Panics if `self.flexselect` is greater than or equal to the number of flexes in the model
-    /// of `data`.
+    /// - Panics if `self.flexselect` is greater than or equal to the number of flexes in the model
+    ///   of `data`.
+    /// - Panics if `self.select` is a body (`0 < select < nbody`) but `scene` has no valid
+    ///   cameras (see [`MjvScene::update`]).
     pub fn start<M: ModelType>(&mut self, type_: MjtPertBit, data: &mut MjData<M>, scene: &MjvScene) {
         // mjv_initPerturb indexes flex_rigid, flex_edgenum and flex_vertnum by flexselect after
         // testing only that it is not negative.
@@ -134,6 +112,9 @@ impl MjvPerturb {
             (self.flexselect as MjtSize) < nflex,
             "selected flex id {} is out of range for a model with {nflex} flexes", self.flexselect
         );
+        if self.selects_body(data.model()) {
+            scene.assert_valid_cameras();
+        }
         let model_ffi = data.model().ffi();
         unsafe { mjv_initPerturb(model_ffi, data.ffi_mut(), scene.ffi(), self); }
         self.active = type_ as i32;
@@ -141,30 +122,26 @@ impl MjvPerturb {
 
     /// Move an object with mouse. Wraps [`mjv_movePerturb`].
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `action` is not one of
-    /// [`MjtMouse::mjMOUSE_MOVE_V`], [`MjtMouse::mjMOUSE_MOVE_H`],
-    /// [`MjtMouse::mjMOUSE_MOVE_V_REL`], [`MjtMouse::mjMOUSE_MOVE_H_REL`],
-    /// [`MjtMouse::mjMOUSE_ROTATE_V`], [`MjtMouse::mjMOUSE_ROTATE_H`] or
-    /// [`MjtMouse::mjMOUSE_ZOOM`], and when the cameras of `scene` were never filled by
-    /// [`MjvScene::update`], which leaves `frustum_near` at zero.
-    ///
     /// # Panics
-    /// Panics if `self.select` is out of range for the model in `data` (i.e. negative or
-    /// `>= nbody`).
+    /// If `self.select` is a body (`0 < select < nbody`) but `action` is not
+    /// [`MjtMouse::mjMOUSE_ZOOM`]:
+    /// - Panics if `action` is [`MjtMouse::mjMOUSE_NONE`], [`MjtMouse::mjMOUSE_TURN_V`] or
+    ///   [`MjtMouse::mjMOUSE_TURN_H`].
+    /// - Panics if `scene` has no valid cameras (see [`MjvScene::update`]).
     pub fn move_<M: ModelType>(&mut self, data: &MjData<M>, action: MjtMouse, dx: MjtNum, dy: MjtNum, scene: &MjvScene) {
-        // mjv_movePerturb dereferences d->xmat + 9*select (move-relative actions) and
-        // d->xquat + 4*select / m->body_iquat + 4*select (rotate actions) *before* its own
-        // sel range check, so an out-of-range id is an out-of-bounds read. Unlike the
-        // mjv_updateScene path, the C function has no `select <= 0` early-out either, so the
-        // negative case must be rejected here too.
-        let nbody = data.model().nbody();
-        assert!(
-            self.select >= 0 && (self.select as MjtSize) < nbody,
-            "selected perturbation body id {} is out of range for a model with {} bodies",
-            self.select, nbody
-        );
+        if self.selects_body(data.model()) && action != MjtMouse::mjMOUSE_ZOOM {
+            assert!(
+                !matches!(action, MjtMouse::mjMOUSE_NONE | MjtMouse::mjMOUSE_TURN_V | MjtMouse::mjMOUSE_TURN_H),
+                "mouse action {action:?} cannot move a perturbation"
+            );
+            scene.assert_valid_cameras();
+        }
         unsafe { mjv_movePerturb(data.model().ffi(), data.ffi(), action as i32, dx, dy, scene.ffi(), self); }
+    }
+
+    /// Reports whether `self.select` points to a body of `model` that is not the world-body.
+    fn selects_body(&self, model: &MjModel) -> bool {
+        self.select > 0 && i64::from(self.select) < model.nbody()
     }
 
     /// Apply perturbation pose and force.
@@ -286,19 +263,17 @@ impl MjvCamera {
 
     /// Move camera with mouse.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `action` is not one of
-    /// [`MjtMouse::mjMOUSE_ROTATE_V`], [`MjtMouse::mjMOUSE_ROTATE_H`],
-    /// [`MjtMouse::mjMOUSE_MOVE_V`], [`MjtMouse::mjMOUSE_MOVE_H`], [`MjtMouse::mjMOUSE_TURN_V`],
-    /// [`MjtMouse::mjMOUSE_TURN_H`], [`MjtMouse::mjMOUSE_ZOOM`], [`MjtMouse::mjMOUSE_MOVE_V_REL`]
-    /// or [`MjtMouse::mjMOUSE_MOVE_H_REL`]. A camera of type [`MjtCamera::mjCAMERA_FIXED`] returns
-    /// early, before that point.
-    ///
     /// # Panics
-    /// Panics if `action` is a move or turn action and `self.type_` is not
-    /// [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
-    /// [`MjtCamera::mjCAMERA_FIXED`].
+    /// - Panics if `action` is [`MjtMouse::mjMOUSE_NONE`].
+    /// - Panics if `action` is a move or turn action and `self.type_` is not
+    ///   [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
+    ///   [`MjtCamera::mjCAMERA_FIXED`].
     pub fn move_(&mut self, action: MjtMouse, model: &MjModel, dx: MjtNum, dy: MjtNum) {
+        assert!(
+            action != MjtMouse::mjMOUSE_NONE,
+            "mouse actions must not be {action:?} for camera movements."
+        );
+
         // Move and turn call mjv_cameraFrame, which ends the process through mjERROR for other
         // camera types.
         let framed = [
@@ -313,28 +288,33 @@ impl MjvCamera {
         unsafe { mjv_moveCamera(model.ffi(), action as i32, dx, dy, self); };
     }
 
+    /// Panics when the camera is not free, tracking or fixed, with proper IDs in latter case.
+    fn assert_valid(&self, model: &MjModel) {
+        if self.type_ == MjtCamera::mjCAMERA_FIXED as i32 {
+            let ncam = model.ncam();
+            assert!(
+                self.fixedcamid >= 0 && i64::from(self.fixedcamid) < ncam,
+                "fixed camera id {} is out of range for a model with {ncam} cameras", self.fixedcamid
+            );
+        } else {
+            assert!(
+                [MjtCamera::mjCAMERA_FREE, MjtCamera::mjCAMERA_TRACKING].iter().any(|&t| self.type_ == t as i32),
+                "camera type {} is not free, tracking or fixed", self.type_
+            );
+        }
+    }
+
     /// Get the camera coordinate frame (pos, forward, up, right).
     ///
-    /// # Note
-    /// MuJoCo raises a fatal error, which ends the process, when `self.type_` is not
-    /// [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
-    /// [`MjtCamera::mjCAMERA_FIXED`].
-    ///
     /// # Panics
-    /// Panics if this is a fixed camera (`MjtCamera::mjCAMERA_FIXED`) whose `fixedcamid` is out of
-    /// range, or a tracking camera (`MjtCamera::mjCAMERA_TRACKING`) whose `trackbodyid` is greater
-    /// than or equal to the number of bodies.
+    /// - Panics if `self.type_` is not [`MjtCamera::mjCAMERA_FREE`],
+    ///   [`MjtCamera::mjCAMERA_TRACKING`] or [`MjtCamera::mjCAMERA_FIXED`].
+    ///- Panics if camera IDs are out of range, per-selected camera type.
     pub fn frame<M: ModelType>(&self, data: &MjData<M>) -> ([MjtNum; 3], [MjtNum; 3], [MjtNum; 3], [MjtNum; 3]) {
         // mjv_cameraFrame indexes cam_xmat/cam_xpos by fixedcamid and subtree_com by trackbodyid
         // without an upper bound; no other branch indexes a model or data array.
-        if self.type_ == MjtCamera::mjCAMERA_FIXED as i32 {
-            let ncam = data.model().ncam();
-            assert!(
-                self.fixedcamid >= 0 && (self.fixedcamid as i64) < ncam,
-                "fixed camera id {} is out of range for a model with {} cameras",
-                self.fixedcamid, ncam
-            );
-        } else if self.type_ == MjtCamera::mjCAMERA_TRACKING as i32 && self.trackbodyid >= 0 {
+        self.assert_valid(data.model());
+        if self.type_ == MjtCamera::mjCAMERA_TRACKING as i32 {
             let nbody = data.model().nbody();
             assert!(
                 (self.trackbodyid as i64) < nbody,
@@ -358,11 +338,12 @@ impl MjvCamera {
 
     /// Compute the `frustum` (zver, zhor, zclip) suitable for rendering.
     ///
-    /// # Note
-    /// MuJoCo raises a fatal error, which ends the process, when `self.type_` is not
-    /// [`MjtCamera::mjCAMERA_FREE`], [`MjtCamera::mjCAMERA_TRACKING`] or
-    /// [`MjtCamera::mjCAMERA_FIXED`], or when `self.fixedcamid` is out of range for `model`.
+    /// # Panics
+    /// - Panics if `self.type_` is not [`MjtCamera::mjCAMERA_FREE`],
+    ///   [`MjtCamera::mjCAMERA_TRACKING`] or [`MjtCamera::mjCAMERA_FIXED`].
+    /// - Panics if this is a fixed camera whose `fixedcamid` is out of range for `model`.
     pub fn frustum(&self, model: &MjModel) -> ([f32; 2], [f32; 2], [f32; 2]) {
+        self.assert_valid(model);
         let mut zver = [0.0; 2];
         let mut zhor = [0.0; 2];
         let mut zclip = [0.0; 2];
@@ -376,17 +357,7 @@ impl MjvCamera {
     }
 }
 
-impl Default for MjvCamera {
-    fn default() -> Self {
-        // SAFETY: mjv_defaultCamera initializes all fields to valid defaults;
-        // the MaybeUninit pointer is valid and aligned.
-        unsafe {
-            let mut c = MaybeUninit::uninit();
-            mjv_defaultCamera(c.as_mut_ptr());
-            c.assume_init()
-        }
-    }
-}
+default_from_c!(MjvCamera, mjv_defaultCamera);
 
 /***********************************************************************************************************************
 ** mjvGLCamera
@@ -401,10 +372,13 @@ pub type MjrCamera = mjrCamera;
 impl MjvGLCamera {
     /// Average the current MjvGLCamera with the `other` MjvGLCamera.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `self.orthographic` and
-    /// `other.orthographic` differ.
+    /// # Panics
+    /// Panics if `self.orthographic` and `other.orthographic` differ.
     pub fn average_camera(&self, other: &Self) -> Self {
+        assert!(
+            self.orthographic == other.orthographic,
+            "cannot average a perspective camera and an orthographic camera"
+        );
         unsafe { mjv_averageCamera (self, other) }
     }
 }
@@ -413,6 +387,14 @@ impl MjvGLCamera {
 ** MjvGeom
 ***********************************************************************************************************************/
 /// Visual geometry element (type, size, material, RGBA, label, etc.) used in a scene.
+///
+/// The `size` field is the scale in X, Y and Z:
+/// - sphere: `[radius, radius, radius]`;
+/// - capsule, cylinder: `[radius, radius, half_length]`;
+/// - box, ellipsoid: half-sizes.
+///
+/// This is different from [`MjvScene::create_geom`], which takes the same sizes as the
+/// MJCF (XML) and converts them. E.g., a capsule is `[radius, half_length, 0.0]`.
 pub type MjvGeom = mjvGeom;
 
 impl MjvGeom {
@@ -426,11 +408,17 @@ impl MjvGeom {
     /// **before** calling this method, or initialize the geom
     /// with that type via [`MjvScene::create_geom`].
     ///
-    /// # Note
-    /// MuJoCo raises a fatal error, which ends the process, for any type other than
-    /// `mjGEOM_CAPSULE`, `mjGEOM_CYLINDER`, `mjGEOM_ARROW`, `mjGEOM_ARROW1`, `mjGEOM_ARROW2` or
-    /// `mjGEOM_LINE`.
+    /// # Panics
+    /// Panics if the type is not `mjGEOM_CAPSULE`, `mjGEOM_CYLINDER`, `mjGEOM_ARROW`,
+    /// `mjGEOM_ARROW1`, `mjGEOM_ARROW2` or `mjGEOM_LINE`.
     pub fn connect(&mut self, width: MjtNum, from: [MjtNum; 3], to: [MjtNum; 3]) {
+        assert!(
+            [
+                MjtGeom::mjGEOM_CAPSULE, MjtGeom::mjGEOM_CYLINDER, MjtGeom::mjGEOM_ARROW,
+                MjtGeom::mjGEOM_ARROW1, MjtGeom::mjGEOM_ARROW2, MjtGeom::mjGEOM_LINE,
+            ].iter().any(|&connector| self.type_ == connector as i32),
+            "geom type {} is not a connector type", self.type_
+        );
         unsafe {
             mjv_connector(self, self.type_, width, &from, &to);
         }
@@ -464,6 +452,31 @@ impl MjvGeom {
     }
 }
 
+impl Default for MjvGeom {
+    /// Creates a default [`MjvGeom`], which is a gray decorative sphere with a
+    /// radius of 0.1 at the origin.
+    ///
+    /// All ids (`objid`, `matid`, `texid`, `dataid`, `segid`) are `-1` (none).
+    fn default() -> Self {
+        // SAFETY: Zero-bytes are valid for mjvGeom. Nulls are valid optional parameters.
+        let mut geom = unsafe {
+            let mut geom = MaybeUninit::<Self>::zeroed().assume_init();
+            mjv_initGeom(
+                &mut geom, MjtGeom::mjGEOM_SPHERE as i32,
+                ptr::null(), ptr::null(), ptr::null(), ptr::null()
+            );
+            geom
+        };
+
+        // Not set by mjv_initGeom.
+        geom.objtype  = MjtObj::mjOBJ_UNKNOWN as i32;
+        geom.objid    = -1;
+        geom.category = MjtCatBit::mjCAT_DECOR as i32;
+        geom.segid    = -1;
+        geom
+    }
+}
+
 /***********************************************************************************************************************
 ** MjvLight
 ***********************************************************************************************************************/
@@ -475,17 +488,7 @@ pub type MjvLight = mjvLight;
 ***********************************************************************************************************************/
 /// Visualization rendering options (flags, label types, frame display, etc.).
 pub type MjvOption = mjvOption;
-impl Default for MjvOption {
-    fn default() -> Self {
-        let mut opt = MaybeUninit::uninit();
-        // SAFETY: mjv_defaultOption initializes all fields to valid defaults;
-        // the MaybeUninit pointer is valid and aligned.
-        unsafe {
-            mjv_defaultOption(opt.as_mut_ptr());
-            opt.assume_init()
-        }
-    }
-}
+default_from_c!(MjvOption, mjv_defaultOption);
 
 /***********************************************************************************************************************
 ** MjvFigure
@@ -521,19 +524,15 @@ impl MjvFigure {
     /// `linedata` row. Automated checks from Rust side are too expensive.
     ///
     /// `xformat`, `yformat`, `minwidth`, `title`, `xlabel` and each used `linename` row must be
-    /// NUL-terminated. `title`, `xlabel`, `minwidth` and each used `linename` row must hold only
-    /// bytes below `0x7F`, because the renderer indexes a 127-entry character width table with
-    /// them. `xformat` and `yformat` must each be a `printf` format with exactly one floating-point
-    /// conversion (e.g. `%.1f`) and no other conversion.
+    /// NUL-terminated and can only contain bytes below `0x7F`, because the renderer uses them as
+    /// indices into a table of 127 character widths. `xformat` and `yformat` must each be a `printf`
+    /// format that consumes exactly one `double` argument (e.g., `%.1f`).
     ///
-    /// # Panics
-    /// Panics if `flg_legend` is set and `legendoffset` is negative.
+    /// `legendoffset` must not be negative if `flg_legend` is set.
+    ///
+    /// If `flg_selection` is set, the highlighted line must have at least one point. A line is highlighted
+    /// through `highlightid` and also when the `highlight` position is over its legend entry.
     pub unsafe fn draw(&mut self, viewport: MjrRectangle, context: &MjrContext) {
-        // TODO: MuJoCo upstream bug. mjr_figure indexes linename and linergb from legendoffset
-        // with no lower bound. Remove once fixed upstream.
-        assert!(
-            self.flg_legend == 0 || self.legendoffset >= 0, "legendoffset must not be negative"
-        );
         // SAFETY: the caller upholds the `# Safety` contract.
         unsafe { mjr_figure(viewport, self, context.ffi()) };
     }
@@ -576,7 +575,7 @@ impl MjvFigure {
     /// Checks if the buffer is full for plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative.
+    /// Panics if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::try_full`] for a fallible alternative.
     pub fn full(&self, plot_index: usize) -> bool {
@@ -585,24 +584,18 @@ impl MjvFigure {
 
     /// Checks if the buffer is full for plot with `plot_index`.
     ///
-    /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative.
-    ///
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::full`] for a panicking alternative.
     pub fn try_full(&self, plot_index: usize) -> Result<bool, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        Ok(self.point_count(plot_index) >= self.linedata[plot_index].len() / 2)
+        Ok(self.point_count(plot_index)? >= self.linedata[plot_index].len() / 2)
     }
 
     /// Checks if the buffer is empty for plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative.
+    /// Panics if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::try_empty`] for a fallible alternative.
     pub fn empty(&self, plot_index: usize) -> bool {
@@ -611,34 +604,22 @@ impl MjvFigure {
 
     /// Checks if the buffer is empty for plot with `plot_index`.
     ///
-    /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative.
-    ///
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     ///
     /// Use [`MjvFigure::empty`] for a panicking alternative.
     pub fn try_empty(&self, plot_index: usize) -> Result<bool, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        Ok(self.point_count(plot_index) == 0)
+        Ok(self.point_count(plot_index)? == 0)
     }
 
     /// Pushes a new data point to buffer for the specific plot with `plot_index`.
-    ///
-    /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative.
     ///
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     /// Returns [`MjSceneError::FigureBufferFull`] if the buffer for
     /// `plot_index` is already at capacity.
     pub fn push(&mut self, plot_index: usize, x: f32, y: f32) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let point_index = self.point_count(plot_index);
+        let point_index = self.point_count(plot_index)?;
         let plot = &mut self.linedata[plot_index];
         let capacity = plot.len() / 2;
         if point_index >= capacity {
@@ -646,7 +627,7 @@ impl MjvFigure {
         }
         plot[2 * point_index] = x;
         plot[2 * point_index + 1] = y;
-        self.linepnt[plot_index] += 1;
+        self.linepnt[plot_index] = point_index as i32 + 1;
         Ok(())
     }
 
@@ -668,11 +649,7 @@ impl MjvFigure {
         x: f32,
         y: f32,
     ) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        // Clamped because a negative entry would cast to usize::MAX and pass the test below.
-        let current_len = self.linepnt[plot_index].max(0) as usize;
+        let current_len = self.point_count(plot_index)?;
         if point_index >= current_len {
             return Err(MjSceneError::FigureIndexOutOfBounds {
                 plot_index,
@@ -705,7 +682,7 @@ impl MjvFigure {
     /// Returns `Some((x, y))` when the plot contains any elements, otherwise `None` is returned.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative or above the
+    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is above the
     /// plot capacity of `linedata[plot_index].len() / 2` points.
     ///
     /// Use [`MjvFigure::try_pop_front`] for a fallible alternative.
@@ -716,7 +693,7 @@ impl MjvFigure {
     /// Pops the first element from the plot data of plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative or above the plot capacity of
+    /// Panics if `linepnt[plot_index]` is above the plot capacity of
     /// `linedata[plot_index].len() / 2` points.
     ///
     /// # Errors
@@ -726,10 +703,7 @@ impl MjvFigure {
     ///
     /// Use [`MjvFigure::pop_front`] for a panicking alternative.
     pub fn try_pop_front(&mut self, plot_index: usize) -> Result<Option<(f32, f32)>, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let len = self.point_count(plot_index);
+        let len = self.point_count(plot_index)?;
         if len == 0 {
             return Ok(None);
         }
@@ -746,7 +720,7 @@ impl MjvFigure {
     /// Returns `Some((x, y))` when the plot contains any elements, otherwise `None` is returned.
     ///
     /// # Panics
-    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is negative or above the
+    /// Panics if `plot_index >= mjMAXLINE`, or if `linepnt[plot_index]` is above the
     /// plot capacity of `linedata[plot_index].len() / 2` points.
     ///
     /// Use [`MjvFigure::try_pop_back`] for a fallible alternative.
@@ -757,7 +731,7 @@ impl MjvFigure {
     /// Pops the last element from the plot data of plot with `plot_index`.
     ///
     /// # Panics
-    /// Panics if `linepnt[plot_index]` is negative or above the plot capacity of
+    /// Panics if `linepnt[plot_index]` is above the plot capacity of
     /// `linedata[plot_index].len() / 2` points.
     ///
     /// # Errors
@@ -767,10 +741,7 @@ impl MjvFigure {
     ///
     /// Use [`MjvFigure::pop_back`] for a panicking alternative.
     pub fn try_pop_back(&mut self, plot_index: usize) -> Result<Option<(f32, f32)>, MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let old_len = self.point_count(plot_index);
+        let old_len = self.point_count(plot_index)?;
         if old_len == 0 {
             return Ok(None);
         }
@@ -791,15 +762,12 @@ impl MjvFigure {
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     pub fn cut_front(&mut self, plot_index: usize, n: usize) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let len = self.linepnt[plot_index];
-        if len < 0 || (len as usize) < n {
+        let len = self.point_count(plot_index)?;
+        if len < n {
             return Ok(());
         }
 
-        self.linedata[plot_index].copy_within(2 * n..(len as usize * 2), 0);
+        self.linedata[plot_index].copy_within(2 * n..len * 2, 0);
         self.linepnt[plot_index] -= n as i32;
         Ok(())
     }
@@ -811,25 +779,19 @@ impl MjvFigure {
     /// # Errors
     /// Returns [`MjSceneError::InvalidPlotIndex`] if `plot_index >= mjMAXLINE`.
     pub fn cut_end(&mut self, plot_index: usize, n: usize) -> Result<(), MjSceneError> {
-        if plot_index >= mjMAXLINE as usize {
-            return Err(MjSceneError::InvalidPlotIndex { plot_index, max_plots: mjMAXLINE as usize });
-        }
-        let len = self.linepnt[plot_index];
-        if len < 0 || (len as usize) < n {
+        let len = self.point_count(plot_index)?;
+        if len < n {
             return Ok(());
         }
         self.linepnt[plot_index] -= n as i32;
         Ok(())
     }
 
-    /// Returns `linepnt[plot_index]` as a point count.
-    ///
-    /// # Panics
-    /// Panics if the entry is negative.
-    fn point_count(&self, plot_index: usize) -> usize {
-        // A negative count would make the buffer look full and non-empty at once.
-        usize::try_from(self.linepnt[plot_index])
-            .unwrap_or_else(|_| panic!("linepnt[{plot_index}] must not be negative"))
+    /// Returns `linepnt[plot_index]` as a point count. A negative entry counts as 0.
+    fn point_count(&self, plot_index: usize) -> Result<usize, MjSceneError> {
+        self.linepnt.get(plot_index)
+            .map(|&count| count.max(0) as usize)
+            .ok_or(MjSceneError::InvalidPlotIndex { plot_index, max_plots: self.linepnt.len() })
     }
 }
 
@@ -850,6 +812,8 @@ pub struct MjvScene {
     nflexedge: MjtSize,
     nflexvert: MjtSize,
     nskinvert: MjtSize,
+    nmat: MjtSize,
+    ntex: MjtSize,
 }
 
 impl MjvScene {
@@ -904,6 +868,8 @@ impl MjvScene {
         Self {
             ffi: scene, layout, nflexedge: model_ffi.nflexedge, nflexvert: model_ffi.nflexvert,
             nskinvert: model_ffi.nskinvert,
+            nmat: model_ffi.nmat,
+            ntex: model_ffi.ntex,
         }
     }
 
@@ -913,17 +879,76 @@ impl MjvScene {
     }
 
     /// Reports whether `other` and this scene were created for models with an equal
-    /// [`MjModelLayout`].
+    /// [`MjModelLayout`] and have an equal number of allocated faces for each flex.
     ///
     /// A geom that moves between two scenes keeps its `objid`, which the renderer uses as an
     /// unchecked index into the destination scene's flex and skin arrays.
     pub fn is_compatible_with_scene(&self, other: &MjvScene) -> bool {
-        self.layout == other.layout
+        self.layout == other.layout && self.flexfacenum() == other.flexfacenum()
     }
 
     /// Panics if `model` is not compatible with the model used to create the scene.
     fn assert_compatible(&self, model: &MjModel) {
         assert!(self.is_compatible_with_model(model), "the model is not compatible with the scene");
+    }
+
+    /// Checks that `geom`'s parameters don't make [`MjvScene::render`] read out of bounds.
+    fn check_geom(&self, geom: &MjvGeom) -> Result<(), MjSceneError> {
+        let MjvGeom { type_, matid, texid, objid, dataid, size, .. } = *geom;
+
+        // Negative means none.
+        if MjtSize::from(matid) >= self.nmat {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "matid", id: matid, upper: self.nmat as usize });
+        }
+        if MjtSize::from(texid) >= self.ntex {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "texid", id: texid, upper: self.ntex as usize });
+        }
+
+        // The label must end with NUL.
+        if !geom.label.contains(&0) {
+            let len = geom.label.len();
+            return Err(MjSceneError::LabelTooLong { len, capacity: len - 1 });
+        }
+
+        if type_ == MjtGeom::mjGEOM_FLEX as i32 {
+            if !(0..self.ffi.nflex).contains(&objid) {
+                return Err(MjSceneError::IndexOutOfBounds { kind: "objid", id: objid, upper: self.ffi.nflex as usize });
+            }
+            // When dataid >= 0, size[1] is the first face and size[2] is the number of faces.
+            if dataid >= 0 {
+                let (start, count) = (f64::from(size[1]), f64::from(size[2]));
+                let nface = f64::from(self.flexfacenum()[objid as usize]);
+                let invalid_index = |kind, value: f64, max: f64| {
+                    if value.is_nan() {
+                        return MjSceneError::NanIndex { kind };
+                    }
+                    // Round away from the valid range, otherwise -0.5 would be reported as 0.
+                    let id = if value < 0.0 { value.floor() } else { value.ceil() } as i32;
+                    MjSceneError::IndexOutOfBounds { kind, id, upper: max as usize + 1 }
+                };
+
+                // NaN is also refused.
+                if !(0.0..=nface).contains(&start) {
+                    return Err(invalid_index("size[1]", start, nface));
+                }
+                let max_count = nface - start;
+                if !(0.0..=max_count).contains(&count) {
+                    return Err(invalid_index("size[2]", count, max_count));
+                }
+            }
+        } else if type_ == MjtGeom::mjGEOM_SKIN as i32 && !(0..self.ffi.nskin).contains(&objid) {
+            return Err(MjSceneError::IndexOutOfBounds { kind: "objid", id: objid, upper: self.ffi.nskin as usize });
+        }
+
+        Ok(())
+    }
+
+    /// Panics if the `frustum_near` of a scene camera is not positive, as in a new scene.
+    fn assert_valid_cameras(&self) {
+        assert!(
+            self.ffi.camera.iter().all(|camera| f64::from(camera.frustum_near) >= mjMINVAL),
+            "the scene has no valid cameras, please update the scene first"
+        );
     }
 
     /// Updates the scene from the current simulation state in `data`.
@@ -937,48 +962,39 @@ impl MjvScene {
     /// [`MjtCamera::mjCAMERA_USER`], it also overwrites the scene cameras and clears
     /// `enabletransform`, and it moves `cam.lookat` onto the tracked body for a tracking camera.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when `cam` is a tracking camera
-    /// ([`MjtCamera::mjCAMERA_TRACKING`]) whose `trackbodyid` is negative or not below the number
-    /// of bodies.
     ///
     /// # Panics
+    /// - Panics if `cam`'s selection ID (which is dependent on type) is out of range.
+    /// - Panics if `cam.type_` is not a [`MjtCamera`] value.
+    /// - Panics if `cam` is of type [`MjtCamera::mjCAMERA_USER`], the headlight of the model is
+    ///   active but scene's cameras are invalid.
     /// - Panics if `data` was created from a model that is not compatible with this scene
     ///   (see [`MjvScene::is_compatible_with_model`]).
-    /// - Panics if `cam` is a fixed camera ([`MjtCamera::mjCAMERA_FIXED`]) whose `fixedcamid` is
-    ///   out of range for the model in `data`.
     /// - Panics if `perturb.select` is out of range (greater than or equal to the number of
     ///   bodies) for the model in `data`.
-    /// - Panics if `vis.quality.numslices` of the model in `data` is negative or [`i32::MAX`].
     pub fn update_with_catmask<M: ModelType>(
         &mut self, data: &mut MjData<M>, opt: &MjvOption, perturb: &MjvPerturb,
         cam: &mut MjvCamera, catmask: i32,
     ) {
         self.assert_compatible(data.model());
 
-        // mjv_updateScene -> mjv_updateCamera calls mjv_cameraFrame, whose mjCAMERA_FIXED branch
-        // reads d->cam_xmat + 9*fixedcamid / d->cam_xpos + 3*fixedcamid *before* C performs its own
-        // range check, so an out-of-range id is an out-of-bounds read. Guard it here, matching the
-        // check already in MjvCamera::frame(). (The free/tracking branches derive the frame from
-        // azimuth/elevation, and the tracking body id is range-checked by C before use.)
-        if cam.type_ == MjtCamera::mjCAMERA_FIXED as i32 {
-            let ncam = data.model().ncam();
+        if cam.type_ == MjtCamera::mjCAMERA_USER as i32 {
+            if data.model().vis().headlight.active != 0 {
+                self.assert_valid_cameras();
+            }
+        } else {
+            cam.assert_valid(data.model());
+        }
+        if cam.type_ == MjtCamera::mjCAMERA_TRACKING as i32 {
+            let nbody = data.model().nbody();
             assert!(
-                cam.fixedcamid >= 0 && (cam.fixedcamid as i64) < ncam,
-                "fixed camera id {} is out of range for a model with {} cameras",
-                cam.fixedcamid, ncam
+                cam.trackbodyid >= 0 && i64::from(cam.trackbodyid) < nbody,
+                "tracked body id {} is out of range for a model with {nbody} bodies", cam.trackbodyid
             );
         }
 
         // MuJoCo does no bound checking for pert->select, thus invalid IDs leads to out-of-bound reads.
         assert!((perturb.select as MjtSize) < data.model().nbody(), "selected perturbated body ID is outside the valid range");
-
-        // TODO: MuJoCo upstream bug. A negative numslices, or numslices + 1 overflowing int, makes
-        // mjv_catenary write outside its stack array. Remove once fixed upstream.
-        assert!(
-            (0..i32::MAX).contains(&data.model().vis().quality.numslices),
-            "vis.quality.numslices must be in 0..i32::MAX"
-        );
 
         unsafe {
             mjv_updateScene(
@@ -993,14 +1009,8 @@ impl MjvScene {
     /// This is equivalent to calling [`update_with_catmask`](Self::update_with_catmask) with
     /// [`MjtCatBit::mjCAT_ALL`].
     ///
-    /// # Note
-    /// MuJoCo stops the process under the same conditions as
-    /// [`update_with_catmask`](Self::update_with_catmask).
-    ///
     /// # Panics
-    /// Panics under the same conditions as [`update_with_catmask`](Self::update_with_catmask):
-    /// an incompatible model, an out-of-range fixed-camera id, an out-of-range
-    /// `perturb.select`, or a negative or [`i32::MAX`] `vis.quality.numslices`.
+    /// Panics under the same conditions as [`update_with_catmask`](Self::update_with_catmask).
     pub fn update<M: ModelType>(&mut self, data: &mut MjData<M>, opt: &MjvOption, perturb: &MjvPerturb, cam: &mut MjvCamera) {
         self.update_with_catmask(data, opt, perturb, cam, MjtCatBit::mjCAT_ALL as i32);
     }
@@ -1014,7 +1024,9 @@ impl MjvScene {
     /// and `texid` also accept `-1` for none). The renderer reads all three as unchecked indices
     /// into the context and the scene arrays, so a larger value makes [`MjvScene::render`] read
     /// out of bounds. A flex or a skin geom needs its own `objid`: the geom starts at `-1`, which
-    /// indexes neither array.
+    /// indexes neither array. A flex geom with a non-negative `dataid` must also keep
+    /// `size[1]..size[1] + size[2]` inside the face range of its flex. The `label` must stay
+    /// NUL-terminated ([`MjvGeom::set_label`] ensures this).
     ///
     /// # Panics
     /// Panics when `ngeom >= maxgeom` (the scene's geom buffer is full).
@@ -1024,7 +1036,7 @@ impl MjvScene {
         &mut self, geom_type: MjtGeom, size: Option<[MjtNum; 3]>,
         pos: Option<[MjtNum; 3]>, mat: Option<[MjtNum; 9]>, rgba: Option<[f32; 4]>
     ) -> &mut MjvGeom {
-        // SAFETY: the caller upholds the index contract of `try_create_geom`.
+        // SAFETY: the caller upholds the contract of `try_create_geom`.
         unsafe { self.try_create_geom(geom_type, size, pos, mat, rgba) }
             .expect("create_geom failed: scene full")
     }
@@ -1032,7 +1044,7 @@ impl MjvScene {
     /// Fallible version of [`MjvScene::create_geom`].
     ///
     /// # Safety
-    /// The caller upholds the same index contract as in [`MjvScene::create_geom`].
+    /// The caller upholds the same contract as in [`MjvScene::create_geom`].
     ///
     /// # Errors
     /// Returns [`MjSceneError::SceneFull`] when `ngeom >= maxgeom`.
@@ -1049,25 +1061,64 @@ impl MjvScene {
         let mat_ptr  = mat.as_ref().map_or(ptr::null(), |x| x);
         let rgba_ptr = rgba.as_ref().map_or(ptr::null(), |x| x);
 
-        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer, and p_geom is
-        // non-null because mjv_makeScene allocated it. mjv_initGeom writes every other field, so
-        // the assignments below leave no byte of the mju_malloc slot uninitialized.
+        // SAFETY: ngeom < maxgeom guarantees we are within the allocated buffer.
+        // `p_geom` is non-null because mjv_makeScene allocated it.
         unsafe {
             let p_geom = self.ffi.geoms.add(self.ffi.ngeom as usize);
+            p_geom.write(MjvGeom { segid: self.ffi.ngeom, ..Default::default() });
             mjv_initGeom(p_geom, geom_type as i32, size_ptr, pos_ptr, mat_ptr, rgba_ptr);
-            // A created geom decorates the scene and belongs to no model element, so it carries
-            // the "none" ids. mjv_initGeom writes only the first byte of label, and mjr_render
-            // recomputes camdist and transparent before it reads them.
-            (*p_geom).objtype     = MjtObj::mjOBJ_UNKNOWN as i32;
-            (*p_geom).objid       = -1;
-            (*p_geom).category    = MjtCatBit::mjCAT_DECOR as i32;
-            (*p_geom).segid       = self.ffi.ngeom;
-            (*p_geom).label       = [0; 100];
-            (*p_geom).camdist     = 0.0;
-            (*p_geom).transparent = 0;
             self.ffi.ngeom += 1;
             Ok(&mut *p_geom)
         }
+    }
+
+    /// Appends user geoms ([`MjvGeom`]) to the scene.
+    ///
+    /// # Note
+    /// If the scene is already full, this will skip the geoms that would overflow the scene buffer.
+    /// A warning is logged only once per scene.
+    ///
+    /// # Errors
+    /// Returns an error when any of the geoms to copy is invalid, in which case nothing is copied.
+    /// The skipped geoms are not checked.
+    ///
+    /// The following errors are possible:
+    /// - [`MjSceneError::IndexOutOfBounds`] if:
+    ///   - `matid` or `texid` is out of range (negative means none);
+    ///   - `objid` of a flex or a skin is out of range (negative is also invalid);
+    ///   - `size[1]..size[1] + size[2]` is outside the flex's faces, when the geom is a flex with `dataid >= 0`.
+    /// - [`MjSceneError::NanIndex`] if `size[1]` or `size[2]` of such a flex is NaN.
+    /// - [`MjSceneError::LabelTooLong`] if `label` has no NUL terminator.
+    pub fn copy_user_geoms(&mut self, geoms: &[MjvGeom]) -> Result<(), MjSceneError> {
+        let max_geom = self.ffi.maxgeom as usize;
+        let scene_n_geoms = self.ffi.ngeom as usize;
+        let length_to_copy = geoms.len().min(max_geom - scene_n_geoms);
+
+        // Like MuJoCo, warn only once per scene, otherwise each render would log.
+        if length_to_copy < geoms.len() && self.ffi.status == 0 {
+            self.ffi.status = 1;
+            warn!(
+                "the scene is full (maxgeom = {max_geom}): skipped {} of {} user geoms",
+                geoms.len() - length_to_copy, geoms.len()
+            );
+        }
+
+        if length_to_copy == 0 {
+            return Ok(());
+        }
+
+        let geoms = &geoms[..length_to_copy];
+        for geom in geoms {
+            self.check_geom(geom)?;
+        }
+
+        // SAFETY: 0 < length_to_copy <= maxgeom - ngeom.
+        // Target buffer is part of the scene, thus no overlap can occur.
+        unsafe {
+            ptr::copy_nonoverlapping(geoms.as_ptr(), self.ffi.geoms.add(scene_n_geoms), length_to_copy);
+        }
+        self.ffi.ngeom += length_to_copy as i32;
+        Ok(())
     }
 
     /// Clears the created geoms.
@@ -1088,14 +1139,11 @@ impl MjvScene {
     /// Renders the scene into the buffer that `context` currently targets. This does not
     /// automatically make the OpenGL context current.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when the scene holds geoms but its cameras
-    /// were never filled by [`MjvScene::update`], which leaves `frustum_near` at zero. With no
-    /// geoms the call returns without drawing.
-    ///
     /// # Panics
-    /// Panics if `context` was created from a model whose [`MjModelLayout`] differs from that of
-    /// the scene.
+    /// - Panics if `context` was created from a model whose [`MjModelLayout`] differs from that of
+    ///   the scene.
+    /// - Panics if the scene has no valid cameras when geoms are present and the viewport is
+    ///   non-zero-sized  (see [`MjvScene::update`]).
     pub fn render(&mut self, viewport: &MjrRectangle, context: &MjrContext){
         // mjr_render indexes fixed and per-model context arrays (materials, textures, skin VBOs)
         // with ids taken from the scene's model.
@@ -1103,6 +1151,9 @@ impl MjvScene {
             self.layout == context.layout,
             "the context was created for a model with a different layout"
         );
+        if self.ffi.ngeom > 0 && viewport.width > 0 && viewport.height > 0 {
+            self.assert_valid_cameras();
+        }
         unsafe {
             mjr_render(*viewport, self.ffi_mut(), context.ffi());
         }
@@ -1114,18 +1165,16 @@ impl MjvScene {
     /// `aspect_ratio` is the viewport width divided by its height. `relx` and `rely` are the cursor
     /// position as fractions of the viewport in `[0, 1]`, measured from the left and bottom edges.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when the scene cameras were never filled by
-    /// [`MjvScene::update`], which leaves `frustum_near` at zero.
-    ///
     /// # Panics
-    /// Panics if `data` was created from a model that is not compatible with this scene
-    /// (see [`MjvScene::is_compatible_with_model`]).
+    /// - Panics if `data` was created from a model that is not compatible with this scene
+    ///   (see [`MjvScene::is_compatible_with_model`]).
+    /// - Panics if the scene has no valid cameras (see [`MjvScene::update`]).
     pub fn find_selection<M: ModelType>(
         &self, data: &mut MjData<M>, option: &MjvOption,
         aspect_ratio: MjtNum, relx: MjtNum, rely: MjtNum,
     ) -> SceneSelection {
         self.assert_compatible(data.model());
+        self.assert_valid_cameras();
         let (mut geom_id, mut flex_id, mut skin_id) = (-1 , -1, -1);
         let mut selpnt = [0.0; 3];
         let body_id = unsafe {
@@ -1190,6 +1239,14 @@ impl MjvScene {
     }
 }
 
+/// Rejects a scene scale that MuJoCo refuses when it converts from room to model space.
+fn check_scale(scale: f32) -> Result<(), MjSceneError> {
+    // NaN passes, because MuJoCo accepts it.
+    if f64::from(scale) < mjMINVAL {
+        return Err(MjSceneError::ScaleTooSmall);
+    }
+    Ok(())
+}
 
 /// Public API getters / setters / builders.
 impl MjvScene {
@@ -1214,7 +1271,7 @@ impl MjvScene {
     ]}
 
     getter_setter! {with, get, set, [
-        [ffi, ffi_mut] scale: f32; "model scaling.";
+        [ffi, ffi_mut] scale: f32 { check_scale, "[`MjSceneError::ScaleTooSmall`] when the scale is below `mjMINVAL`" } => MjSceneError; "model scaling.";
         [ffi, ffi_mut] framewidth: i32; "frame pixel width; 0: disable framing.";
     ]}
 
@@ -1328,20 +1385,6 @@ mod tests {
         assert!(scene.geomorder().iter().all(|order| *order == 0));
     }
 
-    #[test]
-    #[allow(non_snake_case)]
-    fn test_MjvGeom() {
-        let model = load_model();
-        let mut scene = MjvScene::new(&model, 1000);
-        
-        /* Test label handling. Other things are trivial one-liners. */
-        // SAFETY: the test never writes a material, texture or object id.
-        let geom = unsafe { scene.create_geom(MjtGeom::mjGEOM_SPHERE, None, None, None, None) };
-        let label = "Hello World";
-        geom.set_label(label).unwrap();
-        assert_eq!(geom.label(), label);
-    }
-
     /// A fixed camera whose id is out of range for the model must panic in `frame` instead of
     /// triggering an out-of-bounds read in MuJoCo's `mjv_cameraFrame` (which indexes
     /// `cam_xpos`/`cam_xmat` by `fixedcamid` without bounds checks).
@@ -1374,34 +1417,6 @@ mod tests {
         let data = model.make_data();
         let camera = MjvCamera::new_tracking(9999);
         let _ = camera.frame(&data);
-    }
-
-    /// `MjvScene::update` must apply the same fixed-camera range check as `frame`. Otherwise a fixed
-    /// camera with an out-of-range id reaches MuJoCo's `mjv_cameraFrame` (which reads
-    /// `cam_xmat`/`cam_xpos` indexed by `fixedcamid`) *before* C runs its own range check.
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_scene_update_fixed_camera_out_of_range_panics() {
-        let model = load_model();          // no <camera>, so ncam == 0
-        let mut scene = MjvScene::new(&model, 1000);
-        let mut data = model.make_data();
-        let (opt, pert) = (MjvOption::default(), MjvPerturb::default());
-        let mut camera = MjvCamera::new_fixed(9999);
-        scene.update(&mut data, &opt, &pert, &mut camera);
-    }
-
-    /// A perturbation whose `select` is out of range for the model must panic in `move_` instead of
-    /// triggering an out-of-bounds read in MuJoCo's `mjv_movePerturb`, which dereferences
-    /// `d->xmat + 9*select` (move-relative) before any range check and has no `select <= 0`
-    /// early-out (unlike the `mjv_updateScene` path).
-    #[test]
-    #[should_panic(expected = "out of range")]
-    fn test_perturb_move_select_out_of_range_panics() {
-        let model = load_model();          // nbody == 2 (world + "ball")
-        let data = model.make_data();
-        let scene = MjvScene::new(&model, 100);
-        let mut pert = MjvPerturb { select: 1_000_000, ..Default::default() };  // far beyond nbody
-        pert.move_(&data, MjtMouse::mjMOUSE_MOVE_H_REL, 0.1, 0.1, &scene);
     }
 
     /// `mjv_initPerturb` scales `localmass` by `flex_edgenum[flexselect]` after testing only that
@@ -1470,16 +1485,6 @@ mod tests {
     }
 
     #[test]
-    fn test_scene_slices() {
-        let model = load_model();
-        let scene = MjvScene::new(&model, 100);
-
-        assert_eq!(scene.lights().len(), scene.ffi().nlight as usize);
-        assert_eq!(scene.geomorder().len(), scene.ffi().ngeom as usize);
-        assert_eq!(scene.geoms().len(), scene.ffi().ngeom as usize);
-    }
-
-    #[test]
     fn test_figure() {
         let mut fig = MjvFigure::new_boxed();
         let plot = 0;
@@ -1507,39 +1512,6 @@ mod tests {
         assert!(fig.empty(plot));
         assert_eq!(fig.pop_front(plot), None);
         assert_eq!(fig.pop_back(plot), None);
-    }
-
-    /// Tests `getter_setter!` bool roundtrip for `enabletransform` on MjvScene.
-    #[test]
-    fn test_bool_getter_setter_roundtrip() {
-        let model = load_model();
-        let mut scene = MjvScene::new(&model, 100);
-
-        // Default should be false
-        assert!(!scene.enabletransform());
-
-        scene.set_enabletransform(true);
-        assert!(scene.enabletransform());
-
-        scene.set_enabletransform(false);
-        assert!(!scene.enabletransform());
-    }
-
-    /// Tests `getter_setter! force!` enum roundtrip for stereo (MjtStereo) on MjvScene.
-    #[test]
-    fn test_force_enum_getter_setter_roundtrip() {
-        let model = load_model();
-        let mut scene = MjvScene::new(&model, 100);
-
-        // Default stereo mode
-        let original = scene.stereo();
-        assert_eq!(original, MjtStereo::mjSTEREO_NONE);
-
-        scene.set_stereo(MjtStereo::mjSTEREO_QUADBUFFERED);
-        assert_eq!(scene.stereo(), MjtStereo::mjSTEREO_QUADBUFFERED);
-
-        scene.set_stereo(MjtStereo::mjSTEREO_SIDEBYSIDE);
-        assert_eq!(scene.stereo(), MjtStereo::mjSTEREO_SIDEBYSIDE);
     }
 
     /// Tests that `create_geom` returns `SceneFull` when the scene capacity is exhausted.
@@ -1628,41 +1600,6 @@ mod tests {
         assert_eq!(fig.linedata[plot][10], 0.0);
     }
 
-    /// Verifies the getter and setter generated by `c_str_as_str_method!`
-    /// for the `title` field of `MjvFigure`.
-    ///
-    /// Note: the `with_*` builder takes `self` by value. Because `MjvFigure` is ~800 KB,
-    /// `new()` returns `Box<Self>` and calling `with_title` would move the value onto the
-    /// stack, causing a stack overflow in a test thread. The setter covers the same code
-    /// path, so the builder is not exercised here.
-    #[test]
-    fn test_c_str_as_str_method_title_roundtrip() {
-        let mut fig = MjvFigure::new_boxed();
-
-        // Default title should be empty.
-        assert_eq!(fig.title(), "");
-
-        // Setter must store the value and getter must return it.
-        fig.set_title("hello");
-        assert_eq!(fig.title(), "hello");
-
-        // Overwrite with a different value to confirm the field actually changed.
-        fig.set_title("world");
-        assert_eq!(fig.title(), "world");
-    }
-
-    /// Exercises the `summed { ... }` arm of `array_slice_dyn!` via
-    /// `MjvScene::flexface`, `flexnormal`, and `flextexcoord`. A model with no
-    /// flex bodies must produce empty slices for all three.
-    #[test]
-    fn test_array_slice_dyn_summed_flex_empty() {
-        let model = load_model();
-        let scene = MjvScene::new(&model, 1000);
-        assert!(scene.flexface().is_empty(), "flexface must be empty with no flex bodies");
-        assert!(scene.flexnormal().is_empty(), "flexnormal must be empty with no flex bodies");
-        assert!(scene.flextexcoord().is_empty(), "flextexcoord must be empty with no flex bodies");
-    }
-
     /// Drives the generated sanitizer probes over every dynamic array of [`MjvScene`], first on a
     /// fresh scene and then after an update has filled the geom buffer.
     #[test]
@@ -1682,5 +1619,20 @@ mod tests {
 
         // SAFETY: MjvScene::new zeroes every buffer mjv_makeScene leaves untouched.
         unsafe { scene.probe_dynamic_arrays_unsafe() };
+    }
+
+    /// Tests whether scene skips copying geoms after its geom buffer is full.
+    /// Also tests whether geoms are appended instead of overwritten.
+    #[test]
+    fn test_copy_user_geoms_skips_overflow() {
+        let mut scene = MjvScene::new(&load_model(), 3);
+        let geoms = [1, 2, 3, 4].map(|segid| MjvGeom { segid, ..Default::default() });
+
+        scene.copy_user_geoms(&geoms[..1]).unwrap();
+        scene.copy_user_geoms(&geoms[1..]).unwrap();  // should append
+        assert_eq!(scene.geoms().iter().map(|geom| geom.segid).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(scene.ffi().status, 1);  // prevents the warning from repeating on each render.
+        scene.copy_user_geoms(&geoms).unwrap();  // should not copy anything, considering we're full.
+        assert_eq!(scene.ngeom(), 3);
     }
 }

@@ -35,7 +35,7 @@ A screenshot of the Rust 3D viewer is shown below.
 
     Rust-native interactive 3D viewer.
     Showing the `Spot <https://github.com/google-deepmind/mujoco_menagerie/tree/main/boston_dynamics_spot>`_ scene from
-    `MuJoCo's menagerie <https://mujoco.readthedocs.io/en/3.17.0/models.html>`_.
+    `MuJoCo's menagerie <https://mujoco.readthedocs.io/en/4.2.0/models.html>`_.
 
 The viewer can be launched only in **passive mode**, i.e. it won't run as a separate application,
 and needs to be periodically "synced" by the user application.
@@ -44,7 +44,7 @@ The user application is the one that needs to run the actual physics simulation,
 
 The viewer can be launched in two ways:
 
-- Via its **builder** (:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>builder`), which allows
+- Via its **builder** (:docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>builder`), which allows
   full control over the viewer's settings:
 
   .. code-block:: rust
@@ -52,7 +52,7 @@ The viewer can be launched in two ways:
 
       use std::time::Duration;
 
-      use mujoco_rs::viewer::MjViewer;
+      use mujoco_rs::viewer::Viewer;
       use mujoco_rs::prelude::*;
 
       fn main() {
@@ -62,9 +62,9 @@ The viewer can be launched in two ways:
           let timestep = model.opt().timestep;
 
           /* Launch the viewer  */
-          let mut viewer = MjViewer::builder()
+          let mut viewer = Viewer::builder()
               .window_name("My Simulation")    // text shown in the window title bar.
-              .max_user_geoms(0)               // maximum additional geoms drawn by the user.
+              .max_user_geoms(0)               // scene space reserved for geoms drawn by the user.
               .vsync(false)                    // vertical synchronization (use true with a separate simulation thread).
               .warn_non_realtime(false)        // show an overlay when the simulation lags behind realtime.
               .build_passive(&model).expect("could not launch the viewer");
@@ -79,7 +79,7 @@ The viewer can be launched in two ways:
           }
       }
 
-- Via the :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>launch_passive` method, a
+- Via the :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>launch_passive` method, a
   convenient shorthand for users who want the **default settings**:
 
   .. code-block:: rust
@@ -87,7 +87,7 @@ The viewer can be launched in two ways:
 
       use std::time::Duration;
 
-      use mujoco_rs::viewer::MjViewer;
+      use mujoco_rs::viewer::Viewer;
       use mujoco_rs::prelude::*;
 
       fn main() {
@@ -95,7 +95,7 @@ The viewer can be launched in two ways:
           let mut data = MjData::new(&model);
           let timestep = model.opt().timestep;
 
-          let mut viewer = MjViewer::launch_passive(&model, 0).expect("could not launch the viewer");
+          let mut viewer = Viewer::launch_passive(&model, 0).expect("could not launch the viewer");
           while viewer.running() {
               viewer.sync_data(&mut data);
               viewer.render().unwrap();
@@ -105,10 +105,10 @@ The viewer can be launched in two ways:
       }
 
 
-The above example runs until the viewer is closed (:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>running`)
-and mirrors/syncs the simulation state with :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data`.
+The above example runs until the viewer is closed (:docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>running`)
+and mirrors/syncs the simulation state with :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data`.
 After synchronization, or in parallel with it, the viewer must also be rendered using the
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>render` method.
+:docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>render` method.
 
 
 .. code-block:: rust
@@ -134,13 +134,13 @@ This is optional and can be removed or reduced to run the simulation faster than
 
 .. note::
 
-    :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data` copies only the fields
+    :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data` copies only the fields
     of :docs-rs:`~mujoco_rs::wrappers::mj_data::<struct>MjData` required for visualization
     (kinematics, contacts, sensor data, etc.), skipping large computed arrays
     (the mass and factorization matrices ``crb``, ``M``, ``qLD``, ``qH``, ``qDeriv``, ``qLU``,
     and the sparse constraint Jacobian blocks ``efc_J``, ``efc_Y``, ``efc_AR`` and their index
     arrays). This is faster.
-    :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data_full` copies the **entire**
+    :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data_full` copies the **entire**
     ``MjData`` struct and should only be used when those large arrays are needed inside the
     viewer.
 
@@ -152,22 +152,22 @@ This is optional and can be removed or reduced to run the simulation faster than
     Methods that operate on the shared state,
     such as:
 
-    - :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data`;
-    - :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_model`;
+    - :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data`;
+    - :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_model`;
     - etc.;
 
     internally acquire a mutex lock to the shared state.
     Sequential calls to more than one of these can consequently
     hurt performance.
-    :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>running` is an exception: it reads
+    :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>running` is an exception: it reads
     an atomic flag and never locks.
 
     A more optimized way to use these methods is to call their equivalents on the shared
     state directly. The shared state can be accessed mainly through:
 
-    - :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>state`, which returns
+    - :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>state`, which returns
       an ``&Arc<Mutex<ViewerSharedState>>`` --- see :ref:`multithreading-rs-viewer`;
-    - :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>with_state_lock`,
+    - :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>with_state_lock`,
       which accepts a function/closure to call. The function/closure receives a
       `MutexGuard <https://doc.rust-lang.org/std/sync/struct.MutexGuard.html>`_
       to the shared state.
@@ -188,7 +188,7 @@ This is optional and can be removed or reduced to run the simulation faster than
 Multi-threading
 ----------------
 The above example shows how to use the viewer synchronously with the simulation loop.
-This can slow down the simulation as :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>render`
+This can slow down the simulation as :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>render`
 is relatively expensive to call. Additionally, synchronous usage with the simulation causes
 the refresh rate to be equal to the simulation stepping frequency, which puts strain on the GPU.
 
@@ -205,7 +205,7 @@ on how to use the viewer in a multi-threaded way:
     let mut data = MjData::new(model.clone());
 
     // Create the viewer, bound to the model.
-    let mut viewer = MjViewer::builder()
+    let mut viewer = Viewer::builder()
         .window_name("My Threaded Simulation")  // text shown in the window title bar.
         .max_user_geoms(100)
         .vsync(true)  // let the viewer select the appropriate refresh rate.
@@ -246,7 +246,7 @@ The example mainly differs from the synchronous one in the highlighted lines:
 - Data is synced through :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>sync_data`;
 
   - :docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState` is obtained through
-    :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>state`, which returns
+    :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>state`, which returns
     ``&Arc<Mutex<ViewerSharedState>>``,
   - both calls to ``sync_data`` and ``running`` are grouped inside a single ``lock()`` to
     avoid two separate mutex acquisitions (see the performance tip above).
@@ -257,13 +257,13 @@ The example mainly differs from the synchronous one in the highlighted lines:
 Custom UI widgets
 ------------------
 The Rust-native viewer supports adding custom UI widgets through the
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>add_ui_callback` method.
+:docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>add_ui_callback` method.
 This allows you to create custom windows, panels, and other UI elements using
 `egui <https://docs.rs/egui/0.36.1/egui/>`_.
 
 .. note::
 
-    Callbacks added via :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>add_ui_callback`
+    Callbacks added via :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>add_ui_callback`
     receive the root `egui::Ui <https://docs.rs/egui/0.36.1/egui/struct.Ui.html>`__ and the viewer's shared state
     (``Arc<Mutex<T>>``, ``T`` being :docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState`).
 
@@ -274,7 +274,7 @@ The following example demonstrates how to add a custom window to the viewer:
 
     use std::time::Duration;
 
-    use mujoco_rs::viewer::MjViewer;
+    use mujoco_rs::viewer::Viewer;
     use mujoco_rs::prelude::*;
 
     const EXAMPLE_MODEL: &str = r#"<mujoco><worldbody/></mujoco>"#;
@@ -282,7 +282,7 @@ The following example demonstrates how to add a custom window to the viewer:
     fn main() {
         let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("could not load the model");
         let mut data = MjData::new(&model);
-        let mut viewer = MjViewer::builder()
+        let mut viewer = Viewer::builder()
             .max_user_geoms(0)
             .build_passive(&model).expect("could not launch the viewer");
 
@@ -323,7 +323,7 @@ which demonstrates various types of UI elements including windows, side panels, 
 
 .. attention::
 
-    When :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data` is called, the
+    When :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data` is called, the
     user's data is copied into the viewer's internal passive copy via ``mjv_copyData``, which
     skips large computed arrays not required for visualization. The passive copy will therefore
     **not** hold current values in:
@@ -333,13 +333,13 @@ which demonstrates various types of UI elements including windows, side panels, 
     - the sparse constraint Jacobian blocks (``efc_J``, ``efc_Y``, ``efc_AR`` and their index
       arrays), which are empty.
 
-    Use :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data_full` when the viewer
+    Use :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data_full` when the viewer
     needs those arrays.
 
     Additionally, the viewer writes any UI-driven state changes (e.g. actuator controls,
     equality constraints) back to the user's ``data`` via the integration state. If your
     code relies on derived quantities such as previously-computed Jacobians, recompute them
-    after each :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data` call.
+    after each :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data` call.
 
     Each sync also applies the mouse perturbation, which unconditionally zeroes
     ``data.xfrc_applied``. Set your own external forces after the sync, not before it.
@@ -362,10 +362,15 @@ and :docs-rs:`~~mujoco_rs::viewer::<struct>ViewerSharedState::<method>sync_model
 .. code-block:: rust
 
     viewer.with_state_lock(|mut lock| {
-        lock.sync_model_opt(data.model_opt_mut());
+        // SAFETY: step() runs before the results are used again.
+        lock.sync_model_opt(unsafe { data.model_opt_mut() });
         lock.sync_model_vis(data.model_vis_mut());
         lock.sync_model_stat(data.model_stat_mut());
     }).unwrap();
+
+The syncs do not recompute any results. The requirements of
+:docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>model_opt_mut` also apply to the option changes that
+the user makes in the viewer.
 
 This requires the ``M`` bound inside |mj_data| to be
 :docs-rs:`~mujoco_rs::wrappers::mj_model::traits::<trait>ModelTypeMut` (e.g., ``Box<MjModel>``).
@@ -385,20 +390,20 @@ Asset re-upload
 When textures, meshes, or heightfields in the simulation model are mutated at runtime,
 the GPU copies held by the viewer must be refreshed explicitly.
 
-Both :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` and
+Both :docs-rs:`~mujoco_rs::viewer::<struct>Viewer` and
 :docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState` expose two sets of methods for this:
 
 - **Singular** -- upload one asset by its zero-based index:
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_texture_from`,
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_mesh_from`,
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_hfield_from`.
+  :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>update_texture_from`,
+  :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>update_mesh_from`,
+  :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>update_hfield_from`.
   These copy only the data for the specified asset ID and are efficient when only a small
   number of assets change per frame.
 
 - **Plural** -- upload all assets of a type in bulk:
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_textures_from`,
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_meshes_from`,
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>update_hfields_from`.
+  :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>update_textures_from`,
+  :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>update_meshes_from`,
+  :docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>update_hfields_from`.
   The plural methods copy entire asset arrays (skipping per-asset offset calculations)
   and are more efficient when the majority of assets of a given type are modified.
   Note that mesh uploads copy multiple arrays (vertex positions, per-vertex normals,
@@ -408,29 +413,29 @@ Both :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` and
 Both call paths require ``model`` to be asset-compatible with the viewer's internal passive model
 (:docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_asset_compatible_with_model`,
 which tests the mesh, texture and heightfield memory only, not the full model layout)
-and return ``Result<(), MjViewerError>`` ---
-:docs-rs:`~~mujoco_rs::viewer::<enum>MjViewerError::<variant>IncompatibleModel` is returned when
+and return ``Result<(), ViewerError>`` ---
+:docs-rs:`~~mujoco_rs::viewer::<enum>ViewerError::<variant>IncompatibleModel` is returned when
 the two models are not compatible, and
-:docs-rs:`~~mujoco_rs::viewer::<enum>MjViewerError::<variant>IndexOutOfBounds` when the asset ID
+:docs-rs:`~~mujoco_rs::viewer::<enum>ViewerError::<variant>IndexOutOfBounds` when the asset ID
 is out of range (singular methods only).
 If the model has been replaced or reloaded, call
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_model` or
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data` first to bring the viewer's
+:docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_model` or
+:docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>sync_data` first to bring the viewer's
 passive copy up to date before issuing any asset re-upload.
 
 The viewer **stages** the upload and applies it on the next call to
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>render`.
+:docs-rs:`~~mujoco_rs::viewer::<struct>Viewer::<method>render`.
 
 .. code-block:: rust
 
-    use mujoco_rs::viewer::MjViewer;
+    use mujoco_rs::viewer::Viewer;
     use mujoco_rs::prelude::*;
 
     fn main() {
         // Box the model so MjData takes ownership; the viewer makes its own internal copy.
         let model = Box::new(MjModel::from_xml("path/to/model.xml").expect("could not load the model"));
         let mut data = MjData::new(model);
-        let mut viewer = MjViewer::launch_passive(data.model(), 0).expect("could not launch the viewer");
+        let mut viewer = Viewer::launch_passive(data.model(), 0).expect("could not launch the viewer");
 
         while viewer.running() {
             viewer.sync_data(&mut data);

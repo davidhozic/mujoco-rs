@@ -6,13 +6,18 @@
 //! about the axis tangent to the torso perimeter.
 //!
 //! Adapted from the MuJoCo mjspec tutorial:
-//! https://colab.research.google.com/github/google-deepmind/mujoco/blob/3.17.0/python/mjspec.ipynb
+//! https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/mjspec.ipynb
 
 use std::f64::consts::TAU;
 use std::time::Duration;
+
+use mujoco_rs::wrappers::mj_model::{
+    MjtJoint, MjtGeomBase, MjtTrn, MjtGain, MjtBias, MjtTexture, MjtTextureRoleBase,
+};
+use mujoco_rs::wrappers::mj_editing::MjtBuiltin;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
-use mujoco_rs::wrappers::mj_editing::{MjsBody, MjtBuiltin};
-use mujoco_rs::viewer::MjViewer;
+
 use env_logger::Env;
 
 const TORSO_R: f64   = 0.1;
@@ -215,7 +220,7 @@ fn main() {
         }
     }
 
-    let mut viewer = MjViewer::launch_passive(&model, 0).expect("failed to launch viewer");
+    let mut viewer = Viewer::launch_passive(&model, 0).expect("failed to launch viewer");
     let dt = model.opt().timestep;
 
     while viewer.running() {

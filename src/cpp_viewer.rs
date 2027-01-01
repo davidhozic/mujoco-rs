@@ -2,7 +2,7 @@
 //!
 //! This module exposes [`MjViewerCpp`], which requires static linking against a patched MuJoCo
 //! build. It is only available when the `cpp-viewer` Cargo feature is enabled.
-//! For most use cases, the Rust-native [`crate::viewer::MjViewer`] is recommended instead.
+//! For most use cases, the Rust-native [`crate::viewer::Viewer`] is recommended instead.
 use crate::wrappers::mj_rendering::CONTEXT_COUNTER_MUTEX;
 use crate::wrappers::mj_model::traits::ModelTypeMut;
 use crate::wrappers::mj_visualization::*;
@@ -66,8 +66,8 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     ///
     /// # Safety
     /// The caller must not replace the returned [`MjData`] (by assignment, [`std::mem::swap`],
-    /// [`std::mem::replace`] or [`std::mem::take`]). The C++ viewer keeps raw pointers to the
-    /// original model and data, thus a replacement would make those pointers dangle.
+    /// [`std::mem::replace`] or [`std::mem::take`]), nor its model (e.g., with
+    /// [`MjData::swap_model`]).
     pub unsafe fn data_mut(&mut self) -> &mut MjData<M> {
         &mut self.data
     }
@@ -90,12 +90,20 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
     /// # Safety
     /// Every geom must be valid for rendering with the viewer's model: each index field
     /// (`dataid`, `matid`, `texid`, `objid`) is `-1` or in range of its model array.
+    /// The `objid` of a flex or a skin geom must not be `-1`. A flex geom with a non-negative `dataid`
+    /// must also keep `size[1]..size[1] + size[2]` inside the face range of its flex.
+    /// The `label` must contain a NUL terminator.
     pub unsafe fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
         &mut self.user_geoms
     }
 
     /// Syncs the simulation state with the C++ viewer.
     /// Returns `true` when the viewer is still open.
+    ///
+    /// # Note
+    /// This also applies the physics options that the user changed in the viewer, without checking them.
+    /// The requirements of [`MjData::model_opt_mut`] apply to these changes: call [`MjData::step`] or
+    /// [`MjData::forward`] before using the results, and [`MjData::reset`] after sleep was enabled.
     pub fn sync(&mut self) -> bool {
         if let Some(simulate) = self.simulate && self.running() {
             // SAFETY: `simulate` is valid until `close()`, which runs before it is destroyed.
@@ -112,7 +120,7 @@ impl<M: ModelTypeMut> MjCppViewerSharedState<M> {
 unsafe impl<M: ModelTypeMut + Send> Send for MjCppViewerSharedState<M> {}
 
 /// Wrapper around the C++ implementation of MuJoCo viewer.
-/// If you don't need the side UI, we recommend you use the Rust-native viewer [`crate::viewer::MjViewer`] instead.
+/// If you don't need the side UI, we recommend you use the Rust-native viewer [`crate::viewer::Viewer`] instead.
 ///
 /// The viewer owns the [`MjData`] and is neither `Send` nor `Sync`, so it stays on the main
 /// thread that [`MjViewerCpp::launch_passive`] requires. To step and sync the simulation from
@@ -144,7 +152,7 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
     /// Launches a wrapper around MuJoCo's C++ viewer. The `max_user_geom` parameter
     /// defines how much space will be allocated for additional, user-defined visual-only geoms.
     /// It can thus be set to 0 if no additional geoms will be drawn by the user.
-    /// Unlike the Rust-native viewer ([`crate::viewer::MjViewer`]), this also accepts a `data` parameter.
+    /// Unlike the Rust-native viewer ([`crate::viewer::Viewer`]), this also accepts a `data` parameter.
     /// Additionally, this just returns a [`MjViewerCpp`] instance directly, without result
     /// as the initialization may fail internally in C++ anyway, which we have no way of checking.
     ///
@@ -153,7 +161,7 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
     /// viewer renders on the same thread.
     ///
     /// # Panics
-    /// Panics if the load thread panics.
+    /// Panics if `max_user_geom` exceeds [`i32::MAX`] or if the load thread panics.
     pub unsafe fn launch_passive(data: MjData<M>, max_user_geom: usize) -> Self {
         let model = data.model();
 
@@ -224,15 +232,15 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
     /// Synchronizes user-added visual-only geometries ([`MjvGeom`]) with the
     /// internal user scene, which MuJoCo's C++ Simulate viewer uses for the
     /// actual additional rendering of user geometries.
-    /// 
-    /// # Note
-    /// This method clears the user-geom buffer contained in the shared state.
+    ///
+    /// Geoms are preserved between calls. To replace them, clear the [`Vec`]
+    /// returned by [`MjCppViewerSharedState::user_geoms_mut`].
     ///
     /// # Panics
     /// Panics when the shared state holds more geoms than the `max_user_geom` given to
     /// [`MjViewerCpp::launch_passive`].
     pub fn sync_user_geoms(&mut self) {
-        let geoms = &mut self.state.lock_unpoison().user_geoms;
+        let geoms = &self.state.lock_unpoison().user_geoms;
         let n_geom = geoms.len();
 
         assert!(n_geom <= self.user_scn.maxgeom() as usize, "too many user geoms");
@@ -241,7 +249,6 @@ impl<M: ModelTypeMut> MjViewerCpp<M> {
         unsafe {
             self.user_scn.ffi_mut().ngeom = n_geom as i32;
             self.user_scn.geoms_mut()[..n_geom].clone_from_slice(geoms);
-            geoms.clear();
         }
     }
 

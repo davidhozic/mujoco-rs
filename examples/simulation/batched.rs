@@ -1,7 +1,11 @@
 //! Example of using the wrapper around MuJoCo's batch API.
 use std::num::NonZero;
 
-use mujoco_rs::{prelude::*, wrappers::{MjBatchRecordBuilder, MjtNum}};
+use mujoco_rs::wrappers::mj_batch::{MjBatch, MjBatchConfig, MjBatchRecordBuilder};
+use mujoco_rs::wrappers::mj_primitive::MjtNum;
+use mujoco_rs::wrappers::mj_model::MjtStage;
+use mujoco_rs::wrappers::mj_data::MjtState;
+use mujoco_rs::prelude::*;
 
 fn main() {
     let model = MjModel::from_xml_string(r#"

@@ -9,8 +9,9 @@ use crate::viewer::ui::widget_extras::{
     name_scalar_row, name_array_row, name_rgba_row, name_rgb_row
 };
 use crate::viewer::ui::{UiEvent, HEADING_FONT, MAIN_FONT, MAX_SPAN_WIDTH};
+use crate::wrappers::mj_visualization::MjvCamera;
+use crate::util::{LockUnpoison, ThreeWayMerge};
 use crate::viewer::ViewerSharedState;
-use crate::util::LockUnpoison;
 
 use super::MODEL_SYNC_MESSAGE_TIMEOUT;
 
@@ -22,7 +23,7 @@ const MODEL_STAT_SYNC_WARNING: &str = "[WARNING] Statistics not synced!";
 
 /// Shows the visualization section of the side panel.
 pub fn show(
-    ui: &mut egui::Ui, events: &mut VecDeque<UiEvent>,
+    ui: &mut egui::Ui, events: &mut VecDeque<UiEvent>, camera: &mut MjvCamera,
     shared_viewer_state: &Arc<Mutex<ViewerSharedState>>,
 )
 {
@@ -39,6 +40,7 @@ pub fn show(
             )
         };
 
+        let (mut vis_old, mut stat_old) = (vis.clone(), stat.clone());
         if !vis_is_editable {
             ui.colored_label(egui::Color32::YELLOW, MODEL_VIS_SYNC_WARNING);
         }
@@ -69,9 +71,10 @@ pub fn show(
             egui::Grid::new("camera_grid").num_columns(2).show(ui, |ui| {
                 ui.label("Orthographic");
                 ui.horizontal_top(|ui| {
-                    let mut ortho_bool = vis.global.orthographic != 0;
+                    let mut ortho_bool = camera.orthographic != 0;
                     if ui.checkbox(&mut ortho_bool, "").changed() {
-                        vis.global.orthographic = if ortho_bool { 1 } else { 0 };
+                        camera.orthographic = i32::from(ortho_bool);
+                        vis.global.orthographic = camera.orthographic;
                     }
                 });
                 ui.end_row();
@@ -228,8 +231,11 @@ pub fn show(
             if lock.model_reloaded {
                 return;
             }
-            *lock.data_passive.model_vis_mut() = vis;
-            *lock.data_passive.model_stat_mut() = stat;
+            // Perform three-way merge with the purpose of only copying fields that changed since last lock,
+            // instead of everything. Doing otherwise would erase any changes made to `data_passive` (e.g., external sync)
+            // while the viewer is processing UI components.
+            ThreeWayMerge::merge(lock.data_passive.model_vis_mut(), &mut vis, &mut vis_old);
+            ThreeWayMerge::merge(lock.data_passive.model_stat_mut(), &mut stat, &mut stat_old);
         }
     });
 }

@@ -29,6 +29,8 @@ address-array mapping:
 | `nhfielddata` | `hfield_adr` | `nhfielddata` |
 | `na` | `actuator_actadr` | `na` |
 | `nJten` | `ten_j_rowadr` | `n_jten()` |
+| `jnt_plastic` | `jnt_plasticadr` | none; the length is that of the joint's `qpos` |
+| `tendon_plastic` | `tendon_plasticadr` | none; the length is fixed at 2 |
 
 Returns `(start_addr, n)`. Address entry `-1` yields `(0, 0)`. For the last element with all
 subsequent entries `-1`, the total-length field is the exclusive end.
@@ -97,6 +99,15 @@ and a reset only sets `parena = 0`); a fresh read of zero is only the kernel han
 For a numeric field the `_mut` accessor is unsafe only because `&mut [T]` also allows reads; do not
 read that as an index hazard.
 
+Judge only the field's own memory:
+
+- A field that MuJoCo fills or zeroes in the call that allocates it is safe to read. A field that is
+  NULL or has length 0 until MuJoCo fills it is also safe.
+- A numeric field that MuJoCo zeroes at creation and reset stays safe, even if a stage that runs too
+  early copies uninitialized numbers into it (`sensordata`, `qacc_smooth`).
+- An enum or `bool` field must never show an invalid value, whatever the cause. If a cheap check can
+  block the cause, add the check. If not, mark the field `(read = unsafe)`.
+
 **How to decide.** Trace the C source, not the header comment:
 
 1. Find the allocation (`mj_arenaAlloc*`, a module-local arena macro) and the pipeline stage that
@@ -119,14 +130,16 @@ read that as an index hazard.
 Generates `fn field(&self) -> &[T]` and the `_mut` variant via `(offset, len)` and
 `data_ptr.add(offset).cast::<T>()`. The cast target must match `type_` in the info struct.
 
-### `info_method!(Kind, ffi_model, element_type, id, fields...)`
-Generates per-element accessors (`body()`, `joint()`, ...) on `MjModel`/`MjData`. A field entry is a
-static stride (`xpos: 3` -> `id * 3` offset, 3-element slice), a dynamic view via
-`mj_model_dyn_range!`, or a zero stride returned as `Option::None`.
+### `info_with_view!(Kind [model], element, [rw fields], [ro fields], [optional fields])`
+Generates the lookup method (`body()`, `joint()`, ...) on `MjModel`/`MjData` and the `Info`, `View`
+and `ViewMut` types. One field entry holds the FFI prefix, the type and the length:
+`[prefix_] field: Type [force] = [length]`. The length has one of three forms:
 
-> **WARNING**: Each element type has TWO macro blocks. Verify strides in the `info_method!` block
-> (stride numbers, first half of the file, where bugs live), NOT the `info_with_view!` block
-> (types and doc strings, second half); its annotations can be right while the stride is wrong.
+- `[3]`: a fixed stride (`id * 3` offset, 3-element slice).
+- `[stride nuser_body]`: a stride that the model holds; `* k` scales it.
+- `[range nv]`: a range from `mj_model_dyn_range!`; `* k` scales it.
+
+An entry in the optional list gives `None` when the element owns no values in that array.
 
 ### `c_str_as_str_method!(field, inner_field, len)`
 Getter returns `&str` via `CStr::from_ptr`; setter copies into the fixed `[i8; N]` buffer with
@@ -136,8 +149,8 @@ Getter returns `&str` via `CStr::from_ptr`; setter copies into the fixed `[i8; N
 Wraps `bytemuck::checked::try_cast_mut`. Valid only when target and source match in size and
 alignment.
 
-## Verification checklist when adding/reviewing an `info_method!` field
-1. Read the actual stride in the `info_method!` invocation; write it down.
+## Verification checklist when adding/reviewing an `info_with_view!` field
+1. Read the actual length (`= [...]`) in the `info_with_view!` entry; write it down.
 2. Find the field in `mujoco/include/mujoco/mjmodel.h` (or `mjdata.h`); read its dimension comment
    (e.g. `// (nbody x 3)`).
 3. The two must match exactly. Element types: `mjtNum` = `f64`, `int` = `i32`, `mjtByte` = `u8`.

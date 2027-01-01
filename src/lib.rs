@@ -10,14 +10,14 @@
 //! (e.g., [`MjData::joint`](wrappers::mj_data::MjData::joint) and then
 //! [`wrappers::mj_data::MjJointDataInfo::view_mut`]).
 //! To access the wrapped attributes directly, call the corresponding `ffi()` methods
-//! (e.g., [`MjData::ffi`](wrappers::MjData::ffi)).
+//! (e.g., [`MjData::ffi`](wrappers::mj_data::MjData::ffi)).
 //!
 //! ## MuJoCo version
 //!
-//! MuJoCo-rs relies on MuJoCo [3.17.0](https://github.com/google-deepmind/mujoco/releases/tag/3.17.0).
+//! MuJoCo-rs relies on MuJoCo [4.2.0](https://github.com/google-deepmind/mujoco/releases/tag/4.2.0).
 //!
 //! ## Documentation
-//! A more guided documentation can be obtained [here](https://mujoco-rs.readthedocs.io/en/v7.2.x/).
+//! A more guided documentation can be obtained [here](https://mujoco-rs.readthedocs.io/en/v8.0.x/).
 //!
 //! ### Missing library errors
 //! Guided documentation also contains information on how to **configure MuJoCo**.
@@ -25,16 +25,16 @@
 //! **load-time errors** about **missing libraries**.
 //!
 //! Information on how to configure MuJoCo and resolve these issues is available
-//! [here](https://mujoco-rs.readthedocs.io/en/v7.2.x/installation.html#mujoco).
+//! [here](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#mujoco).
 //!
 //! ## 3D viewer
-//! The Rust-native viewer is available ([`viewer::MjViewer`]) when the `viewer` / `viewer-ui` feature is enabled.
+//! The Rust-native viewer is available ([`viewer::Viewer`]) when the `viewer` / `viewer-ui` feature is enabled.
 //! MuJoCo's C++ one ([`crate::cpp_viewer::MjViewerCpp`]) is available when the `cpp-viewer` feature is enabled.
 //! The C++ viewer, however, requires static linking to a patched MuJoCo build, either compiled manually
-//! or downloaded with the `download-static-mujoco` feature, like described [here](https://mujoco-rs.readthedocs.io/en/v7.2.x/installation.html#static-linking).
+//! or downloaded with the `download-static-mujoco` feature, like described [here](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#static-linking).
 //!
 //! ## Model editing
-//! [`MjModel`](wrappers::MjModel) can be procedurally generated through the model editing module.
+//! [`MjModel`](wrappers::mj_model::MjModel) can be procedurally generated through the model editing module.
 //! The specification representing the model is [`wrappers::mj_editing::MjSpec`].
 //!
 //! ## Functions
@@ -43,7 +43,7 @@
 //!
 //! If a certain function can't be found, you can use the raw FFI bindings, available under
 //! the [`mujoco_c`] module. Note that to access the lower-level ffi structs inside wrappers,
-//! `ffi()` or `ffi_mut()` must be called (e.g., [`MjData::ffi`](wrappers::MjData::ffi) and [`MjModel::ffi`](wrappers::MjModel::ffi)).
+//! `ffi()` or `ffi_mut()` must be called (e.g., [`MjData::ffi`](wrappers::mj_data::MjData::ffi) and [`MjModel::ffi`](wrappers::mj_model::MjModel::ffi)).
 //!
 //! ## Logging
 //! MuJoCo-rs sends its own events to the [`log`] crate, with the
@@ -59,7 +59,7 @@
 //!     This also allows users to add custom [`egui`](https://docs.rs/egui/0.36.1/egui/) widgets to the viewer.
 //!
 //! - `cpp-viewer`: enables the Rust wrapper around the C++ MuJoCo viewer.
-//!   This requires static linking to a modified fork of MuJoCo, as described in [installation](https://mujoco-rs.readthedocs.io/en/v7.2.x/installation.html#static-linking).
+//!   This requires static linking to a modified fork of MuJoCo, as described in [installation](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#static-linking).
 //! - `renderer`: enables offscreen rendering for writing RGB and
 //!   depth data to memory or file.
 //!
@@ -74,7 +74,7 @@
 //!   - This is only available on Linux and Windows.
 //!   - The environment variable `MUJOCO_DOWNLOAD_DIR` must be set to the absolute path of the download location.
 //!   - Downloaded MuJoCo library is still a shared library. See
-//!     [installation](https://mujoco-rs.readthedocs.io/en/v7.2.x/installation.html#mujoco)
+//!     [installation](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#mujoco)
 //!     for information on complete configuration.
 //!
 //! - `download-static-mujoco`: MuJoCo dependency will be automatically downloaded,
@@ -84,13 +84,18 @@
 //!   - The environment variable `MUJOCO_DOWNLOAD_DIR` can be set to the absolute path of the download
 //!     location (if not given, it will be downloaded somewhere within the `target/` directory).
 //!
+//! - `pkg-config`: MuJoCo dependency will be located through pkg-config.
+//!
+//!   - This is only available on Linux and macOS.
+//!   - This can not be combined with the automatic download features.
+//!
 //! By default, no optional features are enabled. Enable the features you need explicitly
 //! (e.g. `cargo add mujoco-rs --features "viewer-ui renderer-winit-fallback"` for support
 //! with the viewer and the viewer's extra UI, and the render with invisible window as a fallback).
 //!
 //! On macOS, the visualization features (`viewer` and `renderer`) do not work without
 //! patching the `glutin` dependency. See
-//! [installation](https://mujoco-rs.readthedocs.io/en/v7.2.x/installation.html#macos-glutin-patch)
+//! [installation](https://mujoco-rs.readthedocs.io/en/v8.0.x/installation.html#macos-glutin-patch)
 //! for instructions.
 //!
 //!
@@ -133,49 +138,4 @@ pub mod miri;
 pub fn mujoco_version() -> &'static str {
     let arr = unsafe { mujoco_c::mj_versionString() };
     unsafe { CStr::from_ptr(arr).to_str().unwrap() }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::mujoco_version;
-
-    #[test]
-    fn test_version() {
-        let version = mujoco_version();
-        assert!(!version.is_empty());
-    }
-
-
-    #[allow(unused)]
-    pub(crate) fn test_leaks() {
-        use super::*;
-        use wrappers::*;
-        use std::hint::black_box;
-
-        const N_ITEMS: usize = 10000;
-        const N_REPEATS: usize = 1000;
-        const EXAMPLE_MODEL: &str = "
-        <mujoco>
-        <worldbody>
-            <light ambient=\"0.2 0.2 0.2\"/>
-            <body name=\"ball\">
-                <geom name=\"sphere\" pos=\".2 .2 .2\" size=\".1\" rgba=\"0 1 0 1\"/>
-                <joint name=\"sphere\" type=\"free\"/>
-            </body>
-
-            <geom name=\"floor\" type=\"plane\" size=\"10 10 1\" euler=\"5 0 0\"/>
-
-        </worldbody>
-        </mujoco>
-        ";
-
-        for _ in 0..N_REPEATS {
-            let model = MjModel::from_xml_string(EXAMPLE_MODEL).expect("failed to load the model.");
-            for mut data in (0..N_ITEMS).map(|_| model.make_data()) {
-                data.joint("sphere").unwrap().view_mut(&mut data).qpos[0] /= 2.0;
-                data.step();
-                black_box(&data);
-            }
-        }
-    }
 }

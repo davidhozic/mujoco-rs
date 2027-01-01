@@ -10,12 +10,12 @@ use crate::viewer::ui::MAIN_FONT;
 use crate::viewer::ui::widget_extras::SearchBar;
 use crate::util::LockUnpoison;
 
+use super::inspector_window;
+
 /// Returns the name of each equality of `model`, in ID order.
 pub fn names(model: &MjModel) -> impl Iterator<Item = String> {
-    (0..model.neq()).map(|i| {
-        if let Some(name) = model.id_to_name(MjtObjBase::mjOBJ_EQUALITY, i as usize) {
-            name.to_string()
-        } else { format!("Equality {i}") }
+    (0..model.neq() as usize).map(|equality_id| {
+        model.display_name(MjtObjBase::mjOBJ_EQUALITY, "Equality", equality_id)
     })
 }
 
@@ -30,12 +30,7 @@ pub fn show(
         search_bar.clear();
     }
 
-    egui::Window::new("Equality")
-        .id(egui::Id::new("mujoco_rs_equality_window"))
-        .scroll(true)
-        .drag_to_scroll(egui::scroll_area::DragScroll::Always)
-        .open(open)
-        .show(ui, |ui|
+    inspector_window("Equality", "mujoco_rs_equality_window", open).show(ui, |ui|
     {
         /* Search bar */
         search_bar.show(ui);

@@ -16,7 +16,7 @@ Model editing
 The most general way to create an |mj_model| instance is by loading an XML file
 via :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>from_xml`.
 Due to |mj_model| only allowing (some) changes to parameters and not to the actual
-geometry, MuJoCo introduced `Model Editing <https://mujoco.readthedocs.io/en/3.17.0/programming/modeledit.html>`_.
+geometry, MuJoCo introduced `Model Editing <https://mujoco.readthedocs.io/en/4.2.0/programming/modeledit.html>`_.
 
 In MuJoCo-rs, we created a high-level wrapper around MuJoCo's C API, which provides
 safe wrappers around C structs, as well as methods. Aside from that, we try to stay faithful
@@ -91,8 +91,9 @@ To mutably access the specification's world body, we can use the
 We can now add our ball's body, geom and joint like so:
 
 .. code-block:: rust
-    :emphasize-lines: 7-17
+    :emphasize-lines: 8-18
 
+    use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
     use mujoco_rs::prelude::*;
 
     fn main() {
@@ -134,8 +135,9 @@ We can now add our ball's body, geom and joint like so:
 Finally, we can now add the base plane, like so:
 
 .. code-block:: rust
-    :emphasize-lines: 19-22
+    :emphasize-lines: 20-23
 
+    use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
     use mujoco_rs::prelude::*;
 
     fn main() {
@@ -170,8 +172,9 @@ The specification can also be saved to an MJCF (XML) file. By default (compiler 
 model was not compiled (``compile()``):
 
 .. code-block:: rust
-    :emphasize-lines: 24-28
+    :emphasize-lines: 25-29
 
+    use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
     use mujoco_rs::prelude::*;
 
     fn main() {
@@ -212,8 +215,8 @@ as described in the :ref:`basic_sim` chapter. The swap keeps the existing |mj_da
 only a compatible model, which can be checked by
 :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>is_compatible_with_model`.
 A compatible model shares the same element tree, type of each element (joint, geom, site, etc.),
-material of each element, and every size that fixes an |mj_data| buffer, such as
-``nuserdata``, ``na`` and ``nout``. Most numeric attribute changes therefore keep compatibility,
+material of each element, total length of names and asset paths, and every size that fixes
+an |mj_data| buffer, such as ``nuserdata``, ``na`` and ``nout``. Most numeric attribute changes therefore keep compatibility,
 while structural changes (e.g., an added or deleted element, a changed joint type, etc.) break compatibility.
 
 
@@ -239,7 +242,7 @@ except under the following situations:
 
 Note that these attachments don't include just direct attachments of |mj_spec|, but also
 any other model-editing element. Attaching inside a single |mj_spec| shares nothing.
-The restriction is a consequence of MuJoCo using non-atomic reference counting.
+The restriction exists because the attached specifications share state that MuJoCo does not synchronize.
 
 Sending a |mj_spec| to another thread does not compile:
 
@@ -258,9 +261,9 @@ Sending a |mj_spec| to another thread does not compile:
 .. code-block:: text
 
     error[E0277]: `NonNull<mjSpec_>` cannot be sent between threads safely
-    note: required because it appears within the type `mujoco_rs::wrappers::MjSpec`
+    note: required because it appears within the type `mujoco_rs::prelude::MjSpec`
 
-When the conditions above hold, wrap the specification via
+When none of situations above apply, wrap the specification via
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>into_sendable`:
 
 .. code-block:: rust
@@ -360,7 +363,7 @@ The example below attaches a one-body specification under a frame of another spe
 
 More on attachment is available in MuJoCo's
 `official documentation on attachment
-<https://mujoco.readthedocs.io/en/3.17.0/programming/modeledit.html#attachment>`__.
+<https://mujoco.readthedocs.io/en/4.2.0/programming/modeledit.html#attachment>`__.
 
 .. danger::
 
@@ -398,12 +401,12 @@ The world body does carry it, and it returns
 frees the element during the deletion, so a second deletion of the same element is use-after-free. The caller carries three obligations:
 
 - Delete each element at most once.
-- Do not delete an element that the deletion of a body or a frame already took out of the
-  specification.
-- Do not use the handle of an element that the deletion of a body or a frame freed.
+- Do not delete an element that an earlier deletion already took out of the specification.
+- Do not use the handle of an element that an earlier deletion freed.
 
 Deleting a body or a frame deletes its whole subtree, and it frees every actuator, sensor,
-tendon, equality, pair and exclude that refers to the subtree. The last two obligations follow from
+tendon, equality, pair and exclude that refers to the subtree. The deletion of any element also
+frees the tuples that refer to it. The last two obligations follow from
 that: an iterator collected before such a deletion still hands out the handles it took.
 
 The borrow checker covers the ordinary case, because a handle borrows the specification and a
@@ -426,7 +429,7 @@ handle the loop holds belongs to a live element.
 
 Class inheritance (defaults)
 ==============================
-MuJoCo supports `default classes <https://mujoco.readthedocs.io/en/3.17.0/XMLreference.html#default>`_,
+MuJoCo supports `default classes <https://mujoco.readthedocs.io/en/4.2.0/XMLreference.html#default>`_,
 which allow shared attribute values to be set in one place and then inherited by multiple elements.
 In MuJoCo-rs, default classes can be created with
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>add_default`.
@@ -560,7 +563,7 @@ Existing elements can be looked up by name. |mj_spec| exposes a finder method (a
 a body of its subtree is found with
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>child` /
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>child_mut`.
-The search is recursive, and it returns the body itself when its own name matches.
+The search is recursive. It does not match the body itself, except for the world body.
 Every finder returns an ``Option`` that is ``None`` when no element with that name exists.
 
 After compilation, an element's numeric id in the resulting |mj_model| can be retrieved with
@@ -640,12 +643,14 @@ config struct --- :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>PositionCo
 :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>OrientationConfig` --- in which those nullable
 parameters are ``Option`` fields. A config is built either with struct-update syntax or with the
 chainable ``with_*`` builder methods (which take the inner value and wrap optional fields in
-``Some``), so only the relevant fields need to be set; everything else stays at its MuJoCo default:
+``Some``), so only the relevant fields need to be set. An ``Option`` field that is not set stays at its MuJoCo
+default, while other fields (e.g., ``kp``) default to 0:
 
 .. code-block:: rust
 
-    use mujoco_rs::prelude::*;
     use mujoco_rs::wrappers::mj_editing::DcMotorConfig;
+    use mujoco_rs::wrappers::mj_model::MjtTrn;
+    use mujoco_rs::prelude::*;
 
     fn main() {
         let mut spec = MjSpec::new();
@@ -673,33 +678,34 @@ always-valid ones (``set_to_motor``, ``set_to_velocity``, ``set_to_cylinder``) r
 
 Procedural flex generation
 ==========================
-A `flexcomp <https://mujoco.readthedocs.io/en/3.17.0/XMLreference.html#body-flexcomp>`_ procedurally
+A `flexcomp <https://mujoco.readthedocs.io/en/4.2.0/XMLreference.html#body-flexcomp>`_ procedurally
 generates a deformable |mjs_flex| together with its supporting bodies, joints, and optional
 equality constraints --- handy for cloth, ropes, and soft volumes. In MuJoCo-rs it is created with
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>add_flexcomp` (or the fallible
 :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp`).
 
 The generation is configured through a ``Default``-able
-:docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig`, using the same ``with_*``
+:docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig`, using the same ``with_*``
 builder pattern as the actuator configs above: only the fields you set deviate from MuJoCo's
 defaults, and unset optional fields fall back to the compiler's own defaults. ``add_flexcomp``
 returns the created |mjs_flex|, which can be tweaked further (for example its self-collision mode).
 
 .. code-block:: rust
 
+    use mujoco_rs::wrappers::mj_editing::FlexcompConfig;
     use mujoco_rs::prelude::*;
 
     fn main() {
         let mut spec = MjSpec::new();
 
         // A 5x5 cloth-like 2D grid, held together by edge equality constraints.
-        let config = MjFlexcompConfig::default()
+        let config = FlexcompConfig::default()
             .with_type("grid")
             .with_dim(2)
             .with_count([5, 5, 1])
             .with_spacing([0.1, 0.1, 0.1])
             .with_mass(1.0)
-            .with_equality(1);  // 0 none, 1 edge, 2 vertex, 3 strain
+            .with_equality(1);  // 0 none, 1 edge, 3 strain
 
         spec.world_body_mut().add_flexcomp("cloth", &config);
         spec.compile().expect("failed to compile");

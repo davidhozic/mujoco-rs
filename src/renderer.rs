@@ -1,14 +1,18 @@
-//! Module related to implementation of the [`MjRenderer`].
+//! Module related to implementation of the [`Renderer`].
+use crate::wrappers::mj_visualization::{MjvCamera, MjvGeom, MjvOption, MjvPerturb, MjvScene};
+use crate::wrappers::mj_rendering::{MjrContext, MjrRectangle, MjtFontScale};
 use crate::wrappers::mj_model::traits::ModelType;
-use crate::wrappers::mj_visualization::MjvScene;
-use crate::wrappers::mj_rendering::MjrContext;
+use crate::wrappers::mj_model::MjModel;
+use crate::wrappers::mj_data::MjData;
 
 #[cfg(target_os = "linux")]
 use crate::renderer::egl::GlStateEgl;
 
-use crate::vis_common::{sync_geoms, flip_image_vertically, write_png};
+use crate::vis_common::{
+    depth_range, encode_depth, flip_image_vertically, linearize_depth, model_near_far,
+    write_png
+};
 use crate::builder_setters;
-use crate::prelude::*;
 
 use bitflags::bitflags;
 #[cfg(all(feature = "renderer-winit-fallback", target_os = "linux"))]
@@ -25,9 +29,6 @@ use std::fs::File;
 /// Exported `png` crate for convenience.
 pub use png;
 
-/// Scale factor for converting normalized [0..1] depth to u16.
-const DEPTH_U16_SCALE: f32 = u16::MAX as f32;
-
 #[cfg(feature = "renderer-winit-fallback")]
 mod universal;
 
@@ -40,13 +41,6 @@ mod egl;
 
 /// Default headroom of internal visual-only geom slots, added on top of the model's `ngeom`.
 const EXTRA_INTERNAL_VISUAL_GEOMS: u32 = 100;
-
-/// Compute the depth near/far clip planes in metres from the model.
-fn model_near_far(model: &MjModel) -> (f32, f32) {
-    let map = &model.vis().map;
-    let extent = model.stat().extent as f32;
-    (map.znear * extent, map.zfar * extent)
-}
 
 
 /// GlState enum wrapper. By default, headless implementation will be used
@@ -82,7 +76,10 @@ impl GlState {
             },
 
             #[cfg(target_os = "linux")]
-            _ => {}
+            Err(e) => warn!(
+                "using winit (invisible window) as a fallback \
+                (after trying EGL) has failed: {e:?}"
+            ),
         }
 
         #[cfg(target_os = "linux")]
@@ -101,9 +98,9 @@ impl GlState {
 }
 
 
-/// A builder for [`MjRenderer`].
+/// A builder for [`Renderer`].
 #[derive(Debug, Clone)]
-pub struct MjRendererBuilder {
+pub struct RendererBuilder {
     width: u32,
     height: u32,
     num_visual_internal_geom: u32,
@@ -116,7 +113,7 @@ pub struct MjRendererBuilder {
     opts: MjvOption,
 }
 
-impl MjRendererBuilder {
+impl RendererBuilder {
     /// Create a builder with default configuration.
     /// Defaults are:
     /// - `width` and `height`: `0`. When *both* stay `0`, the model's `offwidth` and `offheight`
@@ -178,21 +175,21 @@ which can be configured at the top of the model's XML like so:
             Note that the total number of geoms in the internal scene will be
             `model.ngeom` + `num_visual_internal_geom` + `num_visual_user_geom`.";
 
-        num_visual_user_geom: u32;      "maximum number of additional visual-only user geoms (drawn by the user).";
+        num_visual_user_geom: u32;      "scene space reserved for visual-only user geoms (drawn by the user).";
         rgb: bool;                      "RGB rendering enabled (true) or disabled (false).";
         depth: bool;                    "depth rendering enabled (true) or disabled (false).";
-        png_compression: png::Compression; "PNG compression level used by [`MjRenderer::save_rgb`] and [`MjRenderer::save_depth`].";
+        png_compression: png::Compression; "PNG compression level used by [`Renderer::save_rgb`] and [`Renderer::save_depth`].";
         font_scale: MjtFontScale;       "font scale of drawn text (with [MjrContext]).";
         camera: MjvCamera;              "camera used for drawing.";
         opts: MjvOption;                "visualization options.";
     }
 
-    /// Builds a [`MjRenderer`].
+    /// Builds a [`Renderer`].
     ///
     /// This creates the rendering context, which can stop the process; see [`MjrContext::new`].
     ///
     /// # Returns
-    /// On success, returns [`Ok`] variant containing the [`MjRenderer`].
+    /// On success, returns [`Ok`] variant containing the [`Renderer`].
     /// # Errors
     /// - [`RendererError::ZeroDimension`] if only one of `width` and `height` is zero, or if both
     ///   are zero and the model's `offwidth` or `offheight` is zero.
@@ -200,11 +197,17 @@ which can be configured at the top of the model's XML like so:
     /// - [`RendererError::EventLoopError`] if the event loop fails to initialize, and
     ///   [`RendererError::GlInitFailed`] if the fallback window initialization fails (feature
     ///   `renderer-winit-fallback`, targets other than Linux).
+    ///   Note that this error also happens when multiple renderers are (re-)created due to [`winit`]
+    ///   only allowing one event loop to be created.
     ///
     /// # Panics
-    /// Panics if the GL display reports no framebuffer configuration for the fallback window
-    /// (feature `renderer-winit-fallback`).
-    pub fn build(self, model: &MjModel) -> Result<MjRenderer, RendererError> {
+    /// - Panics if the GL display reports no framebuffer configuration for the fallback window
+    ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the fallback window is initialized outside the main thread
+    ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the total number of geoms (the model's and the additional ones) exceeds
+    ///   [`i32::MAX`].
+    pub fn build(self, model: &MjModel) -> Result<Renderer, RendererError> {
         // Assume model's maximum should be used
         let mut height = self.height;
         let mut width = self.width;
@@ -240,12 +243,13 @@ which can be configured at the top of the model's XML like so:
         );
 
         // Construct the renderer and create allocated buffers.
-        let renderer = MjRenderer {
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
+        let renderer = Renderer {
             scene, user_scene, context, camera: self.camera, option: self.opts,
             flags: RendererFlags::empty(), rgb: None, depth: None,
             width: width as usize, height: height as usize, gl_state,
             png_compression: self.png_compression, font_scale: self.font_scale,
-            near, far, extra_geom,
+            near, far, extra_geom, user_geoms: Vec::new()
         }   // These require special care
             .with_rgb_rendering(self.rgb)
             .with_depth_rendering(self.depth);
@@ -256,8 +260,8 @@ which can be configured at the top of the model's XML like so:
 }
 
 
-/// Delegates to [`MjRendererBuilder::new`].
-impl Default for MjRendererBuilder {
+/// Delegates to [`RendererBuilder::new`].
+impl Default for RendererBuilder {
     fn default() -> Self {
         Self::new()
     }
@@ -266,9 +270,11 @@ impl Default for MjRendererBuilder {
 /// A renderer for rendering 3D scenes.
 /// By default, RGB rendering is enabled and depth rendering is disabled.
 #[derive(Debug)]
-pub struct MjRenderer {
+pub struct Renderer {
     scene: MjvScene,
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms()")]
     user_scene: MjvScene,
+    user_geoms: Vec<MjvGeom>,
     context: MjrContext,
 
     /* OpenGL */
@@ -298,21 +304,20 @@ pub struct MjRenderer {
     height: usize,
 }
 
-impl MjRenderer {
+impl Renderer {
     /// Construct a new renderer.
     /// The `max_user_geom` parameter
     /// defines how much space will be allocated for additional, user-defined visual-only geoms.
     /// It can thus be set to 0 if no additional geoms will be drawn by the user.
     /// # Scene allocation
-    /// The renderer uses two scenes:
-    /// - the internal scene: used by the renderer to draw the model's state.
-    /// - the user scene: used by the user to add additional geoms to the internal scene
+    /// The renderer draws the model's state through an internal scene. User geoms
+    /// ([`Renderer::user_geoms_mut`]) get copied to it upon each render.
     ///
     /// The **internal scene** allocates the amount of space needed to fit every pre-existing
     /// model geom + user visual-only geoms + additional visual-only geoms that aren't from the user (e.g., tendons).
     /// By default, the renderer reserves 100 extra geom slots for drawing the additional visual-only geoms.
-    /// If that is not enough or it is too much, you can construct [`MjRenderer`] via its builder
-    /// ([`MjRenderer::builder`]), which allows more configuration.
+    /// If that is not enough or it is too much, you can construct [`Renderer`] via its builder
+    /// ([`Renderer::builder`]), which allows more configuration.
     ///
     /// <div class="warning">
     ///
@@ -326,34 +331,41 @@ impl MjRenderer {
     /// ```
     ///
     /// </div>
+    /// 
     /// # Returns
-    /// On success, returns [`Ok`] variant containing the [`MjRenderer`].
+    /// On success, returns [`Ok`] variant containing the [`Renderer`].
+    /// 
     /// # Errors
     /// - [`RendererError::ZeroDimension`] if only one of `width` and `height` is zero, or if both
     ///   are zero and the model's `offwidth` or `offheight` is zero.
     /// - [`RendererError::GlutinError`] if OpenGL initialization fails. On Linux this also reports
-    ///   a failed winit fallback, because the initializer keeps the EGL error and drops the
-    ///   fallback's own error.
+    ///   a failed winit fallback, whose own error is logged via the `log` crate as a warning.
     /// - [`RendererError::EventLoopError`] if the event loop fails to initialize, and
     ///   [`RendererError::GlInitFailed`] if the fallback window initialization fails (feature
     ///   `renderer-winit-fallback`, targets other than Linux).
+    ///   Note that this also happens when multiple renderers are (re-)created, as [`winit`] only
+    ///   allows one event loop to be created per process (even if the prior loop is closed).
     ///
     /// # Panics
-    /// Panics if the GL display reports no framebuffer configuration for the fallback window
-    /// (feature `renderer-winit-fallback`).
+    /// - Panics if the GL display reports no framebuffer configuration for the fallback window
+    ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the fallback window is initialized outside the main thread
+    ///   (feature `renderer-winit-fallback`).
+    /// - Panics if the total number of geoms (the model's and the additional ones) exceeds
+    ///   [`i32::MAX`].
     pub fn new(model: &MjModel, width: usize, height: usize, max_user_geom: usize) -> Result<Self, RendererError> {
         // Saturate instead of truncating: `as u32` would turn an over-large value into a small
         // valid one, so the renderer would silently use dimensions the caller never asked for.
-        MjRendererBuilder::new()
+        RendererBuilder::new()
             .width(width.try_into().unwrap_or(u32::MAX))
             .height(height.try_into().unwrap_or(u32::MAX))
             .num_visual_user_geom(max_user_geom.try_into().unwrap_or(u32::MAX))
             .build(model)
     }
 
-    /// Create a [`MjRendererBuilder`] to configure [`MjRenderer`].
-    pub fn builder() -> MjRendererBuilder {
-        MjRendererBuilder::new()
+    /// Create a [`RendererBuilder`] to configure [`Renderer`].
+    pub fn builder() -> RendererBuilder {
+        RendererBuilder::new()
     }
 
     /// Return an immutable reference to the internal scene.
@@ -362,13 +374,42 @@ impl MjRenderer {
     }
 
     /// Return an immutable reference to a user scene for drawing custom visual-only geoms.
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms()")]
     pub fn user_scene(&self) -> &MjvScene {
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         &self.user_scene
     }
 
     /// Return a mutable reference to a user scene for drawing custom visual-only geoms.
+    #[deprecated(since = "8.0.0", note = "replaced with user_geoms_mut()")]
     pub fn user_scene_mut(&mut self) -> &mut MjvScene {
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
         &mut self.user_scene
+    }
+
+    /// Returns an immutable slice to the user geoms, which get copied to
+    /// the internal rendered scene upon each render.
+    ///
+    /// Geoms are preserved between calls to [`Renderer::sync_data`],
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
+    pub fn user_geoms(&self) -> &[MjvGeom] {
+        &self.user_geoms
+    }
+
+    /// Returns a mutable reference to the [`Vec`] that holds user geoms, which get copied to
+    /// the internal rendered scene upon each render.
+    ///
+    /// Geoms are preserved between calls to [`Renderer::sync_data`],
+    /// however, a sync that changes to an incompatible [`MjModel`] clears them
+    /// (see [`MjModel::is_compatible_with_model`]).
+    ///
+    /// Geoms that would overflow the scene buffer are skipped. Invalid geoms make
+    /// [`Renderer::render`] return an error (see [`MjvScene::copy_user_geoms`]).
+    ///
+    /// Note that `size` is not converted like in [`MjvScene::create_geom`] (see [`MjvGeom`]).
+    pub fn user_geoms_mut(&mut self) -> &mut Vec<MjvGeom> {
+        &mut self.user_geoms
     }
 
     /// Return an immutable reference to visualization options.
@@ -576,7 +617,7 @@ impl MjRenderer {
         self
     }
 
-    /// Set the PNG compression level used by [`MjRenderer::save_rgb`] and [`MjRenderer::save_depth`].
+    /// Set the PNG compression level used by [`Renderer::save_rgb`] and [`Renderer::save_depth`].
     pub fn set_png_compression(&mut self, compression: png::Compression) {
         self.png_compression = compression;
     }
@@ -590,6 +631,7 @@ impl MjRenderer {
     /// Update the scene with new data from data.
     /// When `data`'s model is not compatible with the renderer's scene or rendering context, the
     /// internal scene, the user scene and the rendering context are recreated for the new model.
+    /// This also clears the user geoms.
     /// Recreating the context can stop the process; see [`MjrContext::new`].
     ///
     /// # Errors
@@ -598,8 +640,9 @@ impl MjRenderer {
     ///   [`MjrContext`]).
     ///
     /// # Panics
-    /// Panics if the renderer's camera is a fixed camera whose `fixedcamid` is out of range for
-    /// `data`'s model.
+    /// Panics if the renderer's camera is not valid for `data`'s model
+    /// (see [`MjvScene::update_with_catmask`]).
+    #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
     pub fn sync_data<M: ModelType>(&mut self, data: &mut MjData<M>) -> Result<(), RendererError> {
         if !(
             self.scene.is_compatible_with_model(data.model()) &&
@@ -615,7 +658,9 @@ impl MjRenderer {
             let new_ngeom = data.model().ffi().ngeom as usize;
             self.scene = MjvScene::new(data.model(), new_ngeom + self.extra_geom);
             self.user_scene = MjvScene::new(data.model(), user_geom_cap);
-            (self.near, self.far) = model_near_far(data.model());
+
+            // Clear old geoms, which are possibly incompatible with the new model.
+            self.user_geoms.clear();
 
             // Recreate the rendering context so that GPU resources (textures,
             // meshes, heightfields, skins) match the new model.
@@ -625,6 +670,7 @@ impl MjRenderer {
             self.context.change_font(self.font_scale);
         }
 
+        (self.near, self.far) = model_near_far(data.model());
         self.scene.update(data, &self.option, &MjvPerturb::default(), &mut self.camera);
         Ok(())
     }
@@ -641,12 +687,12 @@ impl MjRenderer {
     /// - If `WIDTH * HEIGHT` doesn't match the rendered pixel count.
     /// - If RGB rendering is disabled.
     ///
-    /// Use [`MjRenderer::try_rgb`] for a fallible alternative.
+    /// Use [`Renderer::try_rgb`] for a fallible alternative.
     pub fn rgb<const WIDTH: usize, const HEIGHT: usize>(&self) -> &[[[u8; 3]; WIDTH]; HEIGHT] {
         self.try_rgb::<WIDTH, HEIGHT>().unwrap()
     }
 
-    /// Fallible version of [`MjRenderer::rgb`].
+    /// Fallible version of [`Renderer::rgb`].
     /// # Returns
     /// On success, returns [`Ok`] variant containing the rendered RGB image.
     /// # Errors
@@ -677,12 +723,12 @@ impl MjRenderer {
     ///   so swapped dimensions pass and return a sheared image.
     /// - If depth rendering is disabled.
     ///
-    /// Use [`MjRenderer::try_depth`] for a fallible alternative.
+    /// Use [`Renderer::try_depth`] for a fallible alternative.
     pub fn depth<const WIDTH: usize, const HEIGHT: usize>(&self) -> &[[f32; WIDTH]; HEIGHT] {
         self.try_depth::<WIDTH, HEIGHT>().unwrap()
     }
 
-    /// Fallible version of [`MjRenderer::depth`].
+    /// Fallible version of [`Renderer::depth`].
     /// # Returns
     /// On success, returns [`Ok`] variant containing the rendered depth image.
     /// # Errors
@@ -732,7 +778,7 @@ impl MjRenderer {
     /// When `normalize` is `false`, the depth values are mapped using the model's camera
     /// near/far clip planes as the range, providing a fixed (frame-independent) mapping.
     ///
-    /// Use of [`MjRenderer::save_depth_raw`] is recommended if performance is critical, as
+    /// Use of [`Renderer::save_depth_raw`] is recommended if performance is critical, as
     /// it skips PNG encoding and also saves the true depth values directly.
     /// # Returns
     /// An [`Ok`]`((min, max))` is returned, where min and max represent the normalization parameters.
@@ -741,28 +787,14 @@ impl MjRenderer {
     /// - [`RendererError::IoError`] if a file I/O operation fails.
     pub fn save_depth<T: AsRef<Path>>(&self, path: T, normalize: bool) -> Result<(f32, f32), RendererError> {
         if let Some(depth) = &self.depth {
-            let (norm, min, max) =
-            if normalize {
-                let max = depth.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let min = depth.iter().cloned().fold(f32::INFINITY, f32::min);
-                let range = max - min;
-                if range == 0.0 {
-                    (vec![0u8; depth.len() * 2].into_boxed_slice(), min, max)
-                } else {
-                    (depth.iter().flat_map(|&x| (((x - min) / range * DEPTH_U16_SCALE).clamp(0.0, DEPTH_U16_SCALE) as u16).to_be_bytes()).collect::<Box<_>>(), min, max)
-                }
-            }
-            else {
-                // Use model's camera near/far clip planes as the fixed normalization range.
-                // After linearization (in render()), depth values are in meters within [near, far].
-                let near = self.near;
-                let far = self.far;
-                (depth.iter().flat_map(|&x| (((x - near) / (far - near) * DEPTH_U16_SCALE).clamp(0.0, DEPTH_U16_SCALE) as u16).to_be_bytes()).collect::<Box<_>>(), near, far)
-            };
+            // Without normalization, use the model's near/far clip planes as the fixed range.
+            // After linearization (in render()), depth values are in meters within [near, far].
+            let (min, max) = if normalize { depth_range(depth) } else { (self.near, self.far) };
+            let encoded = encode_depth(depth, min, max);
 
             write_png(
                 path,
-                &norm,
+                &encoded,
                 self.width as u32,
                 self.height as u32,
                 png::ColorType::Grayscale,
@@ -791,6 +823,8 @@ impl MjRenderer {
 
             let bytes: &[u8] = bytemuck::cast_slice(depth);
             writer.write_all(bytes)?;
+            // A drop of the writer would discard the error of the last write.
+            writer.flush()?;
             Ok(())
         }
         else {
@@ -799,23 +833,39 @@ impl MjRenderer {
     }
 
     /// Draws the scene to internal arrays.
-    /// Use [`MjRenderer::rgb`] or [`MjRenderer::depth`] to obtain the rendered image.
-    ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when the scene holds geoms but
-    /// [`MjRenderer::sync_data`] was never called, which leaves `frustum_near` at zero.
+    /// Use [`Renderer::rgb`] or [`Renderer::depth`] to obtain the rendered image.
     ///
     /// # Errors
     /// - [`RendererError::GlutinError`] if the OpenGL context could not be made current.
-    /// - [`RendererError::SceneError`] if the user-scene sync overflows the geom buffer.
+    /// - [`RendererError::SceneError`] if the user-scene sync overflows the geom buffer
+    ///   or any of the user geoms is invalid (see [`MjvScene::copy_user_geoms`]).
     /// - [`RendererError::ContextError`] if reading pixels from the framebuffer fails.
+    ///
+    /// # Panics
+    /// Panics when there are geoms to draw, but the scene has no valid cameras.
+    /// This happens either when [`Renderer::sync_data`] was never called,
+    /// or the camera is of type
+    /// [`MjtCamera::mjCAMERA_USER`](crate::wrappers::mj_visualization::MjtCamera::mjCAMERA_USER),
+    /// making cameras not initialized.
     pub fn render(&mut self) -> Result<(), RendererError> {
-        /* Sync user scene geoms into the main scene before rendering */
-        sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
-
         self.gl_state.make_current().map_err(RendererError::GlutinError)?;
         let vp = MjrRectangle::new(0, 0, self.width as i32, self.height as i32);
-        self.scene.render(&vp, &self.context);
+
+        /* Sync user scene geoms into the main scene before rendering */
+        let ngeom = self.scene.ffi().ngeom;
+
+        // TODO: remove the user scene in 9.0.0
+        #[expect(deprecated, reason = "user scene is supported until 9.0.0")]
+        crate::vis_common::sync_geoms(&self.user_scene, &mut self.scene).map_err(RendererError::SceneError)?;
+        let copy_result = self.scene.copy_user_geoms(&self.user_geoms);
+        if copy_result.is_ok() {
+            self.scene.render(&vp, &self.context);
+        }
+
+        // Drop the user geoms again, otherwise the next render without a sync would duplicate them.
+        // SAFETY: the first `ngeom` geoms stay valid.
+        unsafe { self.scene.ffi_mut() }.ngeom = ngeom;
+        copy_result?;
 
         /* Fully flatten everything */
         let flat_rgb = self.rgb.as_deref_mut();
@@ -836,12 +886,7 @@ impl MjRenderer {
         /* Make depth values be the actual distance in meters and flip them vertically */
         if let Some(depth) = self.depth.as_deref_mut() {
             flip_image_vertically(depth, self.height, self.width);
-
-            let near = self.near;
-            let far = self.far;
-            for value in depth {
-                *value = near / (1.0 - *value * (1.0 - near / far));
-            }
+            linearize_depth(depth, self.near, self.far);
         }
 
         Ok(())
@@ -876,7 +921,7 @@ pub enum RendererError {
     /// A rendering-context operation failed (e.g. an asset or aux-buffer ID is out of range).
     ContextError(crate::error::MjrContextError),
     /// The model is not compatible with the renderer's scene or rendering context.
-    /// Call [`MjRenderer::sync_data`] first.
+    /// Call [`Renderer::sync_data`] first.
     IncompatibleModel,
 }
 
@@ -932,7 +977,7 @@ impl From<png::EncodingError> for RendererError {
     }
 }
 
-/// Converts an [`MjSceneError`] into [`RendererError::SceneError`].
+/// Converts an [`MjSceneError`](crate::error::MjSceneError) into [`RendererError::SceneError`].
 impl From<crate::error::MjSceneError> for RendererError {
     fn from(e: crate::error::MjSceneError) -> Self {
         Self::SceneError(e)
@@ -946,7 +991,7 @@ impl From<crate::error::MjrContextError> for RendererError {
     }
 }
 
-/// Converts a [`GlInitError`] into [`RendererError::GlInitFailed`].
+/// Converts a [`GlInitError`](crate::error::GlInitError) into [`RendererError::GlInitFailed`].
 #[cfg(feature = "renderer-winit-fallback")]
 impl From<crate::error::GlInitError> for RendererError {
     fn from(e: crate::error::GlInitError) -> Self {
@@ -966,7 +1011,7 @@ bitflags! {
 
 
 /// Makes the OpenGL context current, when it can, before GPU resources are freed.
-impl Drop for MjRenderer {
+impl Drop for Renderer {
     fn drop(&mut self) {
         // Ensure the GL context is current before the implicit field drops
         // (MjrContext's Drop calls mjr_freeContext which requires an active GL context).
@@ -981,6 +1026,9 @@ impl Drop for MjRenderer {
 
 #[cfg(test)]
 mod test {
+    use crate::wrappers::mj_rendering::{MjtFont, MjtGridPos};
+    use crate::wrappers::mj_model::MjtObjBase;
+    use crate::error::MjrContextError;
     use crate::assert_relative_eq;
 
     use super::*;
@@ -1011,7 +1059,7 @@ mod test {
         let mut data = MjData::new(&model);
         data.step();
 
-        let mut renderer = MjRenderer::builder()
+        let mut renderer = Renderer::builder()
             .rgb(false)
             .depth(true)
             .camera(MjvCamera::new_fixed(model.name_to_id(MjtObjBase::mjOBJ_CAMERA, "depth_test").unwrap()))
@@ -1025,6 +1073,20 @@ mod test {
 
         assert_relative_eq!(min, max, epsilon = 1e-4);
         assert_relative_eq!(min, 2.25, epsilon = 1e-4);
+    }
+
+    /// A full disk must be reported, also when the data fits in the write buffer.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_save_reports_full_disk() {
+        let model = MjModel::from_xml_string(MODEL).unwrap();
+        let mut data = MjData::new(&model);
+        let mut renderer = Renderer::new(&model, 8, 8, 0).unwrap().with_depth_rendering(true);
+        renderer.sync_data(&mut data).unwrap();
+        renderer.render().unwrap();
+        assert!(matches!(renderer.save_rgb("/dev/full"), Err(RendererError::IoError(_))));
+        assert!(matches!(renderer.save_depth("/dev/full", true), Err(RendererError::IoError(_))));
+        assert!(matches!(renderer.save_depth_raw("/dev/full"), Err(RendererError::IoError(_))));
     }
 
     /// An upload accepts a model whose moved vertex changes the mesh hull, and refuses a model
@@ -1042,7 +1104,7 @@ mod test {
             .unwrap();
         assert_ne!(base.mesh_graph(), moved.mesh_graph(), "the move must change the hull");
 
-        let renderer = MjRenderer::builder().build(&base).unwrap();
+        let renderer = Renderer::builder().build(&base).unwrap();
         renderer.update_mesh_from(&moved, 0).unwrap();
         renderer.update_meshes_from(&moved).unwrap();
         assert!(matches!(renderer.update_mesh_from(&extra, 0), Err(RendererError::IncompatibleModel)));
@@ -1051,13 +1113,17 @@ mod test {
     /// This is only run on Linux due to EGL requirements (winit cannot be used on multiple threads).
     #[test]
     #[cfg(target_os = "linux")]
-    #[should_panic(expected = "ASCII")]
-    fn test_overlay_non_ascii_panics() {
+    fn test_overlay_rejects_non_ascii() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut renderer = MjRenderer::builder().build(&model).unwrap();
-        renderer.context.overlay(
-            MjtFont::mjFONT_NORMAL, MjtGridPos::mjGRID_TOPLEFT, MjrRectangle::default(), "\u{e9}", None
-        );
+        let mut renderer = Renderer::builder().build(&model).unwrap();
+        for (text, text2, rejected) in [("\u{e9}", None, "\u{e9}"), ("a", Some("\x7F"), "\x7F")] {
+            assert_eq!(
+                renderer.context.overlay(
+                    MjtFont::mjFONT_NORMAL, MjtGridPos::mjGRID_TOPLEFT, MjrRectangle::default(), text, text2
+                ),
+                Err(MjrContextError::NonAsciiText(rejected.to_owned()))
+            );
+        }
     }
 
     /// Decode a PNG file and return the raw pixel bytes.
@@ -1070,16 +1136,16 @@ mod test {
         buf
     }
 
-    /// Verify that all compression levels produce identical pixel data.
+    /// Verify that a saved PNG is the exact pixels of the renderer.
     /// This is only run on Linux due to EGL requirements (winit cannot be used on multiple threads).
     #[test]
     #[cfg(target_os = "linux")]
-    fn test_png_compression_lossless() {
+    fn test_save_rgb() {
         let model = MjModel::from_xml_string(MODEL).expect("could not load the model");
         let mut data = MjData::new(&model);
         data.step();
 
-        let mut renderer = MjRenderer::builder()
+        let mut renderer = Renderer::builder()
             .rgb(true)
             .depth(false)
             .build(&model)
@@ -1088,26 +1154,17 @@ mod test {
         renderer.sync_data(&mut data).unwrap();
         renderer.render().unwrap();
 
-        let tmp = std::env::temp_dir();
-        let path_none = tmp.join(crate::util::testing::unique_path("mujoco_rs_test_none.png"));
-        let path_fast = tmp.join(crate::util::testing::unique_path("mujoco_rs_test_fast.png"));
-        let path_high = tmp.join(crate::util::testing::unique_path("mujoco_rs_test_high.png"));
+        let path = std::env::temp_dir().join(crate::util::testing::unique_path("mujoco_rs_test_save_rgb.png"));
+        renderer.save_rgb(&path).unwrap();
+        let pixels = decode_png_pixels(&path);
+        let _ = std::fs::remove_file(&path);
 
-        renderer.save_rgb(&path_none).unwrap();
-        renderer.set_png_compression(png::Compression::Fast);
-        renderer.save_rgb(&path_fast).unwrap();
-        renderer.set_png_compression(png::Compression::High);
-        renderer.save_rgb(&path_high).unwrap();
-
-        let pixels_none = decode_png_pixels(&path_none);
-        let pixels_fast = decode_png_pixels(&path_fast);
-        let pixels_high = decode_png_pixels(&path_high);
-
-        assert_eq!(pixels_none, pixels_fast, "Fast compression must produce identical pixels");
-        assert_eq!(pixels_none, pixels_high, "High compression must produce identical pixels");
-
-        let _ = std::fs::remove_file(&path_none);
-        let _ = std::fs::remove_file(&path_fast);
-        let _ = std::fs::remove_file(&path_high);
+        assert!(pixels == renderer.rgb_flat().unwrap(), "the file must contain exact rendered pixels");
     }
+}
+
+/* Deprecated names */
+crate::util::renamed_types! {
+    MjRenderer => Renderer, "use `mujoco_rs::renderer::Renderer` instead";
+    MjRendererBuilder => RendererBuilder, "use `mujoco_rs::renderer::RendererBuilder` instead";
 }

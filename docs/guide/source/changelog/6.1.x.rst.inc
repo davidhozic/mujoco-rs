@@ -4,9 +4,9 @@
 .. rubric:: Deprecations
 
 - Deprecated |mjs_frame|'s
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsFrame::<method>childclass`,
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsFrame::<method>set_childclass` and
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsFrame::<method>with_childclass`. Use
+  ``childclass``,
+  ``set_childclass`` and
+  ``with_childclass``. Use
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>default`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>set_default` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<trait>SpecItem::<method>with_default` instead, which

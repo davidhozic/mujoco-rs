@@ -20,6 +20,7 @@ RUN apt-get update && \
         libxinerama-dev \
         libxkbcommon-dev \
         libxrandr-dev \
+        llvm-13 \
         ninja-build \
         pkg-config && \
     rm -rf /var/lib/apt/lists/*

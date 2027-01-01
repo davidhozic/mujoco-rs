@@ -4,7 +4,7 @@
 //! - Using the RK4 integrator (set via the XML `<option integrator="RK4"/>`).
 //! - Loading an initial simulation state from a keyframe
 //!   (the top starts with a fast spin of 200 rad/s).
-//! - Visualising a free-floating rigid body with a [`MjViewer`].
+//! - Visualising a free-floating rigid body with a [`Viewer`].
 //!
 //! The tippe-top is a classic toy that spontaneously inverts while spinning
 //! due to gyroscopic precession combined with frictional dissipation.
@@ -15,12 +15,14 @@
 //! built into the model gives a better view of the inversion).
 //!
 //! Based on the MuJoCo Python tutorial:
-//! <https://colab.research.google.com/github/google-deepmind/mujoco/blob/3.17.0/python/tutorial.ipynb>
+//! <https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/tutorial.ipynb>
 
 use std::time::Duration;
 
+use mujoco_rs::wrappers::mj_model::MjtIntegrator;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
-use mujoco_rs::viewer::MjViewer;
+
 use env_logger::Env;
 
 // ---------------------------------------------------------------------------
@@ -92,7 +94,7 @@ fn main() {
     data.reset_keyframe(0).expect("could not reset to keyframe 0");
 
     // Launch an interactive viewer so we can watch the inversion.
-    let mut viewer = MjViewer::launch_passive(&model, 0)
+    let mut viewer = Viewer::launch_passive(&model, 0)
         .expect("could not launch the viewer");
 
     log::info!(

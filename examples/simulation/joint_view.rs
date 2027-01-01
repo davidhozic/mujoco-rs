@@ -8,7 +8,7 @@
 //! This example uses the viewer in single-threaded fashion.
 use std::time::Duration;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;
 
@@ -81,7 +81,7 @@ fn main() {
     let mut data = MjData::new(&model);  // or model.make_data()
 
     /* Launch a passive Rust-native viewer */
-    let mut viewer = MjViewer::launch_passive(&model, 0)
+    let mut viewer = Viewer::launch_passive(&model, 0)
         .expect("could not launch the viewer");
 
     /* Create the joint and the actuator infos */

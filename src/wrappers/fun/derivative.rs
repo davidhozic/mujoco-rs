@@ -17,6 +17,9 @@ pub fn mjd_sub_quat(qa: &[MjtNum; 4], qb: &[MjtNum; 4], da: Option<&mut [MjtNum;
 
 /// Derivatives of [`mju_quat_integrate`](super::utility::mju_quat_integrate).
 /// Nullable: Dquat, Dvel, Dscale.
+///
+/// `dvel` is the derivative with respect to `scale * vel`. Multiply it by `scale` to obtain the
+/// derivative with respect to `vel`.
 pub fn mjd_quat_integrate(vel: &[MjtNum; 3], scale: MjtNum, dquat: Option<&mut [MjtNum; 9]>, dvel: Option<&mut [MjtNum; 9]>, dscale: Option<&mut [MjtNum; 3]>)  {
     // SAFETY: all arguments are valid references; nullable parameters use null when None.
     unsafe { mujoco_c::mjd_quatIntegrate(
@@ -31,30 +34,25 @@ pub fn mjd_quat_integrate(vel: &[MjtNum; 3], scale: MjtNum, dquat: Option<&mut [
 
 #[cfg(test)]
 mod tests {
+    use crate::util::testing::assert_slice_relative_eq;
     use crate::assert_relative_eq;
     use super::*;
 
     #[test]
     fn test_sub_quat() {
-        let qa: [MjtNum; 4] = [1.0, 0.0, 0.0, 0.0]; // identity quaternion
-        let qb: [MjtNum; 4] = [0.0, 1.0, 0.0, 0.0]; // 180 degree rotation about x
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let qa: [MjtNum; 4] = [half, 0.0, 0.0, half];
+        let qb: [MjtNum; 4] = [1.0, 0.0, 0.0, 0.0];
 
-        // Case 1: No derivatives (just check it doesn't crash)
-        mjd_sub_quat(&qa, &qb, None, None);
-
-        // Case 2: With derivatives
         let mut da = [0.0; 9];
         let mut db = [0.0; 9];
         mjd_sub_quat(&qa, &qb, Some(&mut da), Some(&mut db));
 
-        // Check Db = -Da^T
-        for i in 0..3 {
-            for j in 0..3 {
-                let da_ij = da[3 * i + j];
-                let db_ij = db[3 * j + i]; // transpose
-                assert_relative_eq!(db_ij, -da_ij, epsilon = 1e-9);
-            }
-        }
+        let q = std::f64::consts::FRAC_PI_4;
+        let expected_da = [q, -q, 0.0, q, q, 0.0, 0.0, 0.0, 1.0];
+        let expected_db = [-q, -q, 0.0, q, -q, 0.0, 0.0, 0.0, -1.0];
+        assert_slice_relative_eq(&da, &expected_da, 1e-9);
+        assert_slice_relative_eq(&db, &expected_db, 1e-9);
     }
 
     #[test]

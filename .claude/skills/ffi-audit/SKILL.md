@@ -40,7 +40,7 @@ Determine what must be fixed, added, removed, or updated in the mujoco-rs wrappe
 
 The inventory and mapping phases must classify every change into (at least) these categories:
 
-1. **Removed / renamed struct fields** -- compile breaks in `info_method!`, `info_with_view!`,
+1. **Removed / renamed struct fields** -- compile breaks in `info_with_view!`,
    `array_slice_dyn!`, `getter_setter!`, `view_creator!`, `c_str_as_str_method!` invocations and
    hand-written methods. Suggest removal/rename plus a migration-guide entry.
 2. **Added struct fields** -- missing accessors. Suggest the appropriate macro, the stride from
@@ -48,8 +48,8 @@ The inventory and mapping phases must classify every change into (at least) thes
    classification (`(unsafe)` / `(allow_mut = false)` / default) by tracing how C uses the
    field's VALUES (unguarded array index?) per `macro-system.md`.
 3. **Dimension / stride changes** -- the field still exists, so this compiles and is *silently
-   wrong* (OOB reads or garbage). Check BOTH the `info_method!` stride and the matching
-   `info_with_view!` type, plus `array_slice_dyn!` length expressions and cast types.
+   wrong* (OOB reads or garbage). Check the length and the type of the
+   `info_with_view!` entry, plus `array_slice_dyn!` length expressions and cast types.
 4. **Field type changes** (e.g. `mjtByte` -> `mjtBool`) -- accessor element types, `bytemuck` /
    `cast_mut_info!` / `maybe_force_cast!` targets, and `build.rs` repr patches (e.g. the
    `mjtSameFrame` -> `repr(u8)` regex).

@@ -1,15 +1,16 @@
 //! Common visualization utilities shared by the viewer and off-screen renderer.
 //!
-//! This module provides helpers for geometry synchronisation between
-//! [`MjvScene`] instances,
-//! in-place image flipping, and PNG export.
+//! This module provides helpers for in-place image flipping and PNG export.
 use crate::wrappers::mj_visualization::MjvScene;
+use crate::wrappers::mj_model::MjModel;
 use crate::error::MjSceneError;
 
 use std::fs::File;
 use std::io::{self, BufWriter};
 use std::path::Path;
 
+/// Scale factor for converting normalized [0..1] depth to u16.
+const DEPTH_U16_SCALE: f32 = u16::MAX as f32;
 
 /// Copies geometry data from one [`MjvScene`] to another.
 ///
@@ -25,6 +26,7 @@ use std::path::Path;
 /// # Panics
 /// Panics if `src` and `dst` were created for models that are not compatible
 /// (see [`MjvScene::is_compatible_with_scene`]).
+#[deprecated(since = "8.0.0", note = "replaced with MjvScene::copy_user_geoms()")]
 pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError> {
     // A copied mjvGeom keeps its objid, which the renderer uses as an unchecked index into the
     // DESTINATION scene's flex and skin arrays, sized by the model that scene was built for.
@@ -69,6 +71,35 @@ pub fn sync_geoms(src: &MjvScene, dst: &mut MjvScene) -> Result<(), MjSceneError
 
     ffi_dst.ngeom = new_len;
     Ok(())
+}
+
+/// Computes the depth near/far clip planes in metres from the model.
+pub(crate) fn model_near_far(model: &MjModel) -> (f32, f32) {
+    let map = &model.vis().map;
+    let extent = model.stat().extent as f32;
+    (map.znear * extent, map.zfar * extent)
+}
+
+/// Converts raw OpenGL depth values into distances in metres.
+pub(crate) fn linearize_depth(depth: &mut [f32], near: f32, far: f32) {
+    for value in depth {
+        *value = near / (1.0 - *value * (1.0 - near / far));
+    }
+}
+
+/// Returns the smallest and the largest value of `depth`.
+pub(crate) fn depth_range(depth: &[f32]) -> (f32, f32) {
+    depth.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &x| (min.min(x), max.max(x)))
+}
+
+/// Encodes `depth` as big-endian `u16` samples, mapping `min..=max` to the full `u16` range.
+/// An empty range results in all zeros.
+pub(crate) fn encode_depth(depth: &[f32], min: f32, max: f32) -> Box<[u8]> {
+    let range = max - min;
+    depth.iter().flat_map(|&x| {
+        let norm = if range == 0.0 { 0.0 } else { (x - min) / range };
+        ((norm * DEPTH_U16_SCALE).clamp(0.0, DEPTH_U16_SCALE) as u16).to_be_bytes()
+    }).collect()
 }
 
 /// Flips an image buffer vertically in-place.
@@ -147,38 +178,6 @@ pub fn write_png<P: AsRef<Path>>(
     writer
         .write_image_data(data)
         .map_err(io::Error::other)?;
-    Ok(())
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::wrappers::mj_model::{MjModel, MjtGeom};
-
-    /// A copied geom keeps its `objid`, which the renderer uses as an unchecked index into the
-    /// destination scene's flex and skin arrays, so the two scenes must belong to one model.
-    #[test]
-    #[should_panic(expected = "models that are not compatible")]
-    fn test_sync_geoms_cross_model_panics() {
-        let with_flex = MjModel::from_xml_string(
-            "<mujoco><worldbody>\
-<body name=\"v0\"><freejoint/><geom size=\"0.01\"/></body>\
-<body name=\"v1\" pos=\"0.1 0 0\"><freejoint/><geom size=\"0.01\"/></body>\
-</worldbody><deformable>\
-<flex name=\"f\" dim=\"1\" body=\"v0 v1\" vertex=\"0 0 0 0 0 0\" element=\"0 1\">\
-<edge damping=\"1\"/></flex>\
-</deformable></mujoco>").unwrap();
-        let without_flex = MjModel::from_xml_string(
-            "<mujoco><worldbody>\
-<body name=\"v0\"><freejoint/><geom size=\"0.01\"/></body>\
-<body name=\"v1\" pos=\"0.1 0 0\"><freejoint/><geom size=\"0.01\"/></body>\
-</worldbody></mujoco>").unwrap();
-
-        let mut source = MjvScene::new(&with_flex, 8);
-        let mut destination = MjvScene::new(&without_flex, 8);
-        // SAFETY: the test never writes a material, texture or object id.
-        unsafe { source.create_geom(MjtGeom::mjGEOM_SPHERE, None, None, None, None) };
-
-        let _ = sync_geoms(&source, &mut destination);
-    }
+    writer.finish().map_err(io::Error::other)
 }

@@ -12,7 +12,7 @@ unnecessary_lazy_evaluations = "allow"
 [package]
 name = "mujoco-rs"
 links = "mujoco"
-version = "7.2.1+mj-3.17.0"
+version = "8.0.0+mj-4.2.0"
 edition = "2024"
 license-file.workspace = true
 description = "A high-level Rust wrapper around the MuJoCo C library, with a native viewer (re-)written in Rust."
@@ -33,6 +33,7 @@ exclude = [
     ".readthedocs.yaml",
     ".vscode/",
     "__pycache__/",
+    "AGENTS.md",
     "assets/",
     "docs/",
     "Dockerfile.ubuntu",
@@ -193,9 +194,11 @@ cpp-viewer = []
 ffi-regenerate = ["dep:regex", "dep:bindgen"]  # Generate the ffi bindings. Only used for updating the committed ``mujoco_c`` module.
 
 # Automatic downloads
-auto-download-mujoco = ["download-dynamic-mujoco"]  # deprecated for download-dynamic-mujoco
 download-dynamic-mujoco = ["dep:ureq", "dep:flate2", "dep:tar", "dep:zip", "dep:sha2"]
 download-static-mujoco = ["dep:ureq", "dep:flate2", "dep:tar", "dep:zip", "dep:sha2"]
+
+# Locate an installed MuJoCo through pkg-config (Linux and macOS)
+pkg-config = ["dep:pkg-config"]
 
 default = []
 
@@ -210,7 +213,7 @@ glutin = {version = "0.32.3", optional = true}
 winit = {version = "0.30.13", optional = true}
 glutin-winit = {version = "0.5.0", optional = true}
 # Viewer's user interface dependencies
-egui-winit = {version = "0.36.1", default-features = false, features = ["wayland", "x11"], optional = true}
+egui-winit = {version = "0.36.1", default-features = false, features = ["wayland", "x11", "clipboard"], optional = true}
 egui_glow = {version = "0.36.1", features = ["x11", "winit", "wayland", "egui-winit"], optional = true}
 egui = {version = "0.36.1", optional = true}
 
@@ -229,7 +232,7 @@ tar = {version = "0.4.46", optional = true}
 zip = {version = "9.9.0", default-features = false, features = ["deflate"], optional = true}
 
 [target.'cfg(unix)'.build-dependencies]
-pkg-config = "0.3.34"
+pkg-config = {version = "0.3.34", optional = true}
 
 [dev-dependencies]
 env_logger = { version = "0.11.11", default-features = false }

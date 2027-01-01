@@ -121,6 +121,10 @@ UB:
 - **Prefer the larger, correct refactor** over the small patch that keeps a smell. Delete superseded
   helpers and dead guards; never keep two ways to do one thing. Prove the refactor: build, clippy,
   tests, byte-identical output where deterministic (e.g. saved model XML).
+- **Collect all conditions before a fix**: read MuJoCo's documentation and C code, and list every condition that MuJoCo
+  requires. The fix covers all of them, not only the case that the reproduction shows.
+- **Verify each change afterwards**, also a small refactor: run the affected cases before and after the change and
+  compare the results, then run clippy and the tests.
 - **Follow the smell to its cause**: a behaviour parameter means callers disagree about when work
   happens; mutually exclusive parameters mean one type does two jobs; a field dead in one variant
   means the variants are wrong.

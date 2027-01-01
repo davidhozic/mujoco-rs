@@ -5,6 +5,21 @@ use crate::util::checked_c_len;
 use crate::mujoco_c;
 use std::ptr;
 
+/// Generates safe wrappers for C functions that only take scalars and fixed-size arrays.
+macro_rules! fixed_size_wrappers {
+    ($(
+        $(#[$attribute:meta])*
+        $name:ident => $c_name:ident($($argument:ident: $type:ty),*) $(-> $return:ty)?;
+    )*) => {$(
+        $(#[$attribute])*
+        pub fn $name($($argument: $type),*) $(-> $return)? {
+            // SAFETY: every argument is a scalar or a valid reference. The array length is part of
+            // the pointer type in the binding, thus wrong sizes refuse to compile.
+            unsafe { mujoco_c::$c_name($($argument),*) }
+        }
+    )*};
+}
+
 /* Manually added */
 /// Set res = 0.
 ///
@@ -130,17 +145,12 @@ pub fn mju_add_scl(res: &mut [MjtNum], vec1: &[MjtNum], vec2: &[MjtNum], scl: Mj
     unsafe { mujoco_c::mju_addScl(res.as_mut_ptr(), vec1.as_ptr(), vec2.as_ptr(), scl, checked_c_len(vec1.len())) }
 }
 
-/// Normalize a vector in place and return its length before normalization.
+/// Normalize a vector in place and return its length before normalization, 0 for an empty vector.
 ///
 /// # Panics
-/// - Panics if `res` is empty.
-/// - Panics if `res` has more than [`i32::MAX`] elements.
+/// Panics if `res` has more than [`i32::MAX`] elements.
 pub fn mju_normalize(res: &mut [MjtNum]) -> MjtNum {
-    // For n == 0 the C function writes res[0] = 1 and then mju_zero(res + 1, n - 1),
-    // i.e. memset with a (size_t)(-1) length, both out of bounds. A truncated length reaches
-    // the same branch, because mju_dot then sums nothing and the norm compares below mjMINVAL.
-    assert!(!res.is_empty());
-    // SAFETY: pointer and length derived from a valid, non-empty slice, length bounded above.
+    // SAFETY: pointer and length derived from a valid slice, length bounded above.
     unsafe { mujoco_c::mju_normalize(res.as_mut_ptr(), checked_c_len(res.len())) }
 }
 
@@ -164,17 +174,28 @@ pub fn mju_dot(vec1: &[MjtNum], vec2: &[MjtNum]) -> MjtNum {
     unsafe { mujoco_c::mju_dot(vec1.as_ptr(), vec2.as_ptr(), checked_c_len(vec1.len())) }
 }
 
+/// Checks that `mat` holds `nr * nc` elements, and returns both dimensions as C integers.
+///
+/// # Panics
+/// - Panics if `mat` does not have `nr * nc` elements.
+/// - Panics if `nr`, `nc` or the length of `mat` is larger than [`i32::MAX`].
+#[track_caller]
+fn checked_matrix_size(mat: &[MjtNum], nr: usize, nc: usize) -> (i32, i32) {
+    assert!(
+        mat.len() == nr.strict_mul(nc),
+        "matrix has {} elements, but {nr} x {nc} were expected", mat.len()
+    );
+    checked_c_len::<i32, _>(mat.len());
+    (checked_c_len(nr), checked_c_len(nc))
+}
+
 /// Multiply matrix and vector: `res = mat * vec`.
 ///
 /// # Panics
 /// - Panics if `mat` does not have `res.len() * vec.len()` elements.
 /// - Panics if `res`, `vec` or `mat` has more than [`i32::MAX`] elements.
 pub fn mju_mul_mat_vec(res: &mut [MjtNum], mat: &[MjtNum], vec: &[MjtNum]) {
-    let nr = res.len();
-    let nc = vec.len();
-    assert!(mat.len() == nr.strict_mul(nc));
-    checked_c_len::<i32, _>(mat.len());
-    let (nr, nc) = (checked_c_len::<i32, _>(nr), checked_c_len::<i32, _>(nc));
+    let (nr, nc) = checked_matrix_size(mat, res.len(), vec.len());
     // SAFETY: pointers and lengths derived from valid slices; matching lengths asserted above.
     unsafe { mujoco_c::mju_mulMatVec(res.as_mut_ptr(), mat.as_ptr(), vec.as_ptr(), nr, nc) }
 }
@@ -185,11 +206,7 @@ pub fn mju_mul_mat_vec(res: &mut [MjtNum], mat: &[MjtNum], vec: &[MjtNum]) {
 /// - Panics if `mat` does not have `vec.len() * res.len()` elements.
 /// - Panics if `res`, `vec` or `mat` has more than [`i32::MAX`] elements.
 pub fn mju_mul_mat_t_vec(res: &mut [MjtNum], mat: &[MjtNum], vec: &[MjtNum]) {
-    let nc = res.len();
-    let nr = vec.len();
-    assert!(mat.len() == nr.strict_mul(nc));
-    checked_c_len::<i32, _>(mat.len());
-    let (nr, nc) = (checked_c_len::<i32, _>(nr), checked_c_len::<i32, _>(nc));
+    let (nr, nc) = checked_matrix_size(mat, vec.len(), res.len());
     // SAFETY: pointers and lengths derived from valid slices; matching lengths asserted above.
     unsafe { mujoco_c::mju_mulMatTVec(res.as_mut_ptr(), mat.as_ptr(), vec.as_ptr(), nr, nc) }
 }
@@ -201,11 +218,10 @@ pub fn mju_mul_mat_t_vec(res: &mut [MjtNum], mat: &[MjtNum], vec: &[MjtNum]) {
 /// - Panics if `mat` does not have `vec1.len() * vec1.len()` elements (must be square).
 /// - Panics if `mat` has more than [`i32::MAX`] elements.
 pub fn mju_mul_vec_mat_vec(vec1: &[MjtNum], mat: &[MjtNum], vec2: &[MjtNum]) -> MjtNum {
-    let n = vec1.len();
-    assert!(vec2.len() == n && mat.len() == n.strict_mul(n));
-    checked_c_len::<i32, _>(mat.len());
+    assert!(vec1.len() == vec2.len());
+    let (n, _) = checked_matrix_size(mat, vec1.len(), vec1.len());
     // SAFETY: pointers and lengths derived from valid slices; matching lengths asserted above.
-    unsafe { mujoco_c::mju_mulVecMatVec(vec1.as_ptr(), mat.as_ptr(), vec2.as_ptr(), checked_c_len(n)) }
+    unsafe { mujoco_c::mju_mulVecMatVec(vec1.as_ptr(), mat.as_ptr(), vec2.as_ptr(), n) }
 }
 
 /// Transpose a matrix: `res = mat^T`.
@@ -214,10 +230,8 @@ pub fn mju_mul_vec_mat_vec(vec1: &[MjtNum], mat: &[MjtNum], vec2: &[MjtNum]) -> 
 /// - Panics if `res` or `mat` does not have `nr * nc` elements.
 /// - Panics if `nr`, `nc` or `nr * nc` is larger than [`i32::MAX`], or if the product overflows.
 pub fn mju_transpose(res: &mut [MjtNum], mat: &[MjtNum], nr: usize, nc: usize) {
-    let size = nr.strict_mul(nc);
-    assert!(res.len() == size && mat.len() == size);
-    checked_c_len::<i32, _>(size);
-    let (nr, nc) = (checked_c_len::<i32, _>(nr), checked_c_len::<i32, _>(nc));
+    checked_matrix_size(res, nr, nc);
+    let (nr, nc) = checked_matrix_size(mat, nr, nc);
     // SAFETY: pointers and lengths derived from valid slices; matching lengths asserted above.
     unsafe { mujoco_c::mju_transpose(res.as_mut_ptr(), mat.as_ptr(), nr, nc) }
 }
@@ -297,15 +311,11 @@ pub fn mju_eye(mat: &mut [MjtNum]) {
 /// - Panics if `res`, `mat1` or `mat2` has more than [`i32::MAX`] elements.
 /// - Panics if `r1`, `c1` or `c2` is larger than [`i32::MAX`], or if any product overflows.
 pub fn mju_mul_mat_mat(res: &mut [MjtNum], mat1: &[MjtNum], mat2: &[MjtNum], r1: usize, c1: usize, c2: usize) {
-    assert!(mat1.len() == r1.strict_mul(c1));
-    assert!(mat2.len() == c1.strict_mul(c2));
-    assert!(res.len() == r1.strict_mul(c2));
-    checked_c_len::<i32, _>(res.len());
-    checked_c_len::<i32, _>(mat1.len());
-    checked_c_len::<i32, _>(mat2.len());
-    let (r1, c1, c2) = (checked_c_len::<i32, _>(r1), checked_c_len::<i32, _>(c1), checked_c_len::<i32, _>(c2));
+    checked_matrix_size(res, r1, c2);
+    let (c_r1, c_c1) = checked_matrix_size(mat1, r1, c1);
+    let (_, c_c2) = checked_matrix_size(mat2, c1, c2);
     // SAFETY: pointers and lengths derived from valid slices; matching lengths asserted above.
-    unsafe { mujoco_c::mju_mulMatMat(res.as_mut_ptr(), mat1.as_ptr(), mat2.as_ptr(), r1, c1, c2) }
+    unsafe { mujoco_c::mju_mulMatMat(res.as_mut_ptr(), mat1.as_ptr(), mat2.as_ptr(), c_r1, c_c1, c_c2) }
 }
 
 /// Multiply matrices, second transposed: `res = mat1 * mat2^T`.
@@ -317,15 +327,11 @@ pub fn mju_mul_mat_mat(res: &mut [MjtNum], mat1: &[MjtNum], mat2: &[MjtNum], r1:
 /// - Panics if `res`, `mat1` or `mat2` has more than [`i32::MAX`] elements.
 /// - Panics if `r1`, `c1` or `r2` is larger than [`i32::MAX`], or if any product overflows.
 pub fn mju_mul_mat_mat_t(res: &mut [MjtNum], mat1: &[MjtNum], mat2: &[MjtNum], r1: usize, c1: usize, r2: usize) {
-    assert!(mat1.len() == r1.strict_mul(c1));
-    assert!(mat2.len() == r2.strict_mul(c1));
-    assert!(res.len() == r1.strict_mul(r2));
-    checked_c_len::<i32, _>(res.len());
-    checked_c_len::<i32, _>(mat1.len());
-    checked_c_len::<i32, _>(mat2.len());
-    let (r1, c1, r2) = (checked_c_len::<i32, _>(r1), checked_c_len::<i32, _>(c1), checked_c_len::<i32, _>(r2));
+    checked_matrix_size(res, r1, r2);
+    let (c_r1, c_c1) = checked_matrix_size(mat1, r1, c1);
+    let (c_r2, _) = checked_matrix_size(mat2, r2, c1);
     // SAFETY: pointers and lengths derived from valid slices; matching lengths asserted above.
-    unsafe { mujoco_c::mju_mulMatMatT(res.as_mut_ptr(), mat1.as_ptr(), mat2.as_ptr(), r1, c1, r2) }
+    unsafe { mujoco_c::mju_mulMatMatT(res.as_mut_ptr(), mat1.as_ptr(), mat2.as_ptr(), c_r1, c_c1, c_r2) }
 }
 
 /// Multiply matrices, first transposed: `res = mat1^T * mat2`.
@@ -337,15 +343,11 @@ pub fn mju_mul_mat_mat_t(res: &mut [MjtNum], mat1: &[MjtNum], mat2: &[MjtNum], r
 /// - Panics if `res`, `mat1` or `mat2` has more than [`i32::MAX`] elements.
 /// - Panics if `r1`, `c1` or `c2` is larger than [`i32::MAX`], or if any product overflows.
 pub fn mju_mul_mat_t_mat(res: &mut [MjtNum], mat1: &[MjtNum], mat2: &[MjtNum], r1: usize, c1: usize, c2: usize) {
-    assert!(mat1.len() == r1.strict_mul(c1));
-    assert!(mat2.len() == r1.strict_mul(c2));
-    assert!(res.len() == c1.strict_mul(c2));
-    checked_c_len::<i32, _>(res.len());
-    checked_c_len::<i32, _>(mat1.len());
-    checked_c_len::<i32, _>(mat2.len());
-    let (r1, c1, c2) = (checked_c_len::<i32, _>(r1), checked_c_len::<i32, _>(c1), checked_c_len::<i32, _>(c2));
+    checked_matrix_size(res, c1, c2);
+    let (c_r1, c_c1) = checked_matrix_size(mat1, r1, c1);
+    let (_, c_c2) = checked_matrix_size(mat2, r1, c2);
     // SAFETY: pointers and lengths derived from valid slices; matching lengths asserted above.
-    unsafe { mujoco_c::mju_mulMatTMat(res.as_mut_ptr(), mat1.as_ptr(), mat2.as_ptr(), r1, c1, c2) }
+    unsafe { mujoco_c::mju_mulMatTMat(res.as_mut_ptr(), mat1.as_ptr(), mat2.as_ptr(), c_r1, c_c1, c_c2) }
 }
 
 /// Compute `res = mat^T * diag * mat` if `diag` is Some, else `res = mat^T * mat`.
@@ -360,14 +362,11 @@ pub fn mju_mul_mat_t_mat(res: &mut [MjtNum], mat1: &[MjtNum], mat2: &[MjtNum], r
 /// - Panics if `nr` is larger than [`i32::MAX`], or if `nr * nc` overflows.
 pub fn mju_sqr_mat_td(res: &mut [MjtNum], mat: &[MjtNum], diag: Option<&[MjtNum]>, nr: usize) {
     let nc = res.len().isqrt();
-    assert!(res.len() == nc * nc);
-    assert!(mat.len() == nr.strict_mul(nc));
-    checked_c_len::<i32, _>(res.len());
-    checked_c_len::<i32, _>(mat.len());
+    checked_matrix_size(res, nc, nc);
     if let Some(d) = diag {
         assert!(d.len() == nr);
     }
-    let (nr, nc) = (checked_c_len::<i32, _>(nr), checked_c_len::<i32, _>(nc));
+    let (nr, nc) = checked_matrix_size(mat, nr, nc);
     let diag_ptr = diag.map_or(ptr::null(), |d| d.as_ptr());
     // SAFETY: all arguments are valid references; nullable parameters use null when None.
     unsafe { mujoco_c::mju_sqrMatTD(res.as_mut_ptr(), mat.as_ptr(), diag_ptr, nr, nc) }
@@ -380,132 +379,171 @@ pub fn mju_sqr_mat_td(res: &mut [MjtNum], mat: &[MjtNum], diag: Option<&[MjtNum]
 /// Intersect ray with pure geom, return nearest distance or -1 if no intersection.
 /// If `normal_out` is `Some`, it will be filled with the surface normal at the intersection.
 ///
-/// # Note
-/// MuJoCo raises a fatal error, which ends the process, when `geomtype` is not a plane, sphere,
-/// capsule, ellipsoid, cylinder or box.
+/// # Panics
+/// Panics if `geomtype` is not a plane, sphere, capsule, ellipsoid, cylinder or box.
 pub fn mju_ray_geom(pos: &[MjtNum; 3], mat: &[MjtNum; 9], size: &[MjtNum; 3], pnt: &[MjtNum; 3], vec: &[MjtNum; 3], geomtype: MjtGeomBase, normal_out: Option<&mut [MjtNum; 3]>) -> MjtNum  {
+    assert!(
+        matches!(
+            geomtype,
+            MjtGeomBase::mjGEOM_PLANE | MjtGeomBase::mjGEOM_SPHERE | MjtGeomBase::mjGEOM_CAPSULE
+                | MjtGeomBase::mjGEOM_ELLIPSOID | MjtGeomBase::mjGEOM_CYLINDER | MjtGeomBase::mjGEOM_BOX
+        ),
+        "geom type {geomtype:?} is not a primitive type"
+    );
     // SAFETY: all arguments are valid references; nullable parameters use null when None.
     unsafe { mujoco_c::mju_rayGeom(pos, mat, size, pnt, vec, geomtype as i32, normal_out.map_or(ptr::null_mut(), |x| x)) }
 }
 
-/// Set res = 0.
-pub fn mju_zero_3(res: &mut [MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_zero3(res) }
-}
+fixed_size_wrappers! {
+    /// Set res = 0.
+    mju_zero_3 => mju_zero3(res: &mut [MjtNum; 3]);
 
-/// Set res = data.
-pub fn mju_copy_3(res: &mut [MjtNum; 3], data: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_copy3(res, data) }
-}
+    /// Set res = data.
+    mju_copy_3 => mju_copy3(res: &mut [MjtNum; 3], data: &[MjtNum; 3]);
 
-/// Set res = vec*scl.
-pub fn mju_scl_3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3], scl: MjtNum)  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_scl3(res, vec, scl) }
-}
+    /// Set res = vec*scl.
+    mju_scl_3 => mju_scl3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3], scl: MjtNum);
 
-/// Set res = vec_1 + vec_2.
-pub fn mju_add_3(res: &mut [MjtNum; 3], vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_add3(res, vec_1, vec_2) }
-}
+    /// Set res = vec_1 + vec_2.
+    mju_add_3 => mju_add3(res: &mut [MjtNum; 3], vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3]);
 
-/// Set res = vec_1 - vec_2.
-pub fn mju_sub_3(res: &mut [MjtNum; 3], vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_sub3(res, vec_1, vec_2) }
-}
+    /// Set res = vec_1 - vec_2.
+    mju_sub_3 => mju_sub3(res: &mut [MjtNum; 3], vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3]);
 
-/// Set res = res + vec.
-pub fn mju_add_to_3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_addTo3(res, vec) }
-}
+    /// Set res = res + vec.
+    mju_add_to_3 => mju_addTo3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3]);
 
-/// Set res = res - vec.
-pub fn mju_sub_from_3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_subFrom3(res, vec) }
-}
+    /// Set res = res - vec.
+    mju_sub_from_3 => mju_subFrom3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3]);
 
-/// Set res = res + vec*scl.
-pub fn mju_add_to_scl_3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3], scl: MjtNum)  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_addToScl3(res, vec, scl) }
-}
+    /// Set res = res + vec*scl.
+    mju_add_to_scl_3 => mju_addToScl3(res: &mut [MjtNum; 3], vec: &[MjtNum; 3], scl: MjtNum);
 
-/// Set res = vec_1 + vec_2*scl.
-pub fn mju_add_scl_3(res: &mut [MjtNum; 3], vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3], scl: MjtNum)  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_addScl3(res, vec_1, vec_2, scl) }
-}
+    /// Set res = vec_1 + vec_2*scl.
+    mju_add_scl_3 => mju_addScl3(res: &mut [MjtNum; 3], vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3], scl: MjtNum);
 
-/// Normalize vector, return length before normalization.
-pub fn mju_normalize_3(vec: &mut [MjtNum; 3]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_normalize3(vec) }
-}
+    /// Normalize vector, return length before normalization.
+    mju_normalize_3 => mju_normalize3(vec: &mut [MjtNum; 3]) -> MjtNum;
 
-/// Return vector length (without normalizing the vector).
-pub fn mju_norm_3(vec: &[MjtNum; 3]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_norm3(vec) }
-}
+    /// Return vector length (without normalizing the vector).
+    mju_norm_3 => mju_norm3(vec: &[MjtNum; 3]) -> MjtNum;
 
-/// Return dot-product of vec_1 and vec_2.
-pub fn mju_dot_3(vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_dot3(vec_1, vec_2) }
-}
+    /// Return dot-product of vec_1 and vec_2.
+    mju_dot_3 => mju_dot3(vec_1: &[MjtNum; 3], vec_2: &[MjtNum; 3]) -> MjtNum;
 
-/// Return Cartesian distance between 3D vectors pos_1 and pos_2.
-pub fn mju_dist_3(pos_1: &[MjtNum; 3], pos_2: &[MjtNum; 3]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_dist3(pos_1, pos_2) }
-}
+    /// Return Cartesian distance between 3D vectors pos_1 and pos_2.
+    mju_dist_3 => mju_dist3(pos_1: &[MjtNum; 3], pos_2: &[MjtNum; 3]) -> MjtNum;
 
-/// Multiply 3-by-3 matrix by vector: res = mat * vec.
-pub fn mju_mul_mat_vec_3(res: &mut [MjtNum; 3], mat: &[MjtNum; 9], vec: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_mulMatVec3(res, mat, vec) }
-}
+    /// Multiply 3-by-3 matrix by vector: res = mat * vec.
+    mju_mul_mat_vec_3 => mju_mulMatVec3(res: &mut [MjtNum; 3], mat: &[MjtNum; 9], vec: &[MjtNum; 3]);
 
-/// Multiply transposed 3-by-3 matrix by vector: res = mat' * vec.
-pub fn mju_mul_mat_t_vec_3(res: &mut [MjtNum; 3], mat: &[MjtNum; 9], vec: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_mulMatTVec3(res, mat, vec) }
-}
+    /// Multiply transposed 3-by-3 matrix by vector: res = mat' * vec.
+    mju_mul_mat_t_vec_3 => mju_mulMatTVec3(res: &mut [MjtNum; 3], mat: &[MjtNum; 9], vec: &[MjtNum; 3]);
 
-/// Compute cross-product: res = cross(a, b).
-pub fn mju_cross(res: &mut [MjtNum; 3], a: &[MjtNum; 3], b: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_cross(res, a, b) }
-}
+    /// Compute cross-product: res = cross(a, b).
+    mju_cross => mju_cross(res: &mut [MjtNum; 3], a: &[MjtNum; 3], b: &[MjtNum; 3]);
 
-/// Set res = 0.
-pub fn mju_zero_4(res: &mut [MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_zero4(res) }
-}
+    /// Set res = 0.
+    mju_zero_4 => mju_zero4(res: &mut [MjtNum; 4]);
 
-/// Set res = (1,0,0,0).
-pub fn mju_unit_4(res: &mut [MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_unit4(res) }
-}
+    /// Set res = (1,0,0,0).
+    mju_unit_4 => mju_unit4(res: &mut [MjtNum; 4]);
 
-/// Set res = data.
-pub fn mju_copy_4(res: &mut [MjtNum; 4], data: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_copy4(res, data) }
-}
+    /// Set res = data.
+    mju_copy_4 => mju_copy4(res: &mut [MjtNum; 4], data: &[MjtNum; 4]);
 
-/// Normalize vector, return length before normalization.
-pub fn mju_normalize_4(vec: &mut [MjtNum; 4]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_normalize4(vec) }
+    /// Normalize vector, return length before normalization.
+    mju_normalize_4 => mju_normalize4(vec: &mut [MjtNum; 4]) -> MjtNum;
+
+    /// Rotate vector by quaternion.
+    mju_rot_vec_quat => mju_rotVecQuat(res: &mut [MjtNum; 3], vec: &[MjtNum; 3], quat: &[MjtNum; 4]);
+
+    /// Conjugate quaternion, corresponding to opposite rotation.
+    mju_neg_quat => mju_negQuat(res: &mut [MjtNum; 4], quat: &[MjtNum; 4]);
+
+    /// Set res = quat_1 * quat_2 (quaternion product).
+    mju_mul_quat => mju_mulQuat(res: &mut [MjtNum; 4], quat_1: &[MjtNum; 4], quat_2: &[MjtNum; 4]);
+
+    /// Multiply quaternion and axis.
+    mju_mul_quat_axis => mju_mulQuatAxis(res: &mut [MjtNum; 4], quat: &[MjtNum; 4], axis: &[MjtNum; 3]);
+
+    /// Convert axisAngle to quaternion. `angle` is in radians, and `axis` must be a unit vector,
+    /// because the result is not normalized.
+    mju_axis_angle_2_quat => mju_axisAngle2Quat(res: &mut [MjtNum; 4], axis: &[MjtNum; 3], angle: MjtNum);
+
+    /// Convert quaternion (corresponding to orientation difference) to 3D velocity.
+    mju_quat_2_vel => mju_quat2Vel(res: &mut [MjtNum; 3], quat: &[MjtNum; 4], dt: MjtNum);
+
+    /// Subtract quaternions, express as 3D velocity: qb*quat(res) = qa.
+    mju_sub_quat => mju_subQuat(res: &mut [MjtNum; 3], qa: &[MjtNum; 4], qb: &[MjtNum; 4]);
+
+    /// Convert quaternion to 3D rotation matrix.
+    mju_quat_2_mat => mju_quat2Mat(res: &mut [MjtNum; 9], quat: &[MjtNum; 4]);
+
+    /// Convert 3D rotation matrix to quaternion.
+    mju_mat_2_quat => mju_mat2Quat(quat: &mut [MjtNum; 4], mat: &[MjtNum; 9]);
+
+    /// Compute time-derivative of quaternion, given 3D rotational velocity.
+    mju_deriv_quat => mju_derivQuat(res: &mut [MjtNum; 4], quat: &[MjtNum; 4], vel: &[MjtNum; 3]);
+
+    /// Integrate quaternion given 3D angular velocity.
+    mju_quat_integrate => mju_quatIntegrate(quat: &mut [MjtNum; 4], vel: &[MjtNum; 3], scale: MjtNum);
+
+    /// Construct quaternion performing rotation from z-axis to given vector.
+    mju_quat_z2_vec => mju_quatZ2Vec(quat: &mut [MjtNum; 4], vec: &[MjtNum; 3]);
+
+    /// Extract 3D rotation from an arbitrary 3x3 matrix by refining the input quaternion.
+    /// Returns the number of iterations required to converge
+    mju_mat_2_rot => mju_mat2Rot(quat: &mut [MjtNum; 4], mat: &[MjtNum; 9]) -> i32;
+
+    /// Multiply two poses.
+    mju_mul_pose => mju_mulPose(posres: &mut [MjtNum; 3], quatres: &mut [MjtNum; 4], pos_1: &[MjtNum; 3], quat_1: &[MjtNum; 4], pos_2: &[MjtNum; 3], quat_2: &[MjtNum; 4]);
+
+    /// Conjugate pose, corresponding to the opposite spatial transformation.
+    mju_neg_pose => mju_negPose(posres: &mut [MjtNum; 3], quatres: &mut [MjtNum; 4], pos: &[MjtNum; 3], quat: &[MjtNum; 4]);
+
+    /// Transform vector by pose.
+    mju_trn_vec_pose => mju_trnVecPose(res: &mut [MjtNum; 3], pos: &[MjtNum; 3], quat: &[MjtNum; 4], vec: &[MjtNum; 3]);
+
+    /// Address of diagonal element i in band-dense matrix representation.
+    mju_band_diag => mju_bandDiag(i: i32, ntotal: i32, nband: i32, ndense: i32) -> i32;
+
+    /// Eigenvalue decomposition of symmetric 3x3 matrix, mat = eigvec * diag(eigval) * eigvec'.
+    /// The eigenvalues come out in decreasing order.
+    ///
+    /// # Returns
+    /// The number of Jacobi iterations, at most 500.
+    mju_eig_3 => mju_eig3(eigval: &mut [MjtNum; 3], eigvec: &mut [MjtNum; 9], quat: &mut [MjtNum; 4], mat: &[MjtNum; 9]) -> i32;
+
+    /// Muscle active force, prm = (range\[2\], force, scale, lmin, lmax, vmax, fpmax, fvmax).
+    mju_muscle_gain => mju_muscleGain(len: MjtNum, vel: MjtNum, lengthrange: &[MjtNum; 2], acc_0: MjtNum, prm: &[MjtNum; 9]) -> MjtNum;
+
+    /// Muscle passive force, prm = (range\[2\], force, scale, lmin, lmax, vmax, fpmax, fvmax).
+    mju_muscle_bias => mju_muscleBias(len: MjtNum, lengthrange: &[MjtNum; 2], acc_0: MjtNum, prm: &[MjtNum; 9]) -> MjtNum;
+
+    /// Muscle activation dynamics, prm = (tau_act, tau_deact, smoothing_width).
+    mju_muscle_dynamics => mju_muscleDynamics(ctrl: MjtNum, act: MjtNum, prm: &[MjtNum; 3]) -> MjtNum;
+
+    /// Integrate spring-damper analytically, return pos(dt).
+    mju_spring_damper => mju_springDamper(pos_0: MjtNum, vel_0: MjtNum, kp: MjtNum, kv: MjtNum, dt: MjtNum) -> MjtNum;
+
+    /// Return min(a,b) with single evaluation of a and b.
+    mju_min => mju_min(a: MjtNum, b: MjtNum) -> MjtNum;
+
+    /// Return max(a,b) with single evaluation of a and b.
+    mju_max => mju_max(a: MjtNum, b: MjtNum) -> MjtNum;
+
+    /// Clip x to the range \[min, max\].
+    mju_clip => mju_clip(x: MjtNum, min: MjtNum, max: MjtNum) -> MjtNum;
+
+    /// Return sign of x: +1, -1 or 0.
+    mju_sign => mju_sign(x: MjtNum) -> MjtNum;
+
+    /// Round x to nearest integer.
+    mju_round => mju_round(x: MjtNum) -> i32;
+
+    /// Sigmoid function over 0<=x<=1 using quintic polynomial.
+    mju_sigmoid => mju_sigmoid(x: MjtNum) -> MjtNum;
 }
 
 /// Coordinate transform of 6D motion or force vector in rotation:translation format.
@@ -516,86 +554,6 @@ pub fn mju_transform_spatial(res: &mut [MjtNum; 6], vec: &[MjtNum; 6], flg_force
         res, vec, flg_force as i32, newpos, oldpos,
         rotnew_2old.map_or(ptr::null(), |d| d)
     ) }
-}
-
-/// Rotate vector by quaternion.
-pub fn mju_rot_vec_quat(res: &mut [MjtNum; 3], vec: &[MjtNum; 3], quat: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_rotVecQuat(res, vec, quat) }
-}
-
-/// Conjugate quaternion, corresponding to opposite rotation.
-pub fn mju_neg_quat(res: &mut [MjtNum; 4], quat: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_negQuat(res, quat) }
-}
-
-/// Set res = quat_1 * quat_2 (quaternion product).
-pub fn mju_mul_quat(res: &mut [MjtNum; 4], quat_1: &[MjtNum; 4], quat_2: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_mulQuat(res, quat_1, quat_2) }
-}
-
-/// Multiply quaternion and axis.
-pub fn mju_mul_quat_axis(res: &mut [MjtNum; 4], quat: &[MjtNum; 4], axis: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_mulQuatAxis(res, quat, axis) }
-}
-
-/// Convert axisAngle to quaternion. `angle` is in radians, and `axis` must be a unit vector,
-/// because the result is not normalized.
-pub fn mju_axis_angle_2_quat(res: &mut [MjtNum; 4], axis: &[MjtNum; 3], angle: MjtNum)  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_axisAngle2Quat(res, axis, angle) }
-}
-
-/// Convert quaternion (corresponding to orientation difference) to 3D velocity.
-pub fn mju_quat_2_vel(res: &mut [MjtNum; 3], quat: &[MjtNum; 4], dt: MjtNum)  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_quat2Vel(res, quat, dt) }
-}
-
-/// Subtract quaternions, express as 3D velocity: qb*quat(res) = qa.
-pub fn mju_sub_quat(res: &mut [MjtNum; 3], qa: &[MjtNum; 4], qb: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_subQuat(res, qa, qb) }
-}
-
-/// Convert quaternion to 3D rotation matrix.
-pub fn mju_quat_2_mat(res: &mut [MjtNum; 9], quat: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_quat2Mat(res, quat) }
-}
-
-/// Convert 3D rotation matrix to quaternion.
-pub fn mju_mat_2_quat(quat: &mut [MjtNum; 4], mat: &[MjtNum; 9])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_mat2Quat(quat, mat) }
-}
-
-/// Compute time-derivative of quaternion, given 3D rotational velocity.
-pub fn mju_deriv_quat(res: &mut [MjtNum; 4], quat: &[MjtNum; 4], vel: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_derivQuat(res, quat, vel) }
-}
-
-/// Integrate quaternion given 3D angular velocity.
-pub fn mju_quat_integrate(quat: &mut [MjtNum; 4], vel: &[MjtNum; 3], scale: MjtNum)  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_quatIntegrate(quat, vel, scale) }
-}
-
-/// Construct quaternion performing rotation from z-axis to given vector.
-pub fn mju_quat_z2_vec(quat: &mut [MjtNum; 4], vec: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_quatZ2Vec(quat, vec) }
-}
-
-/// Extract 3D rotation from an arbitrary 3x3 matrix by refining the input quaternion.
-/// Returns the number of iterations required to converge
-pub fn mju_mat_2_rot(quat: &mut [MjtNum; 4], mat: &[MjtNum; 9]) -> i32  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_mat2Rot(quat, mat) }
 }
 
 /// Convert a sequence of Euler angles (radians) to a quaternion. Every character of `seq` is one of
@@ -618,94 +576,6 @@ pub fn mju_euler_2_quat(euler: &[MjtNum; 3], seq: &str) -> [MjtNum; 4]  {
     quat
 }
 
-/// Multiply two poses.
-pub fn mju_mul_pose(posres: &mut [MjtNum; 3], quatres: &mut [MjtNum; 4], pos_1: &[MjtNum; 3], quat_1: &[MjtNum; 4], pos_2: &[MjtNum; 3], quat_2: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_mulPose(posres, quatres, pos_1, quat_1, pos_2, quat_2) }
-}
-
-/// Conjugate pose, corresponding to the opposite spatial transformation.
-pub fn mju_neg_pose(posres: &mut [MjtNum; 3], quatres: &mut [MjtNum; 4], pos: &[MjtNum; 3], quat: &[MjtNum; 4])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_negPose(posres, quatres, pos, quat) }
-}
-
-/// Transform vector by pose.
-pub fn mju_trn_vec_pose(res: &mut [MjtNum; 3], pos: &[MjtNum; 3], quat: &[MjtNum; 4], vec: &[MjtNum; 3])  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_trnVecPose(res, pos, quat, vec) }
-}
-
-/// Address of diagonal element i in band-dense matrix representation.
-pub fn mju_band_diag(i: i32, ntotal: i32, nband: i32, ndense: i32) -> i32  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_bandDiag(i, ntotal, nband, ndense) }
-}
-
-/// Eigenvalue decomposition of symmetric 3x3 matrix, mat = eigvec * diag(eigval) * eigvec'.
-/// The eigenvalues come out in decreasing order.
-///
-/// # Returns
-/// The number of Jacobi iterations, at most 500.
-pub fn mju_eig_3(eigval: &mut [MjtNum; 3], eigvec: &mut [MjtNum; 9], quat: &mut [MjtNum; 4], mat: &[MjtNum; 9]) -> i32  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_eig3(eigval, eigvec, quat, mat) }
-}
-
-/// Muscle active force, prm = (range\[2\], force, scale, lmin, lmax, vmax, fpmax, fvmax).
-pub fn mju_muscle_gain(len: MjtNum, vel: MjtNum, lengthrange: &[MjtNum; 2], acc_0: MjtNum, prm: &[MjtNum; 9]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_muscleGain(len, vel, lengthrange, acc_0, prm) }
-}
-
-/// Muscle passive force, prm = (range\[2\], force, scale, lmin, lmax, vmax, fpmax, fvmax).
-pub fn mju_muscle_bias(len: MjtNum, lengthrange: &[MjtNum; 2], acc_0: MjtNum, prm: &[MjtNum; 9]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_muscleBias(len, lengthrange, acc_0, prm) }
-}
-
-/// Muscle activation dynamics, prm = (tau_act, tau_deact, smoothing_width).
-pub fn mju_muscle_dynamics(ctrl: MjtNum, act: MjtNum, prm: &[MjtNum; 3]) -> MjtNum  {
-    // SAFETY: all arguments are valid references with correct sizes.
-    unsafe { mujoco_c::mju_muscleDynamics(ctrl, act, prm) }
-}
-
-/// Integrate spring-damper analytically, return pos(dt).
-pub fn mju_spring_damper(pos_0: MjtNum, vel_0: MjtNum, kp: MjtNum, kv: MjtNum, dt: MjtNum) -> MjtNum  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_springDamper(pos_0, vel_0, kp, kv, dt) }
-}
-
-/// Return min(a,b) with single evaluation of a and b.
-pub fn mju_min(a: MjtNum, b: MjtNum) -> MjtNum  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_min(a, b) }
-}
-
-/// Return max(a,b) with single evaluation of a and b.
-pub fn mju_max(a: MjtNum, b: MjtNum) -> MjtNum  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_max(a, b) }
-}
-
-/// Clip x to the range \[min, max\].
-pub fn mju_clip(x: MjtNum, min: MjtNum, max: MjtNum) -> MjtNum  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_clip(x, min, max) }
-}
-
-/// Return sign of x: +1, -1 or 0.
-pub fn mju_sign(x: MjtNum) -> MjtNum  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_sign(x) }
-}
-
-/// Round x to nearest integer.
-pub fn mju_round(x: MjtNum) -> i32  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_round(x) }
-}
-
 /// Return true if nan or abs(x)>mjMAXVAL, false otherwise. Used by check functions.
 pub fn mju_is_bad(x: MjtNum) -> bool  {
     // SAFETY: pure scalar FFI call with no pointer arguments.
@@ -723,15 +593,10 @@ pub fn mju_halton(index: i32, base: i32) -> MjtNum  {
     unsafe { mujoco_c::mju_Halton(index, base) }
 }
 
-/// Sigmoid function over 0<=x<=1 using quintic polynomial.
-pub fn mju_sigmoid(x: MjtNum) -> MjtNum  {
-    // SAFETY: pure scalar FFI call with no pointer arguments.
-    unsafe { mujoco_c::mju_sigmoid(x) }
-}
-
 
 #[cfg(test)]
 mod tests {
+    use crate::util::testing::assert_slice_relative_eq;
     use crate::assert_relative_eq;
     use super::*;
 
@@ -758,182 +623,14 @@ mod tests {
         let moving = mju_euler_2_quat(&EULER, "xyz");
         let fixed = mju_euler_2_quat(&EULER, "XYZ");
         assert_ne!(moving, fixed, "the two conventions must not coincide");
-        for (got, expected) in moving.iter().zip(&expected_moving) {
-            assert_relative_eq!(*got, *expected, epsilon = 1e-12);
-        }
-
-        for (got, expected) in fixed.iter().zip(&expected_fixed) {
-            assert_relative_eq!(*got, *expected, epsilon = 1e-12);
-        }
+        assert_slice_relative_eq(&moving, &expected_moving, 1e-12);
+        assert_slice_relative_eq(&fixed, &expected_fixed, 1e-12);
     }
 
     #[test]
     #[should_panic(expected = "seq must hold exactly 3 characters out of xyzXYZ")]
     fn test_mju_euler_2_quat_rejects_bad_seq() {
         mju_euler_2_quat(&[0.0; 3], "xyw");
-    }
-
-    #[test]
-    fn test_mju_zero_3() {
-        let mut a = [1.0, 2.0, 3.0];
-        mju_zero_3(&mut a);
-        assert_eq!(a, [0.0; 3]);
-    }
-
-    #[test]
-    fn test_mju_add_3() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [5.0, 6.0, 7.0];
-        let mut c = [0.0; 3];
-        mju_add_3(&mut c, &a, &b);
-        assert_eq!(c, [6.0, 8.0, 10.0]);
-    }
-
-    #[test]
-    fn test_mju_sub_3() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 4.0, 2.0];
-        let mut c = [0.0; 3];
-        mju_sub_3(&mut c, &a, &b);
-        assert_eq!(c, [0.0, -2.0, 1.0]);
-    }
-
-    #[test]
-    pub fn test_mju_clip() {
-        assert_eq!(mju_clip(1.5, -1.0, 1.0), 1.0);
-    }
-
-    #[test]
-    pub fn test_mju_cross() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 4.0, 2.0];
-        let mut c = [0.0; 3];
-        mju_cross(&mut c, &a, &b);
-        assert_eq!(c, [-8.0, 1.0, 2.0]);
-    }
-
-    #[test]
-    fn test_mju_zero() {
-        let mut a = [1.0, 2.0, 3.0];
-        mju_zero(&mut a);
-        assert_eq!(a, [0.0, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn test_mju_fill() {
-        let mut a = [0.0; 3];
-        mju_fill(&mut a, 5.0);
-        assert_eq!(a, [5.0, 5.0, 5.0]);
-    }
-
-    #[test]
-    fn test_mju_copy() {
-        let a = [1.0, 2.0, 3.0];
-        let mut b = [0.0; 3];
-        mju_copy(&mut b, &a);
-        assert_eq!(b, [1.0, 2.0, 3.0]);
-    }
-
-    #[test]
-    fn test_mju_sum() {
-        let a = [1.0, -2.0, 3.0];
-        assert_eq!(mju_sum(&a), 2.0);
-    }
-
-    #[test]
-    fn test_mju_l1() {
-        let a = [1.0, -2.0, 3.0];
-        assert_eq!(mju_l1(&a), 6.0);
-    }
-
-    #[test]
-    fn test_mju_scl() {
-        let a = [1.0, 2.0, 3.0];
-        let mut b = [0.0; 3];
-        mju_scl(&mut b, &a, 2.0);
-        assert_eq!(b, [2.0, 4.0, 6.0]);
-    }
-
-    #[test]
-    fn test_mju_add() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [5.0, 6.0, 7.0];
-        let mut c = [0.0; 3];
-        mju_add(&mut c, &a, &b);
-        assert_eq!(c, [6.0, 8.0, 10.0]);
-    }
-
-    #[test]
-    fn test_mju_sub() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 4.0, 2.0];
-        let mut c = [0.0; 3];
-        mju_sub(&mut c, &a, &b);
-        assert_eq!(c, [0.0, -2.0, 1.0]);
-    }
-
-    #[test]
-    fn test_mju_add_to() {
-        let mut a = [1.0, 2.0, 3.0];
-        let b = [4.0, 5.0, 6.0];
-        mju_add_to(&mut a, &b);
-        assert_eq!(a, [5.0, 7.0, 9.0]);
-    }
-
-    #[test]
-    fn test_mju_sub_from() {
-        let mut a = [5.0, 7.0, 9.0];
-        let b = [1.0, 2.0, 3.0];
-        mju_sub_from(&mut a, &b);
-        assert_eq!(a, [4.0, 5.0, 6.0]);
-    }
-
-    #[test]
-    fn test_mju_add_to_scl() {
-        let mut a = [1.0, 2.0, 3.0];
-        let b = [1.0, 1.0, 1.0];
-        mju_add_to_scl(&mut a, &b, 2.0);
-        assert_eq!(a, [3.0, 4.0, 5.0]);
-    }
-
-    #[test]
-    fn test_mju_add_scl() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [1.0, 1.0, 1.0];
-        let mut c = [0.0; 3];
-        mju_add_scl(&mut c, &a, &b, 2.0);
-        assert_eq!(c, [3.0, 4.0, 5.0]);
-    }
-
-    #[test]
-    fn test_mju_normalize() {
-        let mut a = [3.0, 4.0];
-        let len = mju_normalize(&mut a);
-        assert!((len - 5.0).abs() < 1e-10);
-        assert!((mju_norm(&a) - 1.0).abs() < 1e-10);
-    }
-
-    #[test]
-    #[should_panic]
-    fn test_mju_normalize_panics_on_empty() {
-        // An empty slice would make the C function write res[0] and memset a (size_t)(-1)
-        // length, both out of bounds; the wrapper must reject it instead.
-        let mut empty = [];
-        mju_normalize(&mut empty);
-    }
-
-    #[test]
-    fn test_mju_norm() {
-        let a = [3.0, 4.0];
-        let len = mju_norm(&a);
-        assert!((len - 5.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_mju_dot() {
-        let a = [1.0, 2.0, 3.0];
-        let b = [4.0, -5.0, 6.0];
-        assert_eq!(mju_dot(&a, &b), 12.0);
     }
 
     #[test]
@@ -1136,57 +833,24 @@ mod tests {
     }
 
     #[test]
-    fn test_identity_transform_motion() {
+    fn test_transform_spatial() {
         let vec = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-        let mut res = [0.0; 6];
-
-        let newpos = [0.0, 0.0, 0.0];
+        let newpos = [1.0, 0.0, 0.0];
         let oldpos = [0.0, 0.0, 0.0];
-
-        // No rotation
-        mju_transform_spatial(&mut res, &vec, false, &newpos, &oldpos, None);
-
-        assert_relative_eq!(res[0], vec[0], epsilon = 1e-9);
-        assert_relative_eq!(res[1], vec[1], epsilon = 1e-9);
-        assert_relative_eq!(res[2], vec[2], epsilon = 1e-9);
-    }
-
-    #[test]
-    fn test_identity_transform_force() {
-        let vec = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
-        let mut res = [0.0; 6];
-
-        let newpos = [0.0, 0.0, 0.0];
-        let oldpos = [0.0, 0.0, 0.0];
-
-        // Force flag
-        mju_transform_spatial(&mut res, &vec, true, &newpos, &oldpos, None);
-
-        assert_relative_eq!(res[0], vec[0], epsilon = 1e-9);
-        assert_relative_eq!(res[1], vec[1], epsilon = 1e-9);
-        assert_relative_eq!(res[2], vec[2], epsilon = 1e-9);
-    }
-
-    #[test]
-    fn test_rotation_identity_matrix() {
-        let vec = [7.0, 8.0, 9.0, 1.0, 2.0, 3.0];
-        let mut res = [0.0; 6];
-
-        let newpos = [0.0, 0.0, 0.0];
-        let oldpos = [0.0, 0.0, 0.0];
-
-        // Identity rotation matrix (should not change the result)
-        let rot_identity: [MjtNum; 9] = [
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-            0.0, 0.0, 1.0,
+        let rotation = [
+            0.0, -1.0, 0.0,
+            1.0,  0.0, 0.0,
+            0.0,  0.0, 1.0,
         ];
 
-        mju_transform_spatial(&mut res, &vec, false, &newpos, &oldpos, Some(&rot_identity));
-
-        assert_relative_eq!(res[0], vec[0], epsilon = 1e-9);
-        assert_relative_eq!(res[1], vec[1], epsilon = 1e-9);
-        assert_relative_eq!(res[2], vec[2], epsilon = 1e-9);
+        for (flg_force, expected) in [
+            (false, [2.0, -1.0, 3.0, 8.0, -4.0, 4.0]),
+            (true, [8.0, -1.0, -2.0, 5.0, -4.0, 6.0])
+        ] {
+            let mut res = [0.0; 6];
+            mju_transform_spatial(&mut res, &vec, flg_force, &newpos, &oldpos, Some(&rotation));
+            assert_slice_relative_eq(&res, &expected, 1e-9);
+        }
     }
 
     /// The radical inverse in base 2 of 1, 2, 3 is 1/2, 1/4, 3/4.

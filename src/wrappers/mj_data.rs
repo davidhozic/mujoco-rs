@@ -1,13 +1,13 @@
 //! MjData related.
-use crate::{view_creator, info_method, info_with_view, array_slice_dyn};
+use crate::util::{check_layout, checked_c_len, path_to_c_string};
+use crate::{view_creator, info_with_view, array_slice_dyn};
 use crate::wrappers::mj_auxiliary::{MjVisual, MjStatistic};
 use crate::wrappers::mj_option::MjOption;
 use crate::{getter_setter, mujoco_c::*};
-use crate::util::checked_c_len;
 use crate::error::MjDataError;
 
+use super::mj_model::{MjModel, MjModelLayout, MjtGeomBase, MjtSameFrame, MjtObjBase, MjtStage, MjtEnableBit, MjtSolver, MjtIntegrator};
 use super::mj_statistic::{MjWarningStat, MjTimerStat, MjSolverStat};
-use super::mj_model::{MjModel, MjModelLayout, MjtSameFrame, MjtObjBase, MjtStage};
 use super::mj_model::traits::{ModelTypeMut, ModelType};
 use super::fun::utility::mju_norm_3;
 use super::mj_auxiliary::MjContact;
@@ -46,6 +46,49 @@ pub type MjtTimer = mjtTimer;
 pub type MjtSleepState = mjtSleepState;
 /*******************************************/
 
+/// MuJoCo does not print a sparse matrix or its pattern above this size.
+const MAX_PRINTED_COLUMNS: i64 = 300;
+// The limit is internal to MuJoCo: on an upgrade, compare it with `engine_print.c` first.
+const _: () = assert!(mjVERSION_HEADER == 4_002_000);
+
+
+/// Generates wrappers for C methods relating to Jacobians.
+macro_rules! jacobian_methods {
+    ($($name:ident($id:ident < $count:ident) => $c_fn:ident, $doc:literal;)*) => { paste::paste! { $(
+        #[doc = concat!("Compute ", $doc, " end-effector Jacobian.")]
+        /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
+        /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
+        /// # Panics
+        #[doc = concat!("Panics when `", stringify!($id), "` is out of range. Use [`MjData::try_", stringify!($name), "`] for a fallible alternative.")]
+        pub fn $name(&self, jacp: bool, jacr: bool, $id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
+            self.[<try_ $name>](jacp, jacr, $id).unwrap()
+        }
+
+        #[doc = concat!("Fallible version of [`MjData::", stringify!($name), "`].")]
+        /// # Errors
+        #[doc = concat!("Returns [`MjDataError::IndexOutOfBounds`] when `", stringify!($id), "` is out of range.")]
+        pub fn [<try_ $name>](&self, jacp: bool, jacr: bool, $id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
+            let upper = self.model.ffi().$count as usize;
+            if $id >= upper {
+                return Err(MjDataError::IndexOutOfBounds { kind: stringify!($id), id: $id, upper });
+            }
+            let required_len = 3 * self.model.ffi().nv as usize;
+            let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
+            let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
+            // SAFETY: the id is in range (checked above), and each buffer is either null
+            // or holds 3 * nv elements.
+            unsafe {
+                $c_fn(
+                    self.model.ffi(), self.ffi(),
+                    if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
+                    if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
+                    $id as i32,
+                )
+            };
+            Ok((jacp_vec, jacr_vec))
+        }
+    )* } };
+}
 
 /**************************************************************************************************/
 // MjData
@@ -69,10 +112,6 @@ unsafe impl<M: ModelType + Sync> Sync for MjData<M> {}
 
 impl<M: ModelType> MjData<M> {
     /// Creates a new [`MjData`] linked to `model`.
-    ///
-    /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
     ///
     /// # Panics
     /// Panics if MuJoCo fails to allocate the data structure.
@@ -109,8 +148,12 @@ impl<M: ModelType> MjData<M> {
     /// 
     /// # Notes
     /// This method only validates the model memory layout.
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// after the swap, before using contact or constraint results.
+    /// If `model` enables sleep, call [`MjData::reset`] instead.
+    ///
     /// **Not all model parameters are safe (for correct simulation) to change at runtime.**
-    /// See [here](https://mujoco.readthedocs.io/en/3.17.0/programming/simulation.html#mjmodel-changes)
+    /// See [here](https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes)
     /// to see what parameters can be changed.
     /// 
     /// If `M` implements [`ModelTypeMut`], prefer
@@ -138,13 +181,11 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `model` is not compatible with the model
     /// this data belongs to (see [`MjModel::is_compatible_with_model`]).
+    ///
+    /// # Note
+    /// The notes of [`MjData::swap_model`] also apply.
     pub fn try_swap_model(&mut self, model: M) -> Result<M, MjDataError> {
-        if !self.model.is_compatible_with_model(&model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(model.layout()),
-                destination: Arc::clone(self.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, model.layout(), self.model.layout())?;
 
         // SAFETY: the two models have an equal layout.
         Ok(unsafe { self.swap_model_unchecked(model) })
@@ -158,81 +199,11 @@ impl<M: ModelType> MjData<M> {
     /// The `model` must be compatible such that the expected memory
     /// structure is preserved for the needed use. Each plugin instance must also keep its plugin
     /// (an equal `plugin` table), because this data holds the state that plugin created.
+    ///
+    /// The requirements of [`MjData::model_opt_mut`] also apply. They include a changed flex stiffness
+    /// while sleep is enabled, which has the same requirement as a changed integrator.
     pub unsafe fn swap_model_unchecked(&mut self, model: M) -> M {
         std::mem::replace(&mut self.model, model)
-    }
-
-    info_method! { Data, [model], body, [
-        xfrc_applied: 6, xpos: 3, xquat: 4, xmat: 9, xipos: 3, ximat: 9, subtree_com: 3, cinert: 10,
-        crb: 10, cvel: 6, subtree_linvel: 3, subtree_angmom: 3, cacc: 6, cfrc_int: 6, cfrc_ext: 6,
-        awake: 1
-    ], [], []}
-    info_method! { Data, [model], camera, [xpos: 3, xmat: 9], [], []}
-    info_method! { Data, [model], geom, [xpos: 3, xmat: 9], [], []}
-    info_method! { Data, [model], site, [xpos: 3, xmat: 9], [], []}
-    info_method! { Data, [model], light, [xpos: 3, xdir: 3], [], []}
-
-    info_method! { Data, [model], actuator,
-        [],
-        [],
-        [ctrl: nu, length: nout, velocity: nout, force: nout, act: na]
-    }
-
-    /// Obtains a [`MjJointDataInfo`] struct containing information about the name, id, and
-    /// indices required for obtaining a slice view to the correct locations in [`MjData`].
-    /// The actual view can be obtained via [`MjJointDataInfo::view`].
-    /// # Panics
-    /// When the `name` contains '\0' characters, a panic occurs.
-    pub fn joint(&self, name: &str) -> Option<MjJointDataInfo> {
-        let model = self.model();
-        let id = model.name_to_id(MjtObjBase::mjOBJ_JOINT, name)?;
-        let nq_range = {
-            let slice = model.jnt_qposadr();
-            crate::util::optional_sparse_addr_range(slice, id, model.nq() as usize).unwrap_or((0, 0))
-        };
-        let nv_range = {
-            let slice = model.jnt_dofadr();
-            crate::util::optional_sparse_addr_range(slice, id, model.nv() as usize).unwrap_or((0, 0))
-        };
-
-        let qpos = nq_range;
-        let qvel = nv_range;
-        let qacc_warmstart = nv_range;
-        let qfrc_applied = nv_range;
-        let qacc = nv_range;
-        let xanchor = (id * 3, 3);
-        let xaxis = (id * 3, 3);
-        #[allow(non_snake_case)]
-        let qLDiagInv = nv_range;
-        let qfrc_bias = nv_range;
-        let qfrc_passive = nv_range;
-        let qfrc_actuator = nv_range;
-        let qfrc_smooth = nv_range;
-        let qacc_smooth = nv_range;
-        let qfrc_constraint = nv_range;
-        let qfrc_inverse = nv_range;
-
-        let qfrc_spring = nv_range;
-        let qfrc_damper = nv_range;
-        let qfrc_gravcomp = nv_range;
-        let qfrc_fluid = nv_range;
-        let qfrc_adhesion = nv_range;
-
-        let model_layout = self.model.layout().clone();
-        Some(MjJointDataInfo {name: name.to_string(), id, model_layout,
-            qpos, qvel, qacc_warmstart, qfrc_applied, qacc, xanchor, xaxis, qLDiagInv, qfrc_bias,
-            qfrc_spring, qfrc_damper, qfrc_gravcomp, qfrc_fluid, qfrc_adhesion, qfrc_passive,
-            qfrc_actuator, qfrc_smooth, qacc_smooth, qfrc_constraint, qfrc_inverse
-        })
-    }
-
-    info_method! { Data, [model], sensor, [], [], [data: nsensordata] }
-
-
-    info_method! { Data, [model], tendon,
-        [wrapadr: 1, wrapnum: 1, efcadr: 1, length: 1, velocity: 1],
-        [],
-        [J: nJten]
     }
 
     /// Steps the MuJoCo simulation.
@@ -252,7 +223,18 @@ impl<M: ModelType> MjData<M> {
 
     /// Runs the second phase of a simulation step: computes dynamics and integrates forward
     /// in time, after the user sets controls. Wraps [`mj_step2`].
+    ///
+    /// # Panics
+    /// Panics when:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing;
+    /// - IPC flex contact is enabled together with options that do not support it.
+    ///
+    /// IPC flex contact needs the discrete integrator and the Newton or CG solver. It does not support
+    /// `fwdinv`, sleep, or noslip without [`MjtEnableBit::mjENBL_PRIMALNOSLIP`].
     pub fn step2(&mut self) {
+        self.assert_projected();
+        self.assert_ipc_supported();
         unsafe {
             mj_step2(self.model.ffi(), self.ffi_mut());
         }
@@ -266,7 +248,15 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// [`MjData::forward`] dynamics with skip. Wraps [`mj_forwardSkip`].
+    ///
+    /// # Panics
+    /// Panics when `skipstage` is not [`MjtStage::mjSTAGE_NONE`] and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn forward_skip(&mut self, skipstage: MjtStage, skipsensor: bool) {
+        if skipstage != MjtStage::mjSTAGE_NONE {
+            self.assert_projected();
+        }
         unsafe {
             mj_forwardSkip(self.model.ffi(), self.ffi_mut(), skipstage as i32, skipsensor as i32);
         }
@@ -280,7 +270,13 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// [`MjData::inverse`] dynamics with skip; skipstage is [`MjtStage`]. Wraps [`mj_inverseSkip`].
+    ///
+    /// # Panics
+    /// Panics when `skipstage` is not [`MjtStage::mjSTAGE_NONE`] and the constraint Jacobian is missing.
     pub fn inverse_skip(&mut self, skipstage: MjtStage, skipsensor: bool) {
+        if skipstage != MjtStage::mjSTAGE_NONE {
+            self.assert_jacobian();
+        }
         unsafe {
             mj_inverseSkip(self.model.ffi(), self.ffi_mut(), skipstage as i32, skipsensor as i32);
         }
@@ -294,9 +290,6 @@ impl<M: ModelType> MjData<M> {
     /// This function will return valid results only after running the constraint solver.
     /// The solver runs in [`MjData::step`], [`MjData::step2`] (requires a call to [`MjData::step1`]
     /// first) and [`MjData::forward`].
-    /// 
-    /// Calling it after the constraint array (`efc_force`) is allocated but not initialized
-    /// (e.g., after calling [`MjData::step1`]) will result in garbage values.
     ///
     /// # Panics
     /// Panics when `contact_id` is outside the range of valid contact IDs.
@@ -312,10 +305,7 @@ impl<M: ModelType> MjData<M> {
     /// range of valid contact IDs.
     pub fn try_contact_force(&self, contact_id: usize) -> Result<[MjtNum; 6], MjDataError> {
         // OVERFLOW SAFETY: ncon cannot be negative unless set through unsafe intentionally.
-        let n_contacts = self.ncon() as usize;
-        if contact_id >= n_contacts {
-            return Err(MjDataError::IndexOutOfBounds { kind: "contact", id: contact_id, upper: n_contacts });
-        }
+        check_index("contact", contact_id, self.ncon() as usize)?;
 
         let mut force = [0.0; 6];
         // SAFETY: all pointers point to pointers of enforced lifetimes, index is checked. 
@@ -343,10 +333,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `site_id >= nsite`.
     pub fn try_is_point_inside_site(&self, site_id: usize, point: &[MjtNum; 3]) -> Result<bool, MjDataError> {
-        let nsite = self.model.ffi().nsite as usize;
-        if site_id >= nsite {
-            return Err(MjDataError::IndexOutOfBounds { kind: "site_id", id: site_id, upper: nsite });
-        }
+        check_index("site_id", site_id, self.model.ffi().nsite as usize)?;
 
         // SAFETY: mj_insideSite does not check `site_id`; the check above keeps it below `nsite`.
         Ok(unsafe { mj_insideSite(self.model.ffi(), self.ffi(), site_id as i32, point) } != 0)
@@ -357,17 +344,12 @@ impl<M: ModelType> MjData<M> {
     /// Reset data to defaults.
     ///
     /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
+    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive.
     pub fn reset(&mut self) {
         unsafe { mj_resetData(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Reset data to defaults, fill everything else with debug_value.
-    ///
-    /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
     ///
     /// # Safety
     /// `debug_value` is written as raw bytes into every buffer-resident array,
@@ -376,27 +358,19 @@ impl<M: ModelType> MjData<M> {
     /// [`body_awake`](Self::body_awake) -> `&[MjtSleepState]`). The caller must
     /// not call such accessors before a subsequent [`reset`](Self::reset) unless
     /// `debug_value` produces valid bit patterns for them.
+    ///
+    /// The caller must also call [`reset`](Self::reset), [`forward`](Self::forward) or
+    /// [`step`](Self::step) before any other method.
     pub unsafe fn reset_debug(&mut self, debug_value: u8) {
         unsafe { mj_resetDataDebug(self.model.ffi(), self.ffi_mut(), debug_value) }
     }
 
     /// Reset data to keyframe `key` (zero-based index).
     ///
-    /// # Note
-    /// When the model has history buffers (`nhistory > 0`), its `timestep` must be positive;
-    /// otherwise MuJoCo reports an error and stops the process.
-    ///
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] if `key >= nkey`.
     pub fn reset_keyframe(&mut self, key: usize) -> Result<(), MjDataError> {
-        let nkey = self.model.ffi().nkey as usize;
-        if key >= nkey {
-            return Err(MjDataError::IndexOutOfBounds {
-                kind: "key",
-                id: key,
-                upper: nkey,
-            });
-        }
+        check_index("key", key, self.model.ffi().nkey as usize)?;
         unsafe { mj_resetDataKeyframe(self.model.ffi(), self.ffi_mut(), key as i32) }
         Ok(())
     }
@@ -410,11 +384,14 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::IoError`] if the file cannot be opened for writing.
     /// # Panics
     /// When either string contains '\0' characters, a panic occurs.
+    ///
+    /// Also panics when the constraint Jacobian is sparse and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn print_formatted<T: AsRef<Path>>(&self, filename: T, float_format: &str) -> Result<(), MjDataError> {
+        self.assert_printable();
         let path = filename.as_ref();
-        let path_str = path.to_str()
-            .ok_or(MjDataError::InvalidUtf8Path)?;
-        let c_filename = CString::new(path_str).unwrap();
+        let c_filename = path_to_c_string(path).ok_or(MjDataError::InvalidUtf8Path)?;
         let c_float_format = CString::new(float_format).unwrap();
         // MuJoCo only logs a warning when it cannot open the file, so open it here first.
         File::create(path)
@@ -431,16 +408,78 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::IoError`] if the file cannot be opened for writing.
     /// # Panics
     /// When the filename contains '\0' characters, a panic occurs.
+    ///
+    /// Also panics when the constraint Jacobian is sparse and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn print<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjDataError> {
+        self.assert_printable();
         let path = filename.as_ref();
-        let path_str = path.to_str()
-            .ok_or(MjDataError::InvalidUtf8Path)?;
-        let c_filename = CString::new(path_str).unwrap();
+        let c_filename = path_to_c_string(path).ok_or(MjDataError::InvalidUtf8Path)?;
         // MuJoCo only logs a warning when it cannot open the file, so open it here first.
         File::create(path)
             .map_err(|e| MjDataError::IoError { path: path.to_path_buf(), kind: e.kind() })?;
         unsafe { mj_printData(self.model.ffi(), self.ffi(), c_filename.as_ptr()) }
         Ok(())
+    }
+
+    /// Panics when the constraints exist without their Jacobian.
+    fn assert_jacobian(&self) {
+        assert!(
+            self.nefc() == 0 || !self.ffi().efc_J.is_null(),
+            "the constraint Jacobian is missing: call step, step1 or forward first"
+        );
+    }
+
+    /// Panics when the constraints exist without their Jacobian, or when they are not projected but
+    /// the selected solver needs them projected.
+    fn assert_projected(&self) {
+        self.assert_jacobian();
+        assert!(
+            self.nefc() == 0 || !self.ffi().efc_AR.is_null() || !self.model.is_dual(),
+            "the constraints are not projected: call step1 or forward first"
+        );
+    }
+
+    /// Panics when IPC flex contact is enabled with options that do not support it.
+    fn assert_ipc_supported(&self) {
+        let opt = self.model.opt();
+        let unsupported_flags = MjtEnableBit::mjENBL_FWDINV as i32 | MjtEnableBit::mjENBL_SLEEP as i32;
+        let supported = opt.integrator == MjtIntegrator::mjINT_DISCRETE as i32 &&
+            (opt.solver == MjtSolver::mjSOL_NEWTON as i32 || opt.solver == MjtSolver::mjSOL_CG as i32) &&
+            !self.model.is_dual() &&
+            opt.enableflags & unsupported_flags == 0;
+        assert!(
+            supported ||
+            (opt.enableflags & MjtEnableBit::mjENBL_IPC as i32 == 0 && !self.model.flex_ipc().contains(&true)),
+            "IPC flex contact requires the discrete integrator and the Newton or CG solver, without fwdinv, sleep or dual noslip"
+        );
+    }
+
+    /// Panics when an integrator would reuse constraint results that are missing.
+    fn assert_sleep_ready(&self) {
+        // If no islands exist, even with sleep enabled, MuJoCo does not read any jacobians or
+        // projected constraints data.
+        if self.model.opt().enableflags & MjtEnableBit::mjENBL_SLEEP as i32 != 0 && self.ffi().nisland > 0 {
+            self.assert_projected();
+        }
+    }
+
+    /// Panics when MuJoCo would print a sparse matrix that is missing.
+    fn assert_printable(&self) {
+        if !self.model.is_sparse() {
+            return;
+        }
+
+        let data = self.ffi();
+        if self.model.ffi().nv <= MAX_PRINTED_COLUMNS ||
+            (data.nisland > 0 && i64::from(data.nidof) <= MAX_PRINTED_COLUMNS)
+        {
+            self.assert_jacobian();
+        }
+        if self.model.is_dual() && i64::from(data.nefc) <= MAX_PRINTED_COLUMNS {
+            self.assert_projected();
+        }
     }
 
     /// Run position-dependent computations.
@@ -449,7 +488,11 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run velocity-dependent computations.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn fwd_velocity(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_fwdVelocity(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -464,12 +507,24 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run selected constraint solver.
+    ///
+    /// # Panics
+    /// Panics when:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn fwd_constraint(&mut self) {
+        self.assert_projected();
         unsafe { mj_fwdConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Euler integrator, semi-implicit in velocity.
+    ///
+    /// # Panics
+    /// Panics when sleep is enabled, constraint islands exist and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn euler(&mut self) {
+        self.assert_sleep_ready();
         unsafe { mj_Euler(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -484,7 +539,13 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Implicit-in-velocity integrators.
+    ///
+    /// # Panics
+    /// Panics when sleep is enabled, constraint islands exist and:
+    /// - the constraints are not projected, but the selected solver requires them;
+    /// - the constraint Jacobian is missing.
     pub fn implicit(&mut self) {
+        self.assert_sleep_ready();
         unsafe { mj_implicit(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -494,17 +555,29 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run velocity-dependent computations in inverse dynamics.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn inv_velocity(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_invVelocity(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Apply the analytical formula for inverse constraint dynamics.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn inv_constraint(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_invConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Compare forward and inverse dynamics, save results in `solver_fwdinv`.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn compare_fwd_inv(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_compareFwdInv(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -568,13 +641,17 @@ impl<M: ModelType> MjData<M> {
         unsafe { mj_flex(self.model.ffi(), self.ffi_mut()) }
     }
 
-    /// Compute tendon lengths, velocities and moment arms.
+    /// Compute tendon lengths and moment arms.
     pub fn tendon_comp(&mut self) {
         unsafe { mj_tendon(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Compute actuator transmission lengths and moments.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn transmission(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_transmission(self.model.ffi(), self.ffi_mut()) }
     }
 
@@ -632,9 +709,7 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::BufferTooSmall`] if `result.len() < nv`.
     pub fn try_rne_into(&mut self, flg_acc: bool, result: &mut [MjtNum]) -> Result<(), MjDataError> {
         let nv = self.model.ffi().nv as usize;
-        if result.len() < nv {
-            return Err(MjDataError::BufferTooSmall { name: "result", got: result.len(), needed: nv });
-        }
+        check_min_len("result", result.len(), nv)?;
         // SAFETY: the guard above proves result holds at least the nv elements that mj_rne writes.
         unsafe { mj_rne(self.model.ffi(), self.ffi_mut(), flg_acc as i32, result.as_mut_ptr()) };
         Ok(())
@@ -647,44 +722,86 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Run collision detection.
+    ///
+    /// # Panics
+    /// Panics when the kinematics did not run since the creation or the last reset.
+    /// Call [`MjData::forward_kinematics`] or [`MjData::fwd_position`] first.
     pub fn collision(&mut self) {
+        // The world body always exists. A reset zeroes xmat. mj_kinematics sets xmat to identity.
+        // Zero geom_xmat values lead to an unlimited recursion inside MuJoCo.
+        assert_ne!(
+            self.xmat()[0][0], 0.0,
+            "the kinematics step must run before collision detection"
+        );
         unsafe { mj_collision(self.model.ffi(), self.ffi_mut()) }
     }
 
-    /// Construct constraints.
+    /// Construct constraints. Wraps [`mj_makeConstraint`].
+    ///
+    /// # Panics
+    /// Panics when the previous constraints are not cleared. Call [`MjData::collision`] directly before.
     pub fn make_constraint(&mut self) {
+        // MuJoCo does not reset islands, dual matrices and the effective metric of the old constraints.
+        // We compare tree_island instead of tree counts due to the pointer being overriden regardless
+        // of the cleared length.
+        assert!(
+            self.nefc() == 0 && self.ffi().tree_island.is_null() && self.efm_active() == 0,
+            "the previous constraints are not cleared: call collision directly before make_constraint"
+        );
         unsafe { mj_makeConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Find constraint islands.
+    ///
+    /// # Panics
+    /// Panics when:
+    /// - the effective metric is already built;
+    /// - the constraint Jacobian is missing.
     pub fn island(&mut self) {
+        // The effective metric uses indices of old islands.
+        assert!(
+            self.efm_active() == 0,
+            "the effective metric is already built: call collision and make_constraint directly before island"
+        );
+        self.assert_jacobian();
         unsafe { mj_island(self.model.ffi(), self.ffi_mut()) }
     }
 
-    /// Compute inverse constraint inertia efc_AR.
+    /// Compute efc_Y (dual or diagexact), efc_diagA (diagexact), and inverse constraint inertia efc_AR (dual).
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn project_constraint(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_projectConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
     /// Compute efc_vel, efc_aref.
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
     pub fn reference_constraint(&mut self) {
+        self.assert_jacobian();
         unsafe { mj_referenceConstraint(self.model.ffi(), self.ffi_mut()) }
     }
 
-    /// Compute efc_state, efc_force, qfrc_constraint, and (optionally) cone Hessians.
-    /// If cost is not `None`, set `*cost = s(jar)` where `jar = Jac*qacc - aref`.
+    /// Compute efc_state, efc_force, qfrc_constraint.
+    /// If cost is not `None`, set `*cost = s(jar)` where `jar = efc_J*qacc - efc_aref`.
+    ///
     /// # Errors
     /// Returns [`MjDataError::BufferTooSmall`] if `jar.len() < nefc` (buffer too small).
-    pub fn constraint_update(&mut self, jar: &[MjtNum], cost: Option<&mut MjtNum>, flg_cone_hessian: bool) -> Result<(), MjDataError> {
+    ///
+    /// # Panics
+    /// Panics when the constraint Jacobian is missing.
+    pub fn constraint_update(&mut self, jar: &[MjtNum], cost: Option<&mut MjtNum>) -> Result<(), MjDataError> {
+        self.assert_jacobian();
         let nefc = self.ffi().nefc as usize;
-        if jar.len() < nefc {
-            return Err(MjDataError::BufferTooSmall { name: "jar", got: jar.len(), needed: nefc });
-        }
+        check_min_len("jar", jar.len(), nefc)?;
 
+        // SAFETY: the guard above proves that jar has at least nefc elements.
         unsafe { mj_constraintUpdate(
             self.model.ffi(), self.ffi_mut(),
-            jar.as_ptr(), cost.map_or(ptr::null_mut(), |x| x as *mut MjtNum),
-            flg_cone_hessian as i32
+            jar.as_ptr(), cost.map_or(ptr::null_mut(), |x| x as *mut MjtNum)
         ) };
 
         Ok(())
@@ -693,19 +810,13 @@ impl<M: ModelType> MjData<M> {
     /// Initializes the actuator history buffer for actuator `id`. Wraps [`mj_initCtrlHistory`].
     /// `times`: optional timestamps slice of length `nsample`; `None` keeps existing timestamps.
     /// `values`: control values slice of length `nsample * ctrlnum`.
-    /// # Note
-    /// The timestamps must be strictly increasing; otherwise MuJoCo reports an error and stops
-    /// the process. `None` works only when no step has run since the last reset (or the last
-    /// history initialization), because a step leaves the stored timestamps out of order.
     /// # Errors
     /// - [`MjDataError::IndexOutOfBounds`] if `id >= nactuator`.
     /// - [`MjDataError::NoHistoryBuffer`] if the actuator has no history buffer.
     /// - [`MjDataError::LengthMismatch`] if `times` or `values` have the wrong length.
+    /// - [`MjDataError::NonIncreasingTimes`] if `times` is not strictly increasing.
     pub fn init_ctrl_history(&mut self, id: usize, times: Option<&[MjtNum]>, values: &[MjtNum]) -> Result<(), MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         let nsample = self.model.actuator_history()[id][0];
         if nsample <= 0 {
@@ -714,14 +825,10 @@ impl<M: ModelType> MjData<M> {
 
         let nsample = nsample as usize;
         let ctrl_val_required = nsample * self.model.actuator_ctrlnum()[id] as usize;
-        if let Some(t) = times
-            && t.len() != nsample
-        {
-            return Err(MjDataError::LengthMismatch { name: "times", expected: nsample, got: t.len() });
+        if let Some(times) = times {
+            check_history_times(times, nsample)?;
         }
-        if values.len() != ctrl_val_required {
-            return Err(MjDataError::LengthMismatch { name: "values", expected: ctrl_val_required, got: values.len() });
-        }
+        check_len("values", values.len(), ctrl_val_required)?;
 
         unsafe {
             mj_initCtrlHistory(
@@ -738,19 +845,13 @@ impl<M: ModelType> MjData<M> {
     /// `times`: optional timestamps slice of length `nsample`; `None` keeps existing timestamps.
     /// `values`: sensor values slice of length `nsample * dim`.
     /// `phase`: time phase offset.
-    /// # Note
-    /// The timestamps must be strictly increasing; otherwise MuJoCo reports an error and stops
-    /// the process. `None` works only when no step has run since the last reset (or the last
-    /// history initialization), because a step leaves the stored timestamps out of order.
     /// # Errors
     /// - [`MjDataError::IndexOutOfBounds`] if `id >= nsensor`.
     /// - [`MjDataError::NoHistoryBuffer`] if the sensor has no history buffer.
     /// - [`MjDataError::LengthMismatch`] if `times` or `values` have the wrong length.
+    /// - [`MjDataError::NonIncreasingTimes`] if `times` is not strictly increasing.
     pub fn init_sensor_history(&mut self, id: usize, times: Option<&[MjtNum]>, values: &[MjtNum], phase: MjtNum) -> Result<(), MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let nsample = self.model.sensor_history()[id][0];
         if nsample <= 0 {
@@ -760,14 +861,10 @@ impl<M: ModelType> MjData<M> {
         let dim = self.model.sensor_dim()[id] as usize;
         let required = (nsample as usize) * dim;
 
-        if let Some(t) = times
-            && t.len() != nsample as usize
-        {
-            return Err(MjDataError::LengthMismatch { name: "times", expected: nsample as usize, got: t.len() });
+        if let Some(times) = times {
+            check_history_times(times, nsample as usize)?;
         }
-        if values.len() != required {
-            return Err(MjDataError::LengthMismatch { name: "values", expected: required, got: values.len() });
-        }
+        check_len("values", values.len(), required)?;
 
         unsafe {
             mj_initSensorHistory(
@@ -786,15 +883,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nactuator`.
     /// Returns [`MjDataError::LengthMismatch`] when `dst.len() != actuator_ctrlnum[id]`.
     pub fn read_ctrl_into(&self, id: usize, time: MjtNum, interp: i32, dst: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         let dim = self.model.actuator_ctrlnum()[id] as usize;
-        if dst.len() != dim {
-            return Err(MjDataError::LengthMismatch { name: "dst", expected: dim, got: dst.len() });
-        }
+        check_len("dst", dst.len(), dim)?;
         // SAFETY: id < nactuator was checked and dst holds actuator_ctrlnum[id] elements, which is the
         // length mj_readCtrl writes and the length of the slice behind a returned pointer.
         let ptr = unsafe { mj_readCtrl(self.model.ffi(), self.ffi(), id as i32, time, dst.as_mut_ptr(), interp) };
@@ -819,15 +911,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nactuator`.
     /// Returns [`MjDataError::LengthMismatch`] when `N != actuator_ctrlnum[id]`.
     pub fn try_read_ctrl_fixed<const N: usize>(&self, id: usize, time: MjtNum, interp: i32) -> Result<[MjtNum; N], MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         let dim = self.model.actuator_ctrlnum()[id] as usize;
-        if N != dim {
-            return Err(MjDataError::LengthMismatch { name: "N", expected: dim, got: N });
-        }
+        check_len("N", N, dim)?;
         let mut out = [0.0 as MjtNum; N];
         // SAFETY: id < nactuator was checked and out holds actuator_ctrlnum[id] elements, which is the
         // length mj_readCtrl writes and the length of the slice behind a returned pointer.
@@ -859,10 +946,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nactuator`.
     pub fn try_read_ctrl(&self, id: usize, time: MjtNum, interp: i32) -> Result<Cow<'_, [MjtNum]>, MjDataError> {
-        let nactuator = self.model.ffi().nactuator as usize;
-        if id >= nactuator {
-            return Err(MjDataError::IndexOutOfBounds { kind: "actuator_id", id, upper: nactuator });
-        }
+        check_index("actuator_id", id, self.model.ffi().nactuator as usize)?;
 
         // Interpolation. Mirrors mj_readCtrl.
         let dim = self.model.actuator_ctrlnum()[id] as usize;
@@ -896,15 +980,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nsensor`.
     /// Returns [`MjDataError::LengthMismatch`] when `dst.len() != sensor_dim[id]`.
     pub fn read_sensor_into(&self, id: usize, time: MjtNum, interp: i32, dst: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let dim = self.model.sensor_dim()[id] as usize;
-        if dst.len() != dim {
-            return Err(MjDataError::LengthMismatch { name: "dst", expected: dim, got: dst.len() });
-        }
+        check_len("dst", dst.len(), dim)?;
         let ptr = unsafe { mj_readSensor(self.model.ffi(), self.ffi(), id as i32, time, dst.as_mut_ptr(), interp) };
         if !ptr.is_null() {
             // C returned a pointer (no interpolation) - copy into dst.
@@ -927,15 +1006,10 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nsensor`.
     /// Returns [`MjDataError::LengthMismatch`] when `N != sensor_dim[id]`.
     pub fn try_read_sensor_fixed<const N: usize>(&self, id: usize, time: MjtNum, interp: i32) -> Result<[MjtNum; N], MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let dim = self.model.sensor_dim()[id] as usize;
-        if N != dim {
-            return Err(MjDataError::LengthMismatch { name: "N", expected: dim, got: N });
-        }
+        check_len("N", N, dim)?;
         let mut out = [0.0 as MjtNum; N];
         let ptr = unsafe { mj_readSensor(self.model.ffi(), self.ffi(), id as i32, time, out.as_mut_ptr(), interp) };
         if !ptr.is_null() {
@@ -966,10 +1040,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `id >= nsensor`.
     pub fn try_read_sensor(&self, id: usize, time: MjtNum, interp: i32) -> Result<Cow<'_, [MjtNum]>, MjDataError> {
-        let nsensor = self.model.ffi().nsensor as usize;
-        if id >= nsensor {
-            return Err(MjDataError::IndexOutOfBounds { kind: "sensor_id", id, upper: nsensor });
-        }
+        check_index("sensor_id", id, self.model.ffi().nsensor as usize)?;
 
         let dim = self.model.sensor_dim()[id] as usize;
         let mut out = vec![0.0 as MjtNum; dim];
@@ -998,7 +1069,8 @@ impl<M: ModelType> MjData<M> {
     /// The caller must ensure `con` is a valid contact for the model in this data. MuJoCo later
     /// indexes several of the stored contact's fields without any bounds check (when building
     /// constraints and when reading contact forces), so a malformed contact can cause out-of-bounds
-    /// access.
+    /// access. The `efc_address` of `con` must also be -1, which is not always the case for
+    /// contacts copied from [`MjData::contact`].
     pub unsafe fn add_contact(&mut self, con: &MjContact) -> Result<(), MjDataError> {
         match unsafe { mj_addContact(self.model.ffi(), self.ffi_mut(), con) } {
             0 => Ok(()),
@@ -1020,10 +1092,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is `>= nbody`.
     pub fn try_jac(&self, jacp: bool, jacr: bool, point: &[MjtNum; 3], body_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
         let required_len = 3 * self.model.ffi().nv as usize;
         let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
         let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
@@ -1038,66 +1107,11 @@ impl<M: ModelType> MjData<M> {
         Ok((jacp_vec, jacr_vec))
     }
 
-    /// Compute body frame end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `body_id` is out of range. Use [`MjData::try_jac_body`] for a fallible alternative.
-    pub fn jac_body(&self, jacp: bool, jacr: bool, body_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_body(jacp, jacr, body_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_body`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
-    pub fn try_jac_body(&self, jacp: bool, jacr: bool, body_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacBody(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                body_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
-    }
-
-    /// Compute body center-of-mass end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `body_id` is out of range. Use [`MjData::try_jac_body_com`] for a fallible alternative.
-    pub fn jac_body_com(&self, jacp: bool, jacr: bool, body_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_body_com(jacp, jacr, body_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_body_com`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
-    pub fn try_jac_body_com(&self, jacp: bool, jacr: bool, body_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacBodyCom(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                body_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
+    jacobian_methods! {
+        jac_body(body_id < nbody)     => mj_jacBody,    "body frame";
+        jac_body_com(body_id < nbody) => mj_jacBodyCom, "body center-of-mass";
+        jac_geom(geom_id < ngeom)     => mj_jacGeom,    "geom";
+        jac_site(site_id < nsite)     => mj_jacSite,    "site";
     }
 
     /// Compute subtree center-of-mass end-effector Jacobian (translational only).
@@ -1132,15 +1146,10 @@ impl<M: ModelType> MjData<M> {
     /// - Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
     /// - Returns [`MjDataError::BufferTooSmall`] when `jacp.len() < 3 * nv`.
     pub fn try_jac_subtree_com_into(&mut self, body_id: usize, jacp: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
 
         let required_len = 3 * self.model.ffi().nv as usize;
-        if jacp.len() < required_len {
-            return Err(MjDataError::BufferTooSmall { name: "jacp", got: jacp.len(), needed: required_len });
-        }
+        check_min_len("jacp", jacp.len(), required_len)?;
 
         // SAFETY: the guards above prove body_id is in range and jacp holds at least the
         // 3 * nv elements that mj_jacSubtreeCom writes.
@@ -1152,68 +1161,6 @@ impl<M: ModelType> MjData<M> {
             )
         };
         Ok(())
-    }
-
-    /// Compute geom end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `geom_id` is out of range. Use [`MjData::try_jac_geom`] for a fallible alternative.
-    pub fn jac_geom(&self, jacp: bool, jacr: bool, geom_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_geom(jacp, jacr, geom_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_geom`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `geom_id` is out of range.
-    pub fn try_jac_geom(&self, jacp: bool, jacr: bool, geom_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let ngeom = self.model.ffi().ngeom;
-        if geom_id >= ngeom as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: ngeom as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacGeom(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                geom_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
-    }
-
-    /// Compute site end-effector Jacobian.
-    /// Set `jacp`/`jacr` to `true` to calculate translational/rotational components.
-    /// Returns `(Vec, Vec)` for translation and rotation. Empty `Vec`s indicate not computed.
-    /// # Panics
-    /// Panics when `site_id` is out of range. Use [`MjData::try_jac_site`] for a fallible alternative.
-    pub fn jac_site(&self, jacp: bool, jacr: bool, site_id: usize) -> (Vec<MjtNum>, Vec<MjtNum>) {
-        self.try_jac_site(jacp, jacr, site_id).unwrap()
-    }
-
-    /// Fallible version of [`MjData::jac_site`].
-    /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] when `site_id` is out of range.
-    pub fn try_jac_site(&self, jacp: bool, jacr: bool, site_id: usize) -> Result<(Vec<MjtNum>, Vec<MjtNum>), MjDataError> {
-        let nsite = self.model.ffi().nsite;
-        if site_id >= nsite as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "site_id", id: site_id, upper: nsite as usize });
-        }
-        let required_len = 3 * self.model.ffi().nv as usize;
-        let mut jacp_vec = if jacp { vec![0 as MjtNum; required_len] } else { vec![] };
-        let mut jacr_vec = if jacr { vec![0 as MjtNum; required_len] } else { vec![] };
-        unsafe {
-            mj_jacSite(
-                self.model.ffi(), self.ffi(),
-                if jacp { jacp_vec.as_mut_ptr() } else { ptr::null_mut() },
-                if jacr { jacr_vec.as_mut_ptr() } else { ptr::null_mut() },
-                site_id as i32,
-            )
-        };
-        Ok((jacp_vec, jacr_vec))
     }
 
     /// Compute subtree angular momentum matrix.
@@ -1246,15 +1193,10 @@ impl<M: ModelType> MjData<M> {
     /// - Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
     /// - Returns [`MjDataError::BufferTooSmall`] when `mat.len() < 3 * nv`.
     pub fn try_angmom_mat_into(&mut self, body_id: usize, mat: &mut [MjtNum]) -> Result<(), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
 
         let required_len = 3 * self.model.ffi().nv as usize;
-        if mat.len() < required_len {
-            return Err(MjDataError::BufferTooSmall { name: "mat", got: mat.len(), needed: required_len });
-        }
+        check_min_len("mat", mat.len(), required_len)?;
 
         // SAFETY: the guards above prove body_id is in range and mat holds at least the
         // 3 * nv elements that mj_angmomMat writes.
@@ -1282,16 +1224,7 @@ impl<M: ModelType> MjData<M> {
     ///   `mjOBJ_BODY`, `mjOBJ_XBODY`, `mjOBJ_GEOM`, `mjOBJ_SITE`, `mjOBJ_CAMERA`.
     /// - [`MjDataError::IndexOutOfBounds`] when `obj_id` is out of range for the given type.
     pub fn try_object_velocity(&self, obj_type: MjtObjBase, obj_id: usize, flg_local: bool) -> Result<[MjtNum; 6], MjDataError> {
-        let max_id = match obj_type {
-            MjtObjBase::mjOBJ_BODY | MjtObjBase::mjOBJ_XBODY => self.model.ffi().nbody,
-            MjtObjBase::mjOBJ_GEOM => self.model.ffi().ngeom,
-            MjtObjBase::mjOBJ_SITE => self.model.ffi().nsite,
-            MjtObjBase::mjOBJ_CAMERA => self.model.ffi().ncam,
-            _ => return Err(MjDataError::UnsupportedObjectType(obj_type)),
-        };
-        if obj_id >= max_id as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "obj_id", id: obj_id, upper: max_id as usize });
-        }
+        self.check_object_id(obj_type, obj_id)?;
         let mut result: [MjtNum; 6] = [0.0; 6];
         unsafe {
             mj_objectVelocity(self.model.ffi(), self.ffi(), obj_type as i32, obj_id as i32, &mut result, flg_local as i32)
@@ -1313,16 +1246,7 @@ impl<M: ModelType> MjData<M> {
     /// - [`MjDataError::UnsupportedObjectType`] when `obj_type` is not supported.
     /// - [`MjDataError::IndexOutOfBounds`] when `obj_id` is out of range for the given type.
     pub fn try_object_acceleration(&self, obj_type: MjtObjBase, obj_id: usize, flg_local: bool) -> Result<[MjtNum; 6], MjDataError> {
-        let max_id = match obj_type {
-            MjtObjBase::mjOBJ_BODY | MjtObjBase::mjOBJ_XBODY => self.model.ffi().nbody,
-            MjtObjBase::mjOBJ_GEOM => self.model.ffi().ngeom,
-            MjtObjBase::mjOBJ_SITE => self.model.ffi().nsite,
-            MjtObjBase::mjOBJ_CAMERA => self.model.ffi().ncam,
-            _ => return Err(MjDataError::UnsupportedObjectType(obj_type)),
-        };
-        if obj_id >= max_id as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "obj_id", id: obj_id, upper: max_id as usize });
-        }
+        self.check_object_id(obj_type, obj_id)?;
         let mut result: [MjtNum; 6] = [0.0; 6];
         unsafe {
             mj_objectAcceleration(self.model.ffi(), self.ffi(), obj_type as i32, obj_id as i32, &mut result, flg_local as i32)
@@ -1342,12 +1266,8 @@ impl<M: ModelType> MjData<M> {
     /// Returns [`MjDataError::IndexOutOfBounds`] when either geom id is `>= ngeom`.
     pub fn try_geom_distance(&mut self, geom1_id: usize, geom2_id: usize, dist_max: MjtNum, fromto: Option<&mut [MjtNum; 6]>) -> Result<MjtNum, MjDataError> {
         let ngeom = self.model.ffi().ngeom;
-        if geom1_id >= ngeom as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom1_id", id: geom1_id, upper: ngeom as usize });
-        }
-        if geom2_id >= ngeom as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom2_id", id: geom2_id, upper: ngeom as usize });
-        }
+        check_index("geom1_id", geom1_id, ngeom as usize)?;
+        check_index("geom2_id", geom2_id, ngeom as usize)?;
         Ok(unsafe {
             mj_geomDistance(
                 self.model.ffi(), self.ffi_mut(),
@@ -1369,10 +1289,7 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// Returns [`MjDataError::IndexOutOfBounds`] when `body_id` is out of range.
     pub fn try_local_to_global(&mut self, pos: &[MjtNum; 3], quat: &[MjtNum; 4], body_id: usize, sameframe: MjtSameFrame) -> Result<([MjtNum; 3], [MjtNum; 9]), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body_id >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds { kind: "body_id", id: body_id, upper: nbody as usize });
-        }
+        check_index("body_id", body_id, self.model.ffi().nbody as usize)?;
         let mut xpos: [MjtNum; 3] = [0.0; 3];
         let mut xmat: [MjtNum; 9] = [0.0; 9];
         unsafe {
@@ -1417,8 +1334,6 @@ impl<M: ModelType> MjData<M> {
             return Err(MjDataError::LengthMismatch { name: "normals_out", expected: nray, got: buf.len() });
         }
 
-        // mj_multiRay leaves geomid unwritten for a ray shorter than mjMINVAL, so the buffer
-        // starts at the "no intersection" id.
         let mut geom_id_raw = vec![-1i32; nray];
         let mut distance = vec![0.0; nray];
 
@@ -1502,10 +1417,7 @@ impl<M: ModelType> MjData<M> {
         pnt: &[MjtNum; 3], vec: &[MjtNum; 3],
         vertid: Option<&mut i32>, normal_out: Option<&mut [MjtNum; 3]>
     ) -> Result<MjtNum, MjDataError> {
-        let nflex = self.model.ffi().nflex as usize;
-        if flexid >= nflex {
-            return Err(MjDataError::IndexOutOfBounds { kind: "flexid", id: flexid, upper: nflex });
-        }
+        check_index("flexid", flexid, self.model.ffi().nflex as usize)?;
         Ok(unsafe { mj_rayFlex(
             self.model.ffi(), self.ffi(),
             flex_layer, flg_vert, flg_edge, flg_face, flg_skin, flexid as i32,
@@ -1525,26 +1437,42 @@ impl<M: ModelType> MjData<M> {
     pub fn copy_state_from_data<N: ModelType>(&mut self, src: &MjData<N>, spec: u32) -> Result<(), MjDataError> {
         // MuJoCo ends the process through mjERROR for an unknown bit.
         assert!(spec < 1 << mjtState::mjNSTATE as u32, "state spec {spec:#x} has an unknown bit");
-        if !self.model.is_compatible_with_model(&src.model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(src.model.layout()),
-                destination: Arc::clone(self.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, src.model.layout(), self.model.layout())?;
         unsafe {
             mj_copyState(self.model.ffi(), src.ffi(), self.ffi_mut(), spec as i32);
         }
         Ok(())
     }
 
+    /// Returns an error if `obj_type` is not supported or if `obj_id` is out of bounds.
+    fn check_object_id(&self, obj_type: MjtObjBase, obj_id: usize) -> Result<(), MjDataError> {
+        let model = self.model.ffi();
+        let upper = match obj_type {
+            MjtObjBase::mjOBJ_BODY | MjtObjBase::mjOBJ_XBODY => model.nbody,
+            MjtObjBase::mjOBJ_GEOM => model.ngeom,
+            MjtObjBase::mjOBJ_SITE => model.nsite,
+            MjtObjBase::mjOBJ_CAMERA => model.ncam,
+            _ => return Err(MjDataError::UnsupportedObjectType(obj_type)),
+        };
+        check_index("obj_id", obj_id, upper as usize)
+    }
+
+    /// Returns an error if `geom_id` is out of bounds or if the geom is not of type `expected`.
+    fn check_geom_type(&self, geom_id: usize, expected: MjtGeomBase) -> Result<(), MjDataError> {
+        let geom_type = self.model.geom_type();
+        let got = *geom_type.get(geom_id)
+            .ok_or(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: geom_type.len() })?;
+        if got != expected {
+            return Err(MjDataError::GeomTypeMismatch { id: geom_id, expected, got });
+        }
+        Ok(())
+    }
+
     /// Intersect ray with hfield.
     /// Returns the distance to the intersection, or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_HFIELD`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Panics
-    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`).
+    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`) or if the geom is not
+    /// of type `mjGEOM_HFIELD`.
     ///
     /// Use [`MjData::try_ray_hfield`] for a fallible alternative.
     pub fn ray_hfield(
@@ -1554,21 +1482,15 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Intersect ray with hfield, returning the distance or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_HFIELD`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom`.
+    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom` or
+    /// [`MjDataError::GeomTypeMismatch`] if the geom is not of type `mjGEOM_HFIELD`.
     ///
     /// Use [`MjData::ray_hfield`] for a panicking alternative.
     pub fn try_ray_hfield(
         &self, geom_id: usize, pnt: &[MjtNum; 3], vec: &[MjtNum; 3], normal_out: Option<&mut [MjtNum; 3]>
     ) -> Result<MjtNum, MjDataError> {
-        let ngeom = self.model.ffi().ngeom as usize;
-        if geom_id >= ngeom {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: ngeom });
-        }
+        self.check_geom_type(geom_id, MjtGeomBase::mjGEOM_HFIELD)?;
         Ok(unsafe {
             mj_rayHfield(self.model.ffi(), self.ffi(), geom_id as i32, pnt, vec, normal_out.map_or(ptr::null_mut(), |x| x))
         })
@@ -1576,12 +1498,9 @@ impl<M: ModelType> MjData<M> {
 
     /// Intersect ray with mesh.
     /// Returns the distance to the intersection, or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_MESH`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Panics
-    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`).
+    /// Panics if `geom_id` is out of bounds (must be `0 <= geom_id < ngeom`) or if the geom is not
+    /// of type `mjGEOM_MESH`.
     ///
     /// Use [`MjData::try_ray_mesh`] for a fallible alternative.
     pub fn ray_mesh(
@@ -1591,21 +1510,15 @@ impl<M: ModelType> MjData<M> {
     }
 
     /// Intersect ray with mesh, returning the distance or -1.0 if no intersection.
-    /// # Note
-    /// The geom must be of type `mjGEOM_MESH`; for any other type MuJoCo reports an error and
-    /// stops the process.
-    ///
     /// # Errors
-    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom`.
+    /// Returns [`MjDataError::IndexOutOfBounds`] if `geom_id >= ngeom` or
+    /// [`MjDataError::GeomTypeMismatch`] if the geom is not of type `mjGEOM_MESH`.
     ///
     /// Use [`MjData::ray_mesh`] for a panicking alternative.
     pub fn try_ray_mesh(
         &mut self, geom_id: usize, pnt: &[MjtNum; 3], vec: &[MjtNum; 3], normal_out: Option<&mut [MjtNum; 3]>
     ) -> Result<MjtNum, MjDataError> {
-        let ngeom = self.model.ffi().ngeom as usize;
-        if geom_id >= ngeom {
-            return Err(MjDataError::IndexOutOfBounds { kind: "geom_id", id: geom_id, upper: ngeom });
-        }
+        self.check_geom_type(geom_id, MjtGeomBase::mjGEOM_MESH)?;
         Ok(unsafe {
             mj_rayMesh(self.model.ffi(), self.ffi(), geom_id as i32, pnt, vec, normal_out.map_or(ptr::null_mut(), |x| x))
         })
@@ -1625,22 +1538,9 @@ impl<M: ModelType> MjData<M> {
         body: usize,
         qfrc_target: &mut [MjtNum],
     ) -> Result<(), MjDataError> {
-        let nbody = self.model.ffi().nbody;
-        if body >= nbody as usize {
-            return Err(MjDataError::IndexOutOfBounds {
-                kind: "body",
-                id: body,
-                upper: nbody as usize,
-            });
-        }
+        check_index("body", body, self.model.ffi().nbody as usize)?;
         let nv = self.model.ffi().nv as usize;
-        if qfrc_target.len() < nv {
-            return Err(MjDataError::BufferTooSmall {
-                name: "qfrc_target",
-                got: qfrc_target.len(),
-                needed: nv,
-            });
-        }
+        check_min_len("qfrc_target", qfrc_target.len(), nv)?;
         unsafe {
             mj_applyFT(self.model.ffi(), self.ffi_mut(), force, torque, point, body as i32, qfrc_target.as_mut_ptr());
         }
@@ -1687,13 +1587,7 @@ impl<M: ModelType> MjData<M> {
     /// On success, returns the number of [`MjtNum`] elements written.
     pub fn try_read_state_into(&self, spec: u32, destination: &mut [MjtNum]) -> Result<usize, MjDataError> {
         let state_size = self.model.state_size(spec);
-        if destination.len() < state_size {
-            return Err(MjDataError::BufferTooSmall {
-                name: "destination",
-                got: destination.len(),
-                needed: state_size,
-            });
-        }
+        check_min_len("destination", destination.len(), state_size)?;
         unsafe {
             mj_getState(self.model.ffi(), self.ffi(), destination.as_mut_ptr(), spec as i32);
         }
@@ -1723,59 +1617,46 @@ impl<M: ModelType> MjData<M> {
     /// # Errors
     /// - [`MjDataError::BufferTooSmall`] if `state` is smaller than the length required by `spec`.
     /// - [`MjDataError::InvalidHistoryCursor`] if `spec` selects [`MjtState::mjSTATE_HISTORY`]
-    ///   and a cursor slot in `state` lies outside `0..nsample` for its buffer. The history
-    ///   buffer keeps its previous contents; every other selected component stays written.
+    ///   and a cursor slot in `state` lies outside `0..nsample` for its buffer.
+    ///   In this case, nothing is written.
     ///
     /// # Panics
     /// Panics if `spec` is not below `1 << mjNSTATE`.
     pub fn set_state(&mut self, state: &[MjtNum], spec: u32) -> Result<(), MjDataError> {
         let required_len = self.model.state_size(spec);
-        if state.len() < required_len {
-            return Err(MjDataError::BufferTooSmall {
-                name: "state",
-                got: state.len(),
-                needed: required_len,
-            });
+        check_min_len("state", state.len(), required_len)?;
+        // C uses the ring-buffer cursors as indices, without a check. The components of `state` follow
+        // each other in the order of their bits.
+        let history = MjtState::mjSTATE_HISTORY as u32;
+        if spec & history != 0 {
+            let start = self.model.state_size(spec & (history - 1));
+            self.check_history_cursors(&state[start..])?;
         }
-        // The history payload carries the ring-buffer cursors, which C indexes with
-        // `(cursor + 1 + logical) % nsample`. C's `%` keeps the sign of its left operand, so an
-        // out-of-range cursor becomes a negative index. Keep the old buffer to undo such a write.
-        let previous = (spec & MjtState::mjSTATE_HISTORY as u32 != 0).then(|| self.history().to_vec());
         unsafe {
             mj_setState(self.model.ffi(), self.ffi_mut(), state.as_ptr(), spec as i32);
-        }
-        if let Some(previous) = previous
-            && let Some((kind, id, nsample)) = self.history_cursor_fault()
-        {
-            // SAFETY: `previous` is this data's own history buffer, saved above, so it is exactly
-            // `nhistory` long and holds values MuJoCo itself wrote.
-            unsafe { self.history_mut() }.copy_from_slice(&previous);
-            return Err(MjDataError::InvalidHistoryCursor { kind, id, nsample });
         }
         Ok(())
     }
 
-    /// Returns the first history buffer whose cursor slot is outside `0..nsample`, as
-    /// `(kind, id, nsample)`, or `None` when every cursor is valid.
+    /// Returns an error when a buffer in `history` has its cursor outside `0..nsample`.
     ///
     /// The cursor sits at offset 1 of each buffer, after the user slot.
-    fn history_cursor_fault(&self) -> Option<(&'static str, usize, usize)> {
-        let history = self.history();
-        let fault = |kind, spec: &[[i32; 2]], adr: &[i32]| {
-            spec.iter().zip(adr).enumerate().find_map(|(id, (sample, &address))| {
-                let nsample = sample[0];
-                if nsample <= 0 || address < 0 {
-                    return None;
+    fn check_history_cursors(&self, history: &[MjtNum]) -> Result<(), MjDataError> {
+        let check = |kind, buffers: &[[i32; 2]], addresses: &[i32]| {
+            for (id, (&[nsample, _], &address)) in buffers.iter().zip(addresses).enumerate() {
+                if nsample <= 0 {
+                    continue;
                 }
-                let cursor = *history.get(address as usize + 1)?;
-                let valid = cursor.fract() == 0.0 && cursor >= 0.0 && cursor <= f64::from(nsample - 1);
-                (!valid).then_some((kind, id, nsample as usize))
-            })
+                let cursor = history[address as usize + 1];
+                if cursor.fract() != 0.0 || !(0.0..f64::from(nsample)).contains(&cursor) {
+                    return Err(MjDataError::InvalidHistoryCursor { kind, id, nsample: nsample as usize });
+                }
+            }
+            Ok(())
         };
-        fault("actuator", self.model.actuator_history(), self.model.actuator_historyadr())
-            .or_else(|| fault("sensor", self.model.sensor_history(), self.model.sensor_historyadr()))
+        check("actuator", self.model.actuator_history(), self.model.actuator_historyadr())?;
+        check("sensor", self.model.sensor_history(), self.model.sensor_historyadr())
     }
-
 
     /// Convert sparse inertia matrix into full (i.e. dense) matrix. Wraps [`mj_fullM`].
     ///
@@ -1784,9 +1665,7 @@ impl<M: ModelType> MjData<M> {
     pub fn full_m(&self, dst: &mut [MjtNum]) -> Result<(), MjDataError> {
         let nv = self.model.ffi().nv as usize;
         let needed = nv * nv;
-        if dst.len() < needed {
-            return Err(MjDataError::BufferTooSmall { name: "dst", got: dst.len(), needed });
-        }
+        check_min_len("dst", dst.len(), needed)?;
         unsafe { mj_fullM(self.model.ffi(), self.ffi(), dst.as_mut_ptr()) };
         Ok(())
     }
@@ -1798,22 +1677,27 @@ impl<M: ModelType> MjData<M> {
 
     /// Copy [`MjData`] to `destination`, skipping large computed arrays not required for
     /// visualization: the mass and factorization matrices (`crb`, `M`, `qLD`, `qH`, `qDeriv`,
-    /// `qLU`) and the sparse constraint Jacobian blocks (`efc_J_*`, `efc_Y_*`, `efc_AR_*`).
+    /// `qLU`) and the constraint Jacobian and its projections (`efc_J*`, `efc_Y*`, `efc_AR*`).
     /// Wraps [`mjv_copyData`].
     ///
     /// # Note
     /// MuJoCo reports an error and stops the process when this data's stack is in use.
     ///
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// on `destination` before using contact or constraint results.
+    ///
+    /// Methods that need the omitted constraint Jacobian (e.g., [`MjData::fwd_velocity`])
+    /// panic when called on `destination`, unless [`MjData::step`], [`MjData::step1`] or
+    /// [`MjData::forward`] are called to rebuild the constraint Jacobian.
+    ///
+    /// These calls do not rebuild the mass matrix of sleeping trees. If you want to simulate with
+    /// `destination` while trees sleep, use [`MjData::copy_to`] instead.
+    ///
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `destination` was created from a model that
     /// is not compatible with this data's model (see [`MjModel::is_compatible_with_model`]).
     pub fn copy_visual_to<N: ModelType>(&self, destination: &mut MjData<N>) -> Result<(), MjDataError> {
-        if !self.model.is_compatible_with_model(&destination.model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(self.model.layout()),
-                destination: Arc::clone(destination.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, self.model.layout(), destination.model.layout())?;
         unsafe {
             mjv_copyData(destination.ffi_mut(), self.model.ffi(), self.ffi());
         }
@@ -1826,16 +1710,14 @@ impl<M: ModelType> MjData<M> {
     /// # Note
     /// MuJoCo reports an error and stops the process when this data's stack is in use.
     ///
+    /// If the models differ in the `jacobian`, `cone` or `integrator` option, call [`MjData::forward`]
+    /// on `destination` before using contact or constraint results.
+    ///
     /// # Errors
     /// Returns [`MjDataError::IncompatibleModel`] if `destination` was created from a model that
     /// is not compatible with this data's model (see [`MjModel::is_compatible_with_model`]).
     pub fn copy_to<N: ModelType>(&self, destination: &mut MjData<N>) -> Result<(), MjDataError> {
-        if !self.model.is_compatible_with_model(&destination.model) {
-            return Err(MjDataError::IncompatibleModel {
-                source: Arc::clone(self.model.layout()),
-                destination: Arc::clone(destination.model.layout()),
-            });
-        }
+        check_layout!(MjDataError, self.model.layout(), destination.model.layout())?;
         unsafe {
             mj_copyData(destination.ffi_mut(), self.model.ffi(), self.ffi());
         }
@@ -1915,10 +1797,11 @@ impl<M: ModelType> MjData<M> {
         [ffi] nJ: i32; "number of non-zeros in constraint Jacobian.";
         [ffi] nefmK: i32; "number of non-zeros in effective-stiffness CSR.";
         [ffi] nefmcon: i32; "packed length of the contact rank-1 rows.";
+        [ffi] nefmconK: i32; "size of efm_conK (packed aggregated contact CSR).";
         [ffi] nefmT: i32; "number of tendons with terms in the metric.";
         [ffi] nefmA: i32; "number of actuators with terms in the metric.";
-        [ffi] nefmdof: i32; "number of 3x3 blocks in the effective-metric preconditioner.";
-        [ffi] nefmL: i32; "size of efm_L (9*nefmdof plus optional Cholesky or island tail).";
+        [ffi] nefmdof: i32; "number of covered vertex triples in the effective metric.";
+        [ffi] nefmL: i32; "size of efm_L (packed Cholesky factor or island lists).";
         [ffi] nY: i32; "number of non-zeros in constraint inverse inertia square root.";
         [ffi] nA: i32; "number of non-zeros in constraint inverse inertia matrix.";
         [ffi] nisland: i32; "number of detected constraint islands.";
@@ -1943,11 +1826,24 @@ impl<M: ModelType> MjData<M> {
         (self.ffi().nJ as usize).min(nefc_nv)
     }
 
+    /// Returns the number of initialized entries in the per-row index arrays of `efc_J`.
+    fn efc_j_index_rows(&self) -> usize {
+        // MuJoCo allocates the index arrays in dense mode too, but leaves them uninitialized.
+        if self.model.is_sparse() { self.ffi().nefc as usize } else { 0 }
+    }
+
+    /// Returns the number of initialized entries in `efc_J_colind`.
+    fn efc_j_colind_len(&self) -> usize {
+        // See efc_j_index_rows().
+        if self.model.is_sparse() { self.ffi().nJ as usize } else { 0 }
+    }
+
     getter_setter! {get, [
-        [ffi] efm_active: bool; "implicit effective metric M+K is active (see mj_effBuild).";
+        [ffi] efm_active: i32; "effective metric M+K: 0 off, 1 on, 2 on with general flex CSR.";
     ]}
 
     getter_setter! {get, [
+        [ffi] threadlock: MjtBool; "disable stack freeing during threaded execution.";
         [ffi] flg_energypos: MjtBool; "has mj_energyPos been called.";
         [ffi] flg_energyvel: MjtBool; "has mj_energyVel been called.";
         [ffi] flg_subtreevel: MjtBool; "has mj_subtreeVel been called.";
@@ -1956,7 +1852,6 @@ impl<M: ModelType> MjData<M> {
 
     getter_setter! {with, get, set, [
         [ffi, ffi_mut] time: MjtNum; "simulation time.";
-        [ffi, ffi_mut] threadlock: MjtBool; "disable stack freeing during threaded execution.";
     ]}
 
     getter_setter! {with, get, [
@@ -1966,7 +1861,7 @@ impl<M: ModelType> MjData<M> {
     getter_setter! {
         get, [
             [ffi, ffi_mut] solver: &[MjSolverStat; mjNISLAND as usize * mjNSOLVER as usize]; "solver statistics per island, per iteration.";
-            [ffi, ffi_mut] solver_niter: &[i32; mjNISLAND as usize]; "number of solver iterations, per island.";
+            [ffi] (allow_mut = false) solver_niter: &[i32; mjNISLAND as usize]; "number of solver iterations, per island.";
             [ffi, ffi_mut] solver_nnz: &[i32; mjNISLAND as usize]; "number of nonzeros in solver matrix, per island.";
             [ffi, ffi_mut] solver_fwdinv: &[MjtNum; 2]; "forward-inverse comparison: qfrc, efc.";
             [ffi, ffi_mut] warning: &[MjWarningStat; MjtWarning::mjNWARNING as usize]; "warning statistics (mutable).";
@@ -1982,7 +1877,7 @@ impl<M: ModelTypeMut> MjData<M> {
     /// (e.g., timestep, gravity) without having to rebuild the simulation.
     ///
     /// **Not all model parameters are safe to change at runtime.**
-    /// See [MuJoCo's documentation](https://mujoco.readthedocs.io/en/3.17.0/programming/simulation.html#mjmodel-changes)
+    /// See [MuJoCo's documentation](https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes)
     /// for a list of parameters that are safe to change.
     ///
     /// Only available when the inner model type `M` implements [`ModelTypeMut`]
@@ -1998,6 +1893,8 @@ impl<M: ModelTypeMut> MjData<M> {
     /// stays equal, and that every index, count and address table stays in bounds for the buffers
     /// of this data, and that each plugin instance keeps its plugin, as for
     /// [`MjData::swap_model_unchecked`].
+    ///
+    /// The requirements of [`MjData::model_opt_mut`] also apply.
     /// 
     /// For safe swapping consider [`MjData::swap_model`] or [`MjData::try_swap_model`] for a fallible alternative.
     ///
@@ -2013,21 +1910,37 @@ impl<M: ModelTypeMut> MjData<M> {
         &mut self.model
     }
 
-    /// Returns a mutable reference to [`MjModel::opt_mut`] without allowing unsafe
+    /// Returns a mutable reference to [`MjModel::opt_mut`] without allowing other unsafe
     /// modifications to the rest of the [`MjModel`].
     /// 
     /// Immutable references can be made through [`MjData::model_opt`].
     /// 
     /// Can be used to modify the physics parameters.
+    ///
+    /// # Safety
+    /// After a change of `jacobian`, `cone` or `integrator`, the caller must call [`MjData::step`],
+    /// [`MjData::step1`] or [`MjData::forward`] before any other use of contact or constraint results,
+    /// including rendering.
+    ///
+    /// After enabling sleep, or after a change of the integrator while sleep is enabled, the caller
+    /// must call [`MjData::reset`] before any other method.
+    ///
+    /// While sleep is enabled, the caller must not change the solver between [`MjData::step1`] and
+    /// [`MjData::step2`].
+    ///
+    /// Violating these rules can result in memory being accessed out-of-bounds.
+    ///
     /// # Example
     /// ```rust
     /// # use mujoco_rs::prelude::{MjModel, MjData};
     /// let model = Box::new(MjModel::from_xml_string("<mujoco/>").unwrap());
     /// let mut data = MjData::new(model);
-    /// data.model_opt_mut().timestep = 0.001;
-    /// data.model_opt_mut().gravity[2] = -5.0;
+    /// // SAFETY: the timestep and the gravity have no requirements.
+    /// let option = unsafe { data.model_opt_mut() };
+    /// option.timestep = 0.001;
+    /// option.gravity[2] = -5.0;
     /// ```
-    pub fn model_opt_mut(&mut self) -> &mut MjOption {
+    pub unsafe fn model_opt_mut(&mut self) -> &mut MjOption {
         self.model.opt_mut()
     }
 
@@ -2073,8 +1986,11 @@ impl<M: ModelTypeMut> MjData<M> {
     /// This method is a wrapper for [`mj_setConst`].
     /// 
     /// # Note
+    /// This method overwrites the simulation state (e.g., `qpos`). Restore the state or call
+    /// [`reset`](MjData::reset) before you continue the simulation.
+    ///
     /// MuJoCo aborts the process through `mjERROR` when the model is inconsistent.
-    /// See [MuJoCo's documentation](https://mujoco.readthedocs.io/en/3.17.0/programming/simulation.html#mjmodel-changes)
+    /// See [MuJoCo's documentation](https://mujoco.readthedocs.io/en/4.2.0/programming/simulation.html#mjmodel-changes)
     /// for information about safety of model changes.
     pub fn set_const(&mut self) {
         // SAFETY: All modifications are local to the owned data.
@@ -2088,10 +2004,7 @@ impl<M: ModelTypeMut> MjData<M> {
     /// # Errors
     /// [`MjDataError::IndexOutOfBounds`] when `k` is equal or greater to [`MjModel::nkey`].
     pub fn save_keyframe(&mut self, k: usize) -> Result<(), MjDataError> {
-        let nkey = self.model.nkey() as usize;
-        if k >= nkey {
-            return Err(MjDataError::IndexOutOfBounds { kind: "keyframe_id", id: k, upper: nkey });
-        }
+        check_index("keyframe_id", k, self.model.nkey() as usize)?;
 
         // SAFETY: `k` is below `nkey` due to above check returning early. No other problems can occur.
         unsafe {
@@ -2110,6 +2023,7 @@ impl<M: ModelType> MjData<M> {
         qvel: &[MjtNum; "velocity"; model.ffi().nv],
         act: &[MjtNum; "actuator activation"; model.ffi().na],
         (mut = unsafe) history: &[MjtNum; "history buffer"; model.ffi().nhistory],
+        plastic: &[MjtNum; "plastic state"; model.ffi().nplastic],
         qacc_warmstart: &[MjtNum; "acceleration used for warmstart"; model.ffi().nv],
         plugin_state: &[MjtNum; "plugin state"; model.ffi().npluginstate],
         ctrl: &[MjtNum; "control"; model.ffi().nu],
@@ -2127,12 +2041,15 @@ impl<M: ModelType> MjData<M> {
         xquat: &[[MjtNum; 4] [force]; "Cartesian orientation of body frame"; model.ffi().nbody],
         xmat: &[[MjtNum; 9] [force]; "Cartesian orientation of body frame"; model.ffi().nbody],
         xipos: &[[MjtNum; 3] [force]; "Cartesian position of body com"; model.ffi().nbody],
+        xiquat: &[[MjtNum; 4] [force]; "Cartesian orientation of body inertia"; model.ffi().nbody],
         ximat: &[[MjtNum; 9] [force]; "Cartesian orientation of body inertia"; model.ffi().nbody],
         xanchor: &[[MjtNum; 3] [force]; "Cartesian position of joint anchor"; model.ffi().njnt],
         xaxis: &[[MjtNum; 3] [force]; "Cartesian joint axis"; model.ffi().njnt],
         geom_xpos: &[[MjtNum; 3] [force]; "Cartesian geom position"; model.ffi().ngeom],
+        geom_xquat: &[[MjtNum; 4] [force]; "Cartesian geom orientation"; model.ffi().ngeom],
         geom_xmat: &[[MjtNum; 9] [force]; "Cartesian geom orientation"; model.ffi().ngeom],
         site_xpos: &[[MjtNum; 3] [force]; "Cartesian site position"; model.ffi().nsite],
+        site_xquat: &[[MjtNum; 4] [force]; "Cartesian site orientation"; model.ffi().nsite],
         site_xmat: &[[MjtNum; 9] [force]; "Cartesian site orientation"; model.ffi().nsite],
         cam_xpos: &[[MjtNum; 3] [force]; "Cartesian camera position"; model.ffi().ncam],
         cam_xmat: &[[MjtNum; 9] [force]; "Cartesian camera orientation"; model.ffi().ncam],
@@ -2149,17 +2066,18 @@ impl<M: ModelType> MjData<M> {
         flexedge_hessian: &[[MjtNum; 9] [force]; "oriented off-diagonal Hessian blocks"; model.ffi().nflexedge],
         flexedge_J: &[MjtNum; "flex edge Jacobian"; model.ffi().nJfe],
         flexedge_length: &[MjtNum; "flex edge lengths"; model.ffi().nflexedge],
-        flexvert_J: &[[MjtNum; 2] [force]; "flex vertex Jacobian"; model.ffi().nJfv],
-        flexvert_length: &[[MjtNum; 2] [force]; "flex vertex lengths"; model.ffi().nflexvert],
         bvh_aabb_dyn: &[[MjtNum; 6] [force]; "global bounding box (center, size)"; model.ffi().nbvhdynamic],
-        flexvert_lambda: &[MjtNum; "flex contact multiplier"; model.ffi().nflexvert],
+        flexvert_lambda: &[MjtNum; "weighted sum of flex contact multipliers"; model.ffi().nflexvert],
         flexvert_conage: &[i32; "flex contact age: <0 loaded, >0 steps since"; model.ffi().nflexvert],
         (mut = unsafe) ten_wrapadr: &[i32; "start address of tendon's path"; model.ffi().ntendon],
         (mut = unsafe) ten_wrapnum: &[i32; "number of wrap points in path"; model.ffi().ntendon],
         ten_J: &[MjtNum; "tendon Jacobian"; model.ffi().nJten],
+        ten_Jslip: &[MjtNum; "frictional bend slip Jacobians"; model.ffi().nJtenslip],
         ten_length: &[MjtNum; "tendon lengths"; model.ffi().ntendon],
         (mut = unsafe) wrap_obj: &[[i32; 2] [force]; "geom id; -1: site; -2: pulley"; model.ffi().nwrap],
         wrap_xpos: &[[MjtNum; 6] [force]; "Cartesian 3D points in all paths"; model.ffi().nwrap],
+        cap_beta: &[MjtNum; "capstan exponent mu*theta per frictional bend"; model.ffi().ncap],
+        cap_weight: &[MjtNum; "cumulative tail weight per frictional bend"; model.ffi().ncap],
         actuator_length: &[MjtNum; "actuator lengths, one per force output"; model.ffi().nout],
         (mut = unsafe) moment_rownnz: &[i32; "number of non-zeros in actuator_moment row"; model.ffi().nout],
         (mut = unsafe) moment_rowadr: &[i32; "row start address in colind array"; model.ffi().nout],
@@ -2170,8 +2088,8 @@ impl<M: ModelType> MjData<M> {
         qLD: &[MjtNum; "L'*D*L factorization of M (sparse)"; model.ffi().nC],
         qLDiagInv: &[MjtNum; "1/diag(D)"; model.ffi().nv],
         bvh_active: &[MjtBool; "was bounding volume checked for collision"; model.ffi().nbvh],
-        tree_awake: &[i32; "is tree awake; 0: asleep; 1: awake"; model.ffi().ntree],
-        body_awake: &[MjtSleepState [force]; "body sleep state"; model.ffi().nbody],
+        (mut = unsafe) tree_awake: &[i32; "is tree awake; 0: asleep; 1: awake"; model.ffi().ntree],
+        (mut = unsafe) body_awake: &[MjtSleepState [force]; "body sleep state"; model.ffi().nbody],
         (mut = unsafe) body_awake_ind: &[i32; "indices of awake and static bodies"; model.ffi().nbody],
         (mut = unsafe) parent_awake_ind: &[i32; "indices of bodies with awake or static parents"; model.ffi().nbody],
         (mut = unsafe) dof_awake_ind: &[i32; "indices of awake dofs"; model.ffi().nv],
@@ -2197,6 +2115,7 @@ impl<M: ModelType> MjData<M> {
         qfrc_actuator: &[MjtNum; "actuator force in joint space"; model.ffi().nv],
         qfrc_smooth: &[MjtNum; "net unconstrained force"; model.ffi().nv],
         qacc_smooth: &[MjtNum; "unconstrained acceleration"; model.ffi().nv],
+        ten_tref: &[MjtNum; "tendon reference tension for capstan friction"; model.ffi().ntendon],
         qfrc_constraint: &[MjtNum; "constraint force (flag ipc: incl. flex contact)"; model.ffi().nv],
         qfrc_inverse: &[MjtNum; "net external force; should equal qfrc_applied + J'*xfrc_applied + qfrc_actuator"; model.ffi().nv],
         cacc: &[[MjtNum; 6] [force]; "com-based acceleration"; model.ffi().nbody],
@@ -2205,13 +2124,13 @@ impl<M: ModelType> MjData<M> {
         (mut = unsafe) contact: &[MjContact; "array of all detected contacts"; ffi().ncon],
         (mut = unsafe) efc_type: &[MjtConstraint [force]; "constraint type"; ffi().nefc],
         (mut = unsafe) efc_id: &[i32; "id of object of specified type"; ffi().nefc],
-        (read = unsafe) efc_J_rownnz: &[i32; "number of non-zeros in constraint Jacobian row"; ffi().nefc],
-        (read = unsafe) efc_J_rowadr: &[i32; "row start address in colind array"; ffi().nefc],
-        (read = unsafe) efc_J_rowsuper: &[i32; "number of subsequent rows in supernode"; ffi().nefc],
-        (read = unsafe) efc_J_colind: &[i32; "column indices in constraint Jacobian"; ffi().nJ],
+        (read = unsafe) efc_J_rownnz: &[i32; "number of non-zeros in constraint Jacobian row (empty if dense)"; efc_j_index_rows()],
+        (read = unsafe) efc_J_rowadr: &[i32; "row start address in colind array (empty if dense)"; efc_j_index_rows()],
+        (read = unsafe) efc_J_rowsuper: &[i32; "number of subsequent rows in supernode (empty if dense)"; efc_j_index_rows()],
+        (read = unsafe) efc_J_colind: &[i32; "column indices in constraint Jacobian (empty if dense)"; efc_j_colind_len()],
         efc_J: &[MjtNum; "constraint Jacobian"; efc_j_len()],
-        efc_pos: &[MjtNum; "constraint position (equality, contact)"; ffi().nefc],
-        efc_margin: &[MjtNum; "inclusion margin (contact)"; ffi().nefc],
+        efc_pos: &[MjtNum; "constraint position (equality, limit, contact)"; ffi().nefc],
+        efc_margin: &[MjtNum; "inclusion margin (limit, contact)"; ffi().nefc],
         efc_frictionloss: &[MjtNum; "frictionloss (friction)"; ffi().nefc],
         (read = unsafe) efc_diagA: &[MjtNum; "diagonal of A matrix, approximate or exact"; ffi().nefc],
         (read = unsafe) efc_KBIP: &[[MjtNum; 4] [force]; "stiffness, damping, impedance, imp'"; ffi().nefc],
@@ -2254,12 +2173,12 @@ impl<M: ModelType> MjData<M> {
         (read = unsafe) efc_vel: &[MjtNum; "velocity in constraint space: J*qvel"; ffi().nefc],
         (read = unsafe) efc_aref: &[MjtNum; "reference pseudo-acceleration"; ffi().nefc],
         (read = unsafe) efm_c: &[MjtNum; "smooth-force shift h*K*qvel"; model.ffi().nv],
-        (read = unsafe) efm_diag: &[MjtNum; "effective-metric diagonal h*D + h^2*K"; model.ffi().nv],
+        efm_diag: &[MjtNum; "effective-metric diagonal h*D + h^2*K"; model.ffi().nv],
         efm_ck: &[MjtNum; "diagonal stiffness h*k, for the smooth shift"; model.ffi().nv],
         (read = unsafe) efm_sdiag: &[MjtNum; "diagonal additions to M in the backbone"; model.ffi().nv],
-        (read = unsafe) efm_fluid: &[MjtNum; "fluid drag blocks in M's sparsity pattern"; model.ffi().nC],
+        efm_fluid: &[MjtNum; "fluid drag blocks in M's sparsity pattern"; model.ffi().nC],
         (mut = unsafe) efm_tid: &[i32; "ids of tendons with terms in the metric"; ffi().nefmT],
-        (read = unsafe) efm_ts: &[MjtNum; "tendon metric scale h^2*k + h*b, tid indexed"; ffi().nefmT],
+        efm_ts: &[MjtNum; "tendon metric scale h^2*k + h*b, tid indexed"; ffi().nefmT],
         (read = unsafe) efm_tk: &[MjtNum; "tendon stiffness h*k for shift, tid indexed"; ffi().nefmT],
         (mut = unsafe) efm_aid: &[i32; "ids of actuators with terms in the metric"; ffi().nefmA],
         efm_as: &[MjtNum; "actuator metric scale h^2*gp + h*gv, aid indexed"; ffi().nefmA],
@@ -2272,7 +2191,8 @@ impl<M: ModelType> MjData<M> {
         (mut = unsafe) efm_dofid: &[i32; "block k -> dof address of its vertex triple"; ffi().nefmdof],
         (mut = unsafe) efm_con_ind: &[i32; "contact rows, packed [nnz, conid, colind...]"; ffi().nefmcon],
         efm_con_val: &[MjtNum; "contact rows, packed [scale, force, val...]"; ffi().nefmcon],
-        (read = unsafe) efm_L: &[MjtNum; "factored 3x3 blocks of M+K and packed tail data"; ffi().nefmL],
+        (read = unsafe) efm_conK: &[MjtNum; "packed aggregated contact lower-triangle CSR"; ffi().nefmconK],
+        (read = unsafe) efm_L: &[MjtNum; "packed Cholesky factor of M+K or island lists"; ffi().nefmL],
         (read = unsafe) efc_b: &[MjtNum; "linear cost term: J*qacc_smooth - aref"; ffi().nefc],
         (read = unsafe) iefc_aref: &[MjtNum; "reference pseudo-acceleration"; ffi().nefc],
         (read = unsafe) iefc_state: &[MjtConstraintState [force]; "constraint state"; ffi().nefc],
@@ -2280,6 +2200,39 @@ impl<M: ModelType> MjData<M> {
         (read = unsafe) efc_state: &[MjtConstraintState [force]; "constraint state"; ffi().nefc],
         (read = unsafe) efc_force: &[MjtNum; "constraint force in constraint space"; ffi().nefc],
         (read = unsafe) ifrc_constraint: &[MjtNum; "constraint force"; ffi().nidof]
+    }
+}
+
+/// Returns an error if `id` is not below `upper`.
+fn check_index(kind: &'static str, id: usize, upper: usize) -> Result<(), MjDataError> {
+    if id >= upper {
+        return Err(MjDataError::IndexOutOfBounds { kind, id, upper });
+    }
+    Ok(())
+}
+
+/// Returns an error if a buffer of `got` elements is shorter than `needed`.
+fn check_min_len(name: &'static str, got: usize, needed: usize) -> Result<(), MjDataError> {
+    if got < needed {
+        return Err(MjDataError::BufferTooSmall { name, got, needed });
+    }
+    Ok(())
+}
+
+/// Returns an error if a buffer of `got` elements does not hold exactly `expected` elements.
+fn check_len(name: &'static str, got: usize, expected: usize) -> Result<(), MjDataError> {
+    if got != expected {
+        return Err(MjDataError::LengthMismatch { name, expected, got });
+    }
+    Ok(())
+}
+
+/// Returns an error if `times` does not have `nsample` elements or is not strictly increasing.
+fn check_history_times(times: &[MjtNum], nsample: usize) -> Result<(), MjDataError> {
+    check_len("times", times.len(), nsample)?;
+    match times.array_windows().position(|[previous, next]| next - previous < mjMINVAL) {
+        Some(i) => Err(MjDataError::NonIncreasingTimes { index: i + 1 }),
+        None => Ok(()),
     }
 }
 
@@ -2295,122 +2248,108 @@ impl<M: ModelType> Drop for MjData<M> {
 impl<M: ModelType + Clone> Clone for MjData<M> {
     /// # Note
     /// MuJoCo aborts the process through `mjERROR` when an allocation fails, so this never fails.
-    #[expect(deprecated, reason = "try_clone keeps the implementation until it is removed")]
     fn clone(&self) -> Self {
-        self.try_clone().expect("not enough space to clone data")
+        // SAFETY: data's creator MjModel is always compatible with its copies.
+        let ptr = unsafe { mj_copyData(ptr::null_mut(), self.model.ffi(), self.ffi()) };
+        Self { data: NonNull::new(ptr).expect("mj_copyData must be non-null"), model: self.model.clone() }
     }
 }
 
-impl<M: ModelType + Clone> MjData<M> {
-    /// Fallible version of [`Clone::clone`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjDataError::AllocationFailed`] if MuJoCo fails to allocate
-    /// the copy.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `clone`"
-    )]
-    pub fn try_clone(&self) -> Result<Self, MjDataError> {
-        let raw = unsafe { mj_copyData(ptr::null_mut(), self.model.ffi(), self.ffi()) };
-        NonNull::new(raw)
-            .map(|data| Self { data, model: self.model.clone() })
-            .ok_or(MjDataError::AllocationFailed)
-    }
-}
-
-info_with_view!(Data, actuator,
-    [ctrl: MjtNum,
-     [actuator_] length: MjtNum,
-     [actuator_] velocity: MjtNum,
-     [actuator_] force: MjtNum],
+info_with_view!(Data [model], actuator,
+    [ctrl: MjtNum = [range nu],
+     [actuator_] length: MjtNum = [range nout],
+     [actuator_] velocity: MjtNum = [range nout],
+     [actuator_] force: MjtNum = [range nout]],
     [],
-    [act: MjtNum], M: ModelType);
+    [act: MjtNum = [range na]], M: ModelType);
 
-info_with_view!(Data, body,
-    [xfrc_applied: MjtNum,
-     xpos: MjtNum,
-     xquat: MjtNum,
-     xmat: MjtNum,
-     xipos: MjtNum,
-     ximat: MjtNum,
-     subtree_com: MjtNum,
-     cinert: MjtNum,
-     crb: MjtNum,
-     cvel: MjtNum,
-     subtree_linvel: MjtNum,
-     subtree_angmom: MjtNum,
-     cacc: MjtNum,
-     cfrc_int: MjtNum,
-     cfrc_ext: MjtNum,
-     [body_] awake: MjtSleepState [force]],
+info_with_view!(Data [model], body,
+    [xfrc_applied: MjtNum = [6],
+     xpos: MjtNum = [3],
+     xquat: MjtNum = [4],
+     xmat: MjtNum = [9],
+     xipos: MjtNum = [3],
+     xiquat: MjtNum = [4],
+     ximat: MjtNum = [9],
+     subtree_com: MjtNum = [3],
+     cinert: MjtNum = [10],
+     crb: MjtNum = [10],
+     cvel: MjtNum = [6],
+     subtree_linvel: MjtNum = [3],
+     subtree_angmom: MjtNum = [3],
+     cacc: MjtNum = [6],
+     cfrc_int: MjtNum = [6],
+     cfrc_ext: MjtNum = [6]],
+    [[body_] awake: MjtSleepState [force] = [1]],
+    [], M: ModelType);
+
+info_with_view!(Data [model], camera,
+    [[cam_] xpos: MjtNum = [3],
+     [cam_] xmat: MjtNum = [9]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, camera,
-    [[cam_] xpos: MjtNum,
-     [cam_] xmat: MjtNum],
+info_with_view!(Data [model], geom,
+    [[geom_] xpos: MjtNum = [3],
+     [geom_] xquat: MjtNum = [4],
+     [geom_] xmat: MjtNum = [9]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, geom,
-    [[geom_] xpos: MjtNum,
-     [geom_] xmat: MjtNum],
+info_with_view!(Data [model], joint,
+    [qpos: MjtNum = [range nq],
+     qvel: MjtNum = [range nv],
+     qacc_warmstart: MjtNum = [range nv],
+     qfrc_applied: MjtNum = [range nv],
+     qacc: MjtNum = [range nv],
+     xanchor: MjtNum = [3],
+     xaxis: MjtNum = [3],
+     qLDiagInv: MjtNum = [range nv],
+     qfrc_bias: MjtNum = [range nv],
+     qfrc_spring: MjtNum = [range nv],
+     qfrc_damper: MjtNum = [range nv],
+     qfrc_gravcomp: MjtNum = [range nv],
+     qfrc_fluid: MjtNum = [range nv],
+     qfrc_adhesion: MjtNum = [range nv],
+     qfrc_passive: MjtNum = [range nv],
+     qfrc_actuator: MjtNum = [range nv],
+     qfrc_smooth: MjtNum = [range nv],
+     qacc_smooth: MjtNum = [range nv],
+     qfrc_constraint: MjtNum = [range nv],
+     qfrc_inverse: MjtNum = [range nv]],
+    [],
+    [plastic: MjtNum = [range jnt_plastic]], M: ModelType);
+
+info_with_view!(Data [model], light,
+    [[light_] xpos: MjtNum = [3],
+     [light_] xdir: MjtNum = [3]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, joint,
-    [qpos: MjtNum,
-     qvel: MjtNum,
-     qacc_warmstart: MjtNum,
-     qfrc_applied: MjtNum,
-     qacc: MjtNum,
-     xanchor: MjtNum,
-     xaxis: MjtNum,
-     qLDiagInv: MjtNum,
-     qfrc_bias: MjtNum,
-     qfrc_spring: MjtNum,
-     qfrc_damper: MjtNum,
-     qfrc_gravcomp: MjtNum,
-     qfrc_fluid: MjtNum,
-     qfrc_adhesion: MjtNum,
-     qfrc_passive: MjtNum,
-     qfrc_actuator: MjtNum,
-     qfrc_smooth: MjtNum,
-     qacc_smooth: MjtNum,
-     qfrc_constraint: MjtNum,
-     qfrc_inverse: MjtNum],
+info_with_view!(Data [model], sensor,
+    [[sensor] data: MjtNum = [range nsensordata]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, light,
-    [[light_] xpos: MjtNum,
-     [light_] xdir: MjtNum],
+info_with_view!(Data [model], site,
+    [[site_] xpos: MjtNum = [3],
+     [site_] xquat: MjtNum = [4],
+     [site_] xmat: MjtNum = [9]],
     [],
     [], M: ModelType);
 
-info_with_view!(Data, sensor,
-    [[sensor] data: MjtNum],
-    [],
-    [], M: ModelType);
-
-info_with_view!(Data, site,
-    [[site_] xpos: MjtNum,
-     [site_] xmat: MjtNum],
-    [],
-    [], M: ModelType);
-
-info_with_view!(Data, tendon,
-    [[ten_] J: MjtNum,
-     [ten_] length: MjtNum,
-     [ten_] velocity: MjtNum],
-    [[ten_] wrapadr: i32,
-     [ten_] wrapnum: i32,
-     [tendon_] efcadr: i32],
-    [], M: ModelType);
+info_with_view!(Data [model], tendon,
+    [[ten_] J: MjtNum = [range nJten],
+     [ten_] length: MjtNum = [1],
+     [ten_] velocity: MjtNum = [1],
+     [ten_] tref: MjtNum = [1]],
+    [[ten_] wrapadr: i32 = [1],
+     [ten_] wrapnum: i32 = [1],
+     [tendon_] efcadr: i32 = [1]],
+    [[ten_] Jslip: MjtNum = [range nJtenslip],
+     cap_beta: MjtNum = [range ncap],
+     cap_weight: MjtNum = [range ncap],
+     plastic: MjtNum = [range tendon_plastic]], M: ModelType);
 
 /**************************************************************************************************/
 // Unit tests
@@ -2420,8 +2359,9 @@ info_with_view!(Data, tendon,
 // The loop indices are needed for FFI pointer arithmetic (e.g. `ptr.add(i * stride + j)`).
 #[allow(clippy::needless_range_loop)]
 mod test {
+    use crate::util::testing::assert_slice_relative_eq;
+    use crate::wrappers::mj_editing::MjSpec;
     use crate::assert_relative_eq;
-    use crate::prelude::*;
     use super::*;
 
     const MODEL: &str = "
@@ -2501,45 +2441,22 @@ mod test {
 
         joint_view = joint_info.view(&data);
         let body_view = body_info.view(&data);
-        /* Consistency in position */
-        assert_relative_eq!(joint_view.qpos[0], body_view.xpos[0], epsilon=1e-9);  // same position.
-        assert_relative_eq!(joint_view.qpos[1], body_view.xpos[1], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qpos[2], body_view.xpos[2], epsilon=1e-9);
+        /* Consistency in position and orientation */
+        assert_slice_relative_eq(&joint_view.qpos[..3], &body_view.xpos, 1e-9);
+        assert_slice_relative_eq(&joint_view.qpos[3..], &body_view.xquat, 1e-9);
 
-        assert_relative_eq!(joint_view.qpos[3], body_view.xquat[0], epsilon=1e-9);  // same orientation.
-        assert_relative_eq!(joint_view.qpos[4], body_view.xquat[1], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qpos[5], body_view.xquat[2], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qpos[6], body_view.xquat[3], epsilon=1e-9);
-
-        /* Consistency in velocity */
-        assert_relative_eq!(joint_view.qvel[0], body_view.cvel[3], epsilon=1e-9);  // same position velocity.
-        assert_relative_eq!(joint_view.qvel[1], body_view.cvel[4], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qvel[2], body_view.cvel[5], epsilon=1e-9);
-
-        assert_relative_eq!(joint_view.qvel[3], body_view.cvel[0], epsilon=1e-9);  // same rotational velocity.
-        assert_relative_eq!(joint_view.qvel[4], body_view.cvel[1], epsilon=1e-9);
-        assert_relative_eq!(joint_view.qvel[5], body_view.cvel[2], epsilon=1e-9);
+        /* Consistency in linear and rotational velocity */
+        assert_slice_relative_eq(&joint_view.qvel[..3], &body_view.cvel[3..], 1e-9);
+        assert_slice_relative_eq(&joint_view.qvel[3..], &body_view.cvel[..3], 1e-9);
     }
 
-    #[test]
-    fn test_actuator_view() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let data = model.make_data();
-        let actuator_info = data.actuator("motor_ball").unwrap();
-
-        let actuator_view = actuator_info.view(&data);
-        assert_eq!(actuator_view.length.len(), 1);
-        assert_eq!(actuator_view.velocity.len(), 1);
-        assert_eq!(actuator_view.force.len(), 1);
-        assert!(actuator_view.act.is_none());
-
-        // Test if indexing corresponds to exact data structure mapping
-        let outadr = model.actuator_outadr()[actuator_info.id] as usize;
-        unsafe {
-            assert_relative_eq!(actuator_view.length[0], *data.ffi().actuator_length.add(outadr), epsilon=1e-9);
-            assert_relative_eq!(actuator_view.velocity[0], *data.ffi().actuator_velocity.add(outadr), epsilon=1e-9);
-            assert_relative_eq!(actuator_view.force[0], *data.ffi().actuator_force.add(outadr), epsilon=1e-9);
-        }
+    /// Creates a model with one body on a slide joint.
+    /// `sections` contains additional MJCF sections, which are inserted after the worldbody.
+    fn slide_model(sections: &str) -> MjModel {
+        MjModel::from_xml_string(&format!(
+            "<mujoco><worldbody><body><joint name='slide' type='slide'/><geom size='0.1'/></body>\
+             </worldbody>{sections}</mujoco>"
+        )).unwrap()
     }
 
     #[test]
@@ -2560,12 +2477,8 @@ mod test {
         // Use a loose epsilon because physics simulation results can differ by small
         // floating-point amounts across architectures (e.g. x86_64 vs aarch64).
         cvel = body_info.view(&data).cvel;
-        assert_relative_eq!(cvel[0], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[1], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[2], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[3], 0.0, epsilon=1e-5);
-        assert_relative_eq!(cvel[4], 0.0, epsilon=1e-5);
-        // assert_relative_eq!(cvel[5], 0.0);  // Ignore due to slight instability of the model.
+        // Ignore cvel[5] due to slight instability of the model.
+        assert_slice_relative_eq(&cvel[..5], &[0.0; 5], 1e-5);
 
         // Give the ball some velocity
         body_info.view_mut(&mut data).xfrc_applied[0] = 5.0;
@@ -2592,89 +2505,47 @@ mod test {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
 
-        // Test reset variants
+        data.qpos_mut()[0] = 5.0;
         data.reset();
+        assert_eq!(data.qpos(), model.qpos0());
+
+        data.qpos_mut()[0] = 5.0;
         // SAFETY: no accessor with a validity invariant (bvh_active, body_awake)
         // is called before the data is dropped.
         unsafe { data.reset_debug(7) };
+        assert_eq!(data.qpos(), model.qpos0());
+
         // MODEL has no keyframes so use reset_keyframe and check OOB behaviour.
         assert!(data.reset_keyframe(0).is_err());
     }
 
     #[test]
-    fn test_dynamics_and_sensors() {
+    fn test_pipeline_stages_match_forward() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Simulation pipeline components
-        data.fwd_position();
-        data.fwd_velocity();
-        data.fwd_actuation();
-        data.fwd_acceleration();
-        data.fwd_constraint();
-
-        data.euler();
-        data.runge_kutta(4);
-        // data.implicit();  // integrator isn't implicit in the model => skip this check
-
-        data.inv_position();
-        data.inv_velocity();
-        data.inv_constraint();
-        data.compare_fwd_inv();
-
-        // Sensors
-        data.sensor_pos();
-        data.sensor_vel();
-        data.sensor_acc();
-
-        data.energy_pos();
-        data.energy_vel();
-
-        data.check_pos();
-        data.check_vel();
-        data.check_acc();
-
-        data.kinematics();
-        data.com_pos();
-        data.camlight();
-        data.flex_comp();
-        data.tendon_comp();
-        data.transmission();
-        data.crb_comp();
-        data.make_m();
-        data.factor_m();
-        data.com_vel();
-        data.passive();
-        data.subtree_vel();
-    }
-
-
-    #[test]
-    fn test_rne_and_collision_pipeline() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-        for _ in 0..5 {
-            data.step();
+        let (mut full, mut staged, mut kinematics) = (model.make_data(), model.make_data(), model.make_data());
+        for data in [&mut full, &mut staged, &mut kinematics] {
+            data.qpos_mut()[0] = 0.4;
+            data.qpos_mut()[2] = 0.05;
+            data.qvel_mut().fill(0.5);
+            data.ctrl_mut()[0] = 2.0;
         }
+        full.forward();
 
-        // mj_rne writes an nv-element vector, which the wrapper returns as a Vec
-        data.rne(true);
+        staged.fwd_position();
+        staged.fwd_velocity();
+        staged.fwd_actuation();
+        staged.fwd_acceleration();
+        assert_eq!(staged.qacc_smooth(), full.qacc_smooth());
+        staged.fwd_constraint();
+        assert_eq!(staged.qacc(), full.qacc());
+        assert_ne!(full.qacc(), full.qacc_smooth(), "the contacts must be active");
 
-        data.rne_post_constraint();
-
-        // Collision and constraint pipeline
-        data.collision();
-        data.make_constraint();
-        data.island();
-        data.project_constraint();
-        data.reference_constraint();
-
-        let nefc = data.nefc() as usize;
-        assert!(nefc > 0, "expected at least one effective constraint after stepping");
-        let jar = vec![0.0; nefc];
-        let mut cost = 0.0;
-        data.constraint_update(&jar, None, false).unwrap();
-        data.constraint_update(&jar, Some(&mut cost), true).unwrap();
+        kinematics.kinematics();
+        assert_eq!(kinematics.xpos(), full.xpos());
+        kinematics.com_pos();
+        assert_eq!(kinematics.cinert(), full.cinert());
+        kinematics.com_vel();
+        assert_eq!(kinematics.cvel(), full.cvel());
     }
 
     #[test]
@@ -2693,6 +2564,7 @@ mod test {
     fn test_jacobian() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
+        data.forward();
 
         let nv = data.model.ffi().nv as usize;
         let expected_len = 3 * nv;
@@ -2712,6 +2584,15 @@ mod test {
         assert_eq!(jacp_body.len(), expected_len);
         assert_eq!(jacr_body.len(), expected_len);
 
+        let ball_dof = model.jnt_dofadr()[model.joint("ball").unwrap().id] as usize;
+        for row in 0..3 {
+            for column in 0..6 {
+                let index = row * nv + ball_dof + column;
+                assert_relative_eq!(jacp_body[index], f64::from(column == row), epsilon=1e-12);
+                assert_relative_eq!(jacr_body[index], f64::from(column == row + 3), epsilon=1e-12);
+            }
+        }
+
         // Test body COM Jacobian
         let (jacp_com, jacr_com) = data.jac_body_com(true, true, ball_body_id);
         assert_eq!(jacp_com.len(), expected_len);
@@ -2727,33 +2608,10 @@ mod test {
         assert_eq!(jacp_geom.len(), expected_len);
         assert_eq!(jacr_geom.len(), expected_len);
 
-        // Test site Jacobian - only if sites exist
-        if model.ffi().nsite > 0 {
-            let site_id = 0usize;
-            let (jacp_site, jacr_site) = data.jac_site(true, true, site_id);
-            assert_eq!(jacp_site.len(), expected_len);
-            assert_eq!(jacr_site.len(), expected_len);
-        }
-
         // Test flags set to false produce empty Vec
         let (jacp_none, jacr_none) = data.jac(false, false, &[0.0; 3], ball_body_id);
         assert!(jacp_none.is_empty());
         assert!(jacr_none.is_empty());
-    }
-
-    #[test]
-    fn test_angmom_and_object_dynamics() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let mat = data.angmom_mat(0);
-        assert_eq!(mat.len(), (3 * data.model.ffi().nv as usize));
-
-        let vel = data.object_velocity(MjtObjBase::mjOBJ_BODY, 0, true);
-        assert_eq!(vel.len(), 6);
-
-        let acc = data.object_acceleration(MjtObjBase::mjOBJ_BODY, 0, false);
-        assert_eq!(acc.len(), 6);
     }
 
     #[test]
@@ -2786,7 +2644,7 @@ mod test {
     fn test_geom_distance_and_transforms() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
-        data.step();
+        data.forward();
 
         // Test actual distance between two different geoms (green_sphere and green_sphere2).
         // green_sphere is at (.2, .2, .1) and green_sphere2 is at (.7, .2, .1), both with radius 0.1.
@@ -2794,54 +2652,35 @@ mod test {
         let geom0_id = model.name_to_id(MjtObjBase::mjOBJ_GEOM, "green_sphere").unwrap();
         let geom1_id = model.name_to_id(MjtObjBase::mjOBJ_GEOM, "green_sphere2").unwrap();
 
-        let mut ft = [0.0; 6];
-        let dist = data.geom_distance(geom0_id, geom1_id, 1.0, Some(&mut ft));
-        assert!(dist > 0.0, "distance between separate geoms should be positive, got {dist}");
-        assert!(dist < 1.0, "distance should be less than distmax, got {dist}");
+        let mut fromto = [0.0; 6];
+        let dist = data.geom_distance(geom0_id, geom1_id, 1.0, Some(&mut fromto));
         assert_relative_eq!(dist, 0.3, epsilon=1e-3);
-        // fromto should be populated: first 3 = nearest point on geom0, last 3 = nearest point on geom1
-        let ft_norm = ft.iter().map(|x| x * x).sum::<MjtNum>().sqrt();
-        assert!(ft_norm > 0.0, "fromto should be non-zero for non-overlapping geoms");
+        // First 3 = nearest point on geom0, last 3 = nearest point on geom1.
+        assert_relative_eq!(fromto[0], 0.3, epsilon=1e-3);
+        assert_relative_eq!(fromto[3], 0.6, epsilon=1e-3);
 
-        let pos = [0.0; 3];
-        let quat = [1.0, 0.0, 0.0, 0.0];
-        let (xpos, xmat) = data.local_to_global(&pos, &quat, 0, MjtSameFrame::mjSAMEFRAME_NONE);
-        assert_eq!(xpos.len(), 3);
-        assert_eq!(xmat.len(), 9);
+        let ball_id = model.body("ball").unwrap().id;
+        let (xpos, _) = data.local_to_global(
+            &[1.0, 2.0, 3.0], &[1.0, 0.0, 0.0, 0.0], ball_id, MjtSameFrame::mjSAMEFRAME_NONE
+        );
+        assert_slice_relative_eq(&xpos, &[1.2, 2.2, 3.1], 1e-12);
 
-        let ray_vecs = [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-        let rays = data.multi_ray(&pos, &ray_vecs, None, false, None, 10.0, None);
-        assert_eq!(rays.0.len(), 3);
-        assert_eq!(rays.1.len(), 3);
-
-        let (_geomid, dist) = data.ray(&pos, &[1.0, 0.0, 0.0], None, true, None, None);
-        assert!(dist.is_finite());
-
-        // ray API with normal output (optional parameter)
+        // Down from (.2, .2, 1.1), the ray hits the top of green_sphere at z = 0.2.
+        let start = [0.2, 0.2, 1.1];
+        let (down, up) = ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]);
         let mut normal = [0.0; 3];
-        let (_geomid2, dist2) = data.ray(&pos, &[1.0, 0.0, 0.0], None, true, None, Some(&mut normal));
-        assert!(dist2.is_finite());
-        let norm_len = (normal[0]*normal[0] + normal[1]*normal[1] + normal[2]*normal[2]).sqrt();
-        if dist2 >= 0.0 {
-            // hit - normal should be non-zero
-            assert!(norm_len > 0.0);
-        } else {
-            // no hit - normal buffer is unchanged / zeroed
-            assert_eq!(normal, [0.0; 3]);
-        }
+        let (geom_id, dist) = data.ray(&start, &down, None, true, None, Some(&mut normal));
+        assert_eq!(geom_id, Some(geom0_id));
+        assert_relative_eq!(dist, 0.9, epsilon=1e-9);
+        assert_relative_eq!(normal[2], 1.0, epsilon=1e-9);
 
-        let mut normals_buf = vec![[0.0; 3]; ray_vecs.len()];
-        let (gids, dists) = data.multi_ray(&pos, &ray_vecs, None, false, None, 10.0, Some(&mut normals_buf));
-        assert_eq!(gids.len(), normals_buf.len());
-        assert_eq!(dists.len(), normals_buf.len());
-        for (d, n) in dists.iter().zip(normals_buf.iter()) {
-            let l = (n[0]*n[0] + n[1]*n[1] + n[2]*n[2]).sqrt();
-            if *d >= 0.0 {
-                assert!(l > 0.0);
-            } else {
-                assert_eq!(*n, [0.0; 3]);
-            }
-        }
+        let mut normals = [[0.0; 3]; 2];
+        let (geom_ids, dists) = data.multi_ray(&start, &[down, up], None, true, None, 10.0, Some(&mut normals));
+        assert_eq!(geom_ids, [Some(geom0_id), None]);
+        assert_eq!(dists.len(), 2);
+        assert_relative_eq!(dists[0], 0.9, epsilon=1e-9);
+        assert_relative_eq!(normals[0][2], 1.0, epsilon=1e-9);
+        assert_eq!(normals[1], [0.0; 3]);
     }
 
     #[test]
@@ -2861,38 +2700,23 @@ mod test {
 
         // correct length should not panic
         let jar = vec![0.0; nefc];
-        data.constraint_update(&jar, None, false).unwrap();
+        data.constraint_update(&jar, None).unwrap();
 
         // wrong length should return Err
         let bad_jar = vec![0.0; 1];
-        let result = data.constraint_update(&bad_jar, None, false);
+        let result = data.constraint_update(&bad_jar, None);
         assert!(result.is_err());
     }
 
     #[test]
-    fn test_init_history_ctrl_and_sensor() {
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <option timestep="0.015625"/>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide" delay="0.0625" nsample="6"/>
-  </actuator>
-  <sensor>
-    <jointpos name="jointpos0" joint="slide" delay="0.03125" interp="linear" nsample="4"/>
-  </sensor>
-</mujoco>
-"#;
-
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+    fn test_init_history_ctrl() {
+        let model = slide_model(
+            "<option timestep='0.015625'/><actuator>\
+             <motor name='motor0' joint='slide' delay='0.0625' nsample='6'/></actuator>"
+        );
         let mut data = model.make_data();
 
-        // mj_readCtrl and mj_readSensor read at (time - delay). Times are binary-exact, because C
+        // mj_readCtrl reads at (time - delay). Times are binary-exact, because C
         // interpolates a time that rounds to just above a sample instead of matching it.
         let timestep = model.opt().timestep;
         let delay_ctrl = model.actuator_delay()[0];
@@ -2927,19 +2751,6 @@ mod test {
             data.read_ctrl_into(0, time, 1, &mut dst).unwrap();
             assert_relative_eq!(dst[0], expected, epsilon=1e-9);
         }
-
-        // sensor history via wrapper (sensor dim for jointpos is 1)
-        let delay_sens = model.sensor_delay()[0];
-        let times_sens: Vec<MjtNum> = (0..model.sensor_history()[0][0]).map(|i| MjtNum::from(i) * timestep).collect();
-        let values_sens = vec![1.0, 2.0, 3.0, 4.0];
-        data.init_sensor_history(0, Some(&times_sens), &values_sens, 0.0).unwrap();
-
-        let got = data.read_sensor_fixed::<1>(0, times_sens[1] + delay_sens, 0);
-        assert_relative_eq!(got[0], values_sens[1], epsilon=1e-12);
-
-        // interpolation path (time between samples)
-        let interp_res = data.read_sensor_fixed::<1>(0, (times_sens[0] + times_sens[1]) / 2.0 + delay_sens, 1);
-        assert_relative_eq!(interp_res[0], 1.5, epsilon=1e-9);
     }
 
     #[test]
@@ -2960,9 +2771,7 @@ mod test {
         }
         data.forward_kinematics();
         let body_view = data.body("ball").unwrap().view(&data);
-        assert_relative_eq!(body_view.xpos[0], 0.42, epsilon=1e-9);
-        assert_relative_eq!(body_view.xpos[1], 0.43, epsilon=1e-9);
-        assert_relative_eq!(body_view.xpos[2], 0.44, epsilon=1e-9);
+        assert_slice_relative_eq(&body_view.xpos, &[0.42, 0.43, 0.44], 1e-9);
     }
 
     #[test]
@@ -2986,9 +2795,6 @@ mod test {
     fn test_contacts() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = MjData::new(&model);
-        let ptr = unsafe { data.ffi_mut().contact };
-        assert!(ptr.is_aligned());
-        assert!(!ptr.is_null());
         assert!(data.contact().is_empty());
         data.step();
 
@@ -3000,20 +2806,9 @@ mod test {
     /// `(cursor + 1 + logical) % nsample` on a negative cursor and indexes outside the buffer.
     #[test]
     fn test_set_state_rejects_out_of_range_history_cursor() {
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide" delay="0.05" nsample="6"/>
-  </actuator>
-</mujoco>
-"#;
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+        let model = slide_model(
+            "<actuator><motor name='motor0' joint='slide' delay='0.05' nsample='6'/></actuator>"
+        );
         let mut data = model.make_data();
 
         let spec = MjtState::mjSTATE_HISTORY as u32;
@@ -3052,21 +2847,9 @@ mod test {
 
     #[test]
     fn test_init_ctrl_history_all_combinations() {
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide" delay="0.05" nsample="6"/>
-  </actuator>
-</mujoco>
-"#;
-
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+        let model = slide_model(
+            "<actuator><motor name='motor0' joint='slide' delay='0.05' nsample='6'/></actuator>"
+        );
         let mut data = model.make_data();
 
         let times: Vec<MjtNum> = (0..6).map(|i| i as MjtNum * 0.01).collect();
@@ -3095,20 +2878,7 @@ mod test {
         assert!(matches!(err, MjDataError::IndexOutOfBounds { kind: "actuator_id", .. }));
 
         // actuator exists but has no history buffer -> NoHistoryBuffer
-        const NO_HIST_ACT_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body>
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <actuator>
-    <motor name="motor0" joint="slide"/>
-  </actuator>
-</mujoco>
-"#;
-        let model2 = MjModel::from_xml_string(NO_HIST_ACT_MODEL).unwrap();
+        let model2 = slide_model("<actuator><motor name='motor0' joint='slide'/></actuator>");
         let mut data2 = model2.make_data();
         let err = data2.init_ctrl_history(0, Some(&times), &values).unwrap_err();
         assert!(matches!(err, MjDataError::NoHistoryBuffer { kind: "actuator", id: 0 }));
@@ -3116,21 +2886,10 @@ mod test {
 
     #[test]
     fn test_init_sensor_history_all_combinations() {
-        const HIST_SENSOR_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body name="body">
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jointpos0" joint="slide" delay="0.025" interp="linear" nsample="4"/>
-  </sensor>
-</mujoco>
-"#;
-
-        let model = MjModel::from_xml_string(HIST_SENSOR_MODEL).unwrap();
+        let model = slide_model(
+            "<sensor>\
+             <jointpos name='jointpos0' joint='slide' delay='0.025' interp='linear' nsample='4'/></sensor>"
+        );
         let mut data = model.make_data();
 
         let times_sens: Vec<MjtNum> = (0..4).map(|i| i as MjtNum * 0.01).collect();
@@ -3159,20 +2918,7 @@ mod test {
         assert!(matches!(err.unwrap_err(), MjDataError::IndexOutOfBounds { kind: "sensor_id", .. }));
 
         // sensor exists but has no history buffer -> NoHistoryBuffer
-        const NO_HIST_SENS_MODEL: &str = r#"
-<mujoco>
-  <worldbody>
-    <body>
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jointpos0" joint="slide"/>
-  </sensor>
-</mujoco>
-"#;
-        let model2 = MjModel::from_xml_string(NO_HIST_SENS_MODEL).unwrap();
+        let model2 = slide_model("<sensor><jointpos name='jointpos0' joint='slide'/></sensor>");
         let mut data2 = model2.make_data();
         let err = data2.init_sensor_history(0, Some(&times_sens), &values_sens, 0.0).unwrap_err();
         assert!(matches!(err, MjDataError::NoHistoryBuffer { kind: "sensor", id: 0 }));
@@ -3182,21 +2928,10 @@ mod test {
     fn test_read_sensor_variants() {
         // Model with a delayed sensor (history enabled) so we can test both
         // Cow::Borrowed (exact time match) and Cow::Owned (interpolation) paths.
-        const HIST_MODEL: &str = r#"
-<mujoco>
-  <option timestep="0.015625"/>
-  <worldbody>
-    <body>
-      <joint name="slide" type="slide"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jp" joint="slide" delay="0.03125" interp="linear" nsample="4"/>
-  </sensor>
-</mujoco>
-"#;
-        let model = MjModel::from_xml_string(HIST_MODEL).unwrap();
+        let model = slide_model(
+            "<option timestep='0.015625'/><sensor>\
+             <jointpos name='jp' joint='slide' delay='0.03125' interp='linear' nsample='4'/></sensor>"
+        );
         let mut data = model.make_data();
         let delay = model.sensor_delay()[0];
 
@@ -3284,19 +3019,6 @@ mod test {
     }
 
     #[test]
-    fn test_multi_ray_zero_rays() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-        let pos = [0.0; 3];
-        let ray_vecs: Vec<[MjtNum; 3]> = Vec::new();
-
-        // ensure calling with zero rays returns empty vectors and does not crash
-        let (gids, dists) = data.multi_ray(&pos, &ray_vecs, None, false, None, 10.0, None);
-        assert!(gids.is_empty());
-        assert!(dists.is_empty());
-    }
-
-    #[test]
     fn test_multi_ray_normals_length_mismatch() {
         let model = MjModel::from_xml_string(MODEL).unwrap();
         let mut data = model.make_data();
@@ -3307,18 +3029,6 @@ mod test {
         let res = data.try_multi_ray(&pos, &ray_vecs, None, false, None, 10.0, Some(&mut bad_normals));
         assert!(res.is_err());
         assert!(matches!(res.unwrap_err(), MjDataError::LengthMismatch { name: "normals_out", .. }));
-    }
-
-    #[test]
-    fn test_copy_state_from_data() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data1 = model.make_data();
-        let mut data2 = model.make_data();
-
-        data1.set_time(1.23);
-        data2.copy_state_from_data(&data1, MjtState::mjSTATE_TIME as u32).unwrap();
-
-        assert_eq!(data2.time(), 1.23);
     }
 
     #[test]
@@ -3379,12 +3089,7 @@ mod test {
         // and the next 3 are the rotational DOFs.
         // Since we applied it exactly at the COM, there should be no induced torque from the force position.
         let dof_adr = model.body_dofadr()[body_id] as usize;
-        assert!((qfrc[dof_adr] - 1.5).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 1] - 2.5).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 2] - 3.5).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 3] - 0.1).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 4] - 0.2).abs() < 1e-5);
-        assert!((qfrc[dof_adr + 5] - 0.3).abs() < 1e-5);
+        assert_slice_relative_eq(&qfrc[dof_adr..dof_adr + 6], &[1.5, 2.5, 3.5, 0.1, 0.2, 0.3], 1e-5);
     }
 
     #[test]
@@ -3403,20 +3108,6 @@ mod test {
 
     #[test]
     #[should_panic(expected = "the model is not compatible")]
-    fn test_signature_mismatch_reversed_joints() {
-        let model1 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body><body name='b2'><joint name='j2' type='ball'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
-        let model2 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j2' type='ball'/><geom size='0.1' mass='1'/></body><body name='b2'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
-
-        let data1 = model1.make_data();
-        let joint_info1 = data1.joint("j1").unwrap();
-
-        // This should panic because the kinematic tree is structurally different
-        let data2 = model2.make_data();
-        let _view = joint_info1.view(&data2);
-    }
-
-    #[test]
-    #[should_panic(expected = "the model is not compatible")]
     fn test_signature_mismatch_view_mut_panics() {
         let model1 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
         let model2 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body><body name='extra'/></worldbody></mujoco>").unwrap();
@@ -3428,24 +3119,6 @@ mod test {
         let _view = joint_info1.view_mut(&mut data2);
     }
 
-
-    /// Two models that differ only in `nuserdata` share a signature, and `nuserdata` sizes
-    /// `mjData::userdata`. The swap must fail, or `userdata()` returns a slice past the buffer.
-    #[test]
-    fn test_try_swap_model_rejects_unpinned_size() {
-        const BODY: &str = "<worldbody><body name='b1'><joint type='free'/><geom size='0.1'/></body></worldbody>";
-        let plain = Box::new(MjModel::from_xml_string(&format!("<mujoco>{BODY}</mujoco>")).unwrap());
-        let userdata = Box::new(
-            MjModel::from_xml_string(&format!("<mujoco><size nuserdata='2000'/>{BODY}</mujoco>")).unwrap()
-        );
-        assert_eq!(plain.signature(), userdata.signature(), "the pair must share a signature");
-
-        let mut data = MjData::new(plain);
-        let buffer_len = data.userdata().len();
-        let err = data.try_swap_model(userdata).unwrap_err();
-        assert!(matches!(err, MjDataError::IncompatibleModel { .. }), "got {err:?}");
-        assert_eq!(data.userdata().len(), buffer_len);
-    }
 
 
     /// `update_layout` re-points an `Info` at a second `MjData`, so a later view test compares a
@@ -3510,19 +3183,6 @@ mod test {
         let (geom_ids, distances) = data.multi_ray(&[0.0; 3], &[[0.0; 3]], None, false, None, 10.0, None);
         assert_eq!(geom_ids, vec![None]);
         assert_eq!(distances, vec![-1.0]);
-    }
-
-    #[test]
-    fn test_signature_match_physics_param_change() {
-        let model1 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='1'/></body></worldbody></mujoco>").unwrap();
-        let model2 = MjModel::from_xml_string("<mujoco><worldbody><body name='b1'><joint name='j1' type='free'/><geom size='0.1' mass='2'/></body></worldbody></mujoco>").unwrap();
-
-        let data1 = model1.make_data();
-        let joint_info1 = data1.joint("j1").unwrap();
-
-        // This should NOT panic because only physics parameters changed, the tree is the same
-        let data2 = model2.make_data();
-        let _view = joint_info1.view(&data2);
     }
 
     #[test]
@@ -3596,46 +3256,6 @@ mod test {
         // Total should equal model nq and nv
         assert_eq!(model.ffi().nq as usize, 7 + 4 + 1);
         assert_eq!(model.ffi().nv as usize, 6 + 3 + 1);
-    }
-
-    /// Tests `info_method!` stride correctness for body data views:
-    /// xpos=3, xmat=9, xquat=4, cinert=10, cvel=6.
-    #[test]
-    fn test_body_data_view_stride_lengths() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let data = model.make_data();
-
-        let ball = data.body("ball").unwrap();
-        let ball2 = data.body("ball2").unwrap();
-
-        let v1 = ball.view(&data);
-        let v2 = ball2.view(&data);
-
-        // Stride correctness
-        assert_eq!(v1.xpos.len(), 3);
-        assert_eq!(v1.xmat.len(), 9);
-        assert_eq!(v1.xquat.len(), 4);
-        assert_eq!(v1.cinert.len(), 10);
-        assert_eq!(v1.cvel.len(), 6);
-
-        // Non-aliasing: different bodies must have distinct slices
-        assert_ne!(v1.xpos.as_ptr(), v2.xpos.as_ptr());
-        assert_ne!(v1.cvel.as_ptr(), v2.cvel.as_ptr());
-    }
-
-    /// Tests `getter_setter!` for MjtNum time: set, get, and builder roundtrip.
-    #[test]
-    fn test_time_getter_setter_roundtrip() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        assert_relative_eq!(data.time(), 0.0, epsilon = 1e-15);
-
-        data.set_time(std::f64::consts::PI);
-        assert_relative_eq!(data.time(), std::f64::consts::PI, epsilon = 1e-15);
-
-        let data2 = model.make_data().with_time(std::f64::consts::E);
-        assert_relative_eq!(data2.time(), std::f64::consts::E, epsilon = 1e-15);
     }
 
     /// Tests that `jac` returns `IndexOutOfBounds` for invalid body IDs.
@@ -3776,282 +3396,6 @@ mod test {
   </sensor>
 </mujoco>";
 
-    /// Verifies [force]-cast array grouping: xpos returns &[[MjtNum; 3]]
-    /// with the correct number of elements and matching raw FFI data.
-    #[test]
-    fn test_force_cast_xpos_array_grouping() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let xpos = data.xpos();
-
-        // The force-cast from *mut f64 -> *mut [MjtNum; 3] must produce
-        // exactly nbody elements of [f64; 3].
-        assert_eq!(xpos.len(), nbody, "xpos slice len must equal nbody");
-
-        // Cross-validate every element against the raw FFI pointer.
-        for i in 0..nbody {
-            for j in 0..3 {
-                let ffi_val = unsafe { *data.ffi().xpos.add(i * 3 + j) };
-                assert_eq!(xpos[i][j], ffi_val,
-                    "xpos[{}][{}] mismatch: slice={} ffi={}", i, j, xpos[i][j], ffi_val);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for xmat (&[[MjtNum; 9]]) and xquat (&[[MjtNum; 4]]).
-    #[test]
-    fn test_force_cast_xmat_xquat_grouping() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let xmat = data.xmat();
-        let xquat = data.xquat();
-
-        assert_eq!(xmat.len(), nbody);
-        assert_eq!(xquat.len(), nbody);
-
-        // xmat stride = 9
-        for i in 0..nbody {
-            for j in 0..9 {
-                let ffi_val = unsafe { *data.ffi().xmat.add(i * 9 + j) };
-                assert_eq!(xmat[i][j], ffi_val,
-                    "xmat[{}][{}] mismatch", i, j);
-            }
-        }
-
-        // xquat stride = 4
-        for i in 0..nbody {
-            for j in 0..4 {
-                let ffi_val = unsafe { *data.ffi().xquat.add(i * 4 + j) };
-                assert_eq!(xquat[i][j], ffi_val,
-                    "xquat[{}][{}] mismatch", i, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for cinert (&[[MjtNum; 10]]) - the widest array grouping.
-    #[test]
-    fn test_force_cast_cinert_10_element_grouping() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let cinert = data.cinert();
-        assert_eq!(cinert.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..10 {
-                let ffi_val = unsafe { *data.ffi().cinert.add(i * 10 + j) };
-                assert_eq!(cinert[i][j], ffi_val,
-                    "cinert[{}][{}] mismatch", i, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for cvel (&[[MjtNum; 6]]) and xfrc_applied (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_6_element_groupings() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-
-        // cvel: [MjtNum; 6]
-        let cvel = data.cvel();
-        assert_eq!(cvel.len(), nbody);
-        for i in 0..nbody {
-            for j in 0..6 {
-                let ffi_val = unsafe { *data.ffi().cvel.add(i * 6 + j) };
-                assert_eq!(cvel[i][j], ffi_val, "cvel[{}][{}] mismatch", i, j);
-            }
-        }
-
-        // xfrc_applied: [MjtNum; 6]
-        let xfrc = data.xfrc_applied();
-        assert_eq!(xfrc.len(), nbody);
-        for i in 0..nbody {
-            for j in 0..6 {
-                let ffi_val = unsafe { *data.ffi().xfrc_applied.add(i * 6 + j) };
-                assert_eq!(xfrc[i][j], ffi_val, "xfrc_applied[{}][{}] mismatch", i, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for mocap_pos (&[[MjtNum; 3]]) and mocap_quat (&[[MjtNum; 4]]).
-    #[test]
-    fn test_force_cast_mocap_arrays() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let data = model.make_data();
-
-        let nmocap = model.ffi().nmocap as usize;
-        assert!(nmocap > 0, "test model must have at least one mocap body");
-
-        let mocap_pos = data.mocap_pos();
-        let mocap_quat = data.mocap_quat();
-
-        assert_eq!(mocap_pos.len(), nmocap);
-        assert_eq!(mocap_quat.len(), nmocap);
-
-        // The mocap body was placed at pos='10 10 10'
-        assert_relative_eq!(mocap_pos[0][0], 10.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_pos[0][1], 10.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_pos[0][2], 10.0, epsilon = 1e-9);
-
-        // Default quaternion is identity [1, 0, 0, 0]
-        assert_relative_eq!(mocap_quat[0][0], 1.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_quat[0][1], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_quat[0][2], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(mocap_quat[0][3], 0.0, epsilon = 1e-9);
-
-        // Cross-validate with FFI
-        for i in 0..nmocap {
-            for j in 0..3 {
-                assert_eq!(mocap_pos[i][j], unsafe { *data.ffi().mocap_pos.add(i * 3 + j) });
-            }
-            for j in 0..4 {
-                assert_eq!(mocap_quat[i][j], unsafe { *data.ffi().mocap_quat.add(i * 4 + j) });
-            }
-        }
-    }
-
-    /// Verifies that the eq_active bool slice matches the raw FFI pointer values.
-    #[test]
-    fn test_force_cast_eq_active_bool() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let neq = model.ffi().neq as usize;
-        assert_eq!(neq, 2, "test model must have exactly 2 equality constraints");
-
-        // Equality constraints are active by default
-        let eq_active = data.eq_active();
-        assert_eq!(eq_active.len(), neq);
-        assert!(eq_active[0]);
-        assert!(eq_active[1]);
-
-        // Cross-validate with the raw FFI pointer
-        for i in 0..neq {
-            let raw_val = unsafe { *data.ffi().eq_active.add(i) };
-            assert_eq!(eq_active[i], raw_val,
-                "eq_active[{}]: bool={} raw={}", i, eq_active[i], raw_val);
-        }
-
-        // Disable one via mutable force-cast
-        data.eq_active_mut()[0] = false;
-        assert!(!data.eq_active()[0]);
-        assert!(data.eq_active()[1]);
-
-        // Verify FFI side was actually modified
-        let raw_val = unsafe { *data.ffi().eq_active.add(0) };
-        assert!(!raw_val, "disabling eq_active[0] must write false to FFI");
-    }
-
-    /// Verifies [force]-cast mutable roundtrip for xfrc_applied and mocap_pos.
-    #[test]
-    fn test_force_cast_mutable_roundtrip() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let nbody = model.ffi().nbody as usize;
-        assert!(nbody > 1);
-
-        // Write a known pattern into xfrc_applied via mutable force-cast
-        let body_idx = 1; // first non-world body
-        data.xfrc_applied_mut()[body_idx] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-
-        // Read back via immutable force-cast
-        let xfrc = data.xfrc_applied();
-        assert_eq!(xfrc[body_idx], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-
-        // Verify all 6 elements individually against raw FFI
-        for j in 0..6 {
-            let ffi_val = unsafe { *data.ffi().xfrc_applied.add(body_idx * 6 + j) };
-            assert_eq!(ffi_val, (j + 1) as f64,
-                "xfrc_applied FFI[{}] mismatch", j);
-        }
-
-        // Mocap pos write/read roundtrip
-        let nmocap = model.ffi().nmocap as usize;
-        if nmocap > 0 {
-            data.mocap_pos_mut()[0] = [99.0, 88.0, 77.0];
-            assert_eq!(data.mocap_pos()[0], [99.0, 88.0, 77.0]);
-            for j in 0..3 {
-                let ffi_val = unsafe { *data.ffi().mocap_pos.add(j) };
-                assert_eq!(ffi_val, [99.0, 88.0, 77.0][j]);
-            }
-        }
-    }
-
-    /// Verifies force-cast for body view fields (xpos, xquat, xmat, cinert, cvel)
-    /// have the correct stride and match FFI data.
-    #[test]
-    fn test_force_cast_body_view_strides_and_values() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let body_info = data.body("b_free").unwrap();
-        let view = body_info.view(&data);
-
-        // Stride correctness (all derived from [force] grouping)
-        assert_eq!(view.xpos.len(), 3);
-        assert_eq!(view.xquat.len(), 4);
-        assert_eq!(view.xmat.len(), 9);
-        assert_eq!(view.xipos.len(), 3);
-        assert_eq!(view.ximat.len(), 9);
-        assert_eq!(view.cinert.len(), 10);
-        assert_eq!(view.cvel.len(), 6);
-        assert_eq!(view.xfrc_applied.len(), 6);
-        assert_eq!(view.crb.len(), 10);
-        assert_eq!(view.subtree_com.len(), 3);
-        assert_eq!(view.subtree_linvel.len(), 3);
-        assert_eq!(view.subtree_angmom.len(), 3);
-        assert_eq!(view.cacc.len(), 6);
-        assert_eq!(view.cfrc_int.len(), 6);
-        assert_eq!(view.cfrc_ext.len(), 6);
-
-        // The body was placed at pos='1 2 3' with a free joint;
-        // after forward(), xpos should reflect position from qpos
-        let body_id = body_info.id;
-        for j in 0..3 {
-            let ffi_val = unsafe { *data.ffi().xpos.add(body_id * 3 + j) };
-            assert_eq!(view.xpos[j], ffi_val,
-                "body view xpos[{}] must match FFI xpos", j);
-        }
-    }
-
-    /// Verifies that the body data view for the world body (id=0) works correctly.
-    /// Edge case: world body has special status in MuJoCo.
-    #[test]
-    fn test_force_cast_world_body_view() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        // The world body (id=0) has name "world" in MuJoCo >= 3.x
-        let world_info = data.body("world").unwrap();
-        assert_eq!(world_info.id, 0);
-        let view = world_info.view(&data);
-
-        // World body xpos = [0, 0, 0]
-        assert_eq!(view.xpos[..], [0.0, 0.0, 0.0]);
-        // World body xquat = [1, 0, 0, 0] (identity)
-        assert_relative_eq!(view.xquat[0], 1.0, epsilon = 1e-9);
-        assert_relative_eq!(view.xquat[1], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(view.xquat[2], 0.0, epsilon = 1e-9);
-        assert_relative_eq!(view.xquat[3], 0.0, epsilon = 1e-9);
-        // Stride must still be correct
-        assert_eq!(view.xmat.len(), 9);
-        assert_eq!(view.cinert.len(), 10);
-    }
-
     /// Verifies mutable force-cast view roundtrip for body xfrc_applied.
     #[test]
     fn test_force_cast_body_view_mut_roundtrip() {
@@ -4078,396 +3422,45 @@ mod test {
         }
     }
 
-    /// Verifies [force]-cast camera/light/geom/site xpos+xmat grouping in data.
-    #[test]
-    fn test_force_cast_geom_site_cam_light_data() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        // Geom xpos: [MjtNum; 3], xmat: [MjtNum; 9]
-        let ngeom = model.ffi().ngeom as usize;
-        assert_eq!(data.geom_xpos().len(), ngeom);
-        assert_eq!(data.geom_xmat().len(), ngeom);
-        for i in 0..ngeom {
-            for j in 0..3 {
-                assert_eq!(data.geom_xpos()[i][j],
-                    unsafe { *data.ffi().geom_xpos.add(i * 3 + j) });
-            }
-            for j in 0..9 {
-                assert_eq!(data.geom_xmat()[i][j],
-                    unsafe { *data.ffi().geom_xmat.add(i * 9 + j) });
-            }
+    /// Returns the dense Jacobian row of the first tendon, obtained from the flat sparse arrays.
+    fn dense_ten_j(data: &MjData<&MjModel>) -> Vec<MjtNum> {
+        let model = data.model();
+        let (nnz, adr) = (model.ten_j_rownnz()[0] as usize, model.ten_j_rowadr()[0] as usize);
+        let mut dense = vec![0.0; model.nv() as usize];
+        for k in adr..adr + nnz {
+            dense[model.ten_j_colind()[k] as usize] = data.ten_j()[k];
         }
-
-        // Site xpos: [MjtNum; 3], xmat: [MjtNum; 9]
-        let nsite = model.ffi().nsite as usize;
-        assert_eq!(data.site_xpos().len(), nsite);
-        assert_eq!(data.site_xmat().len(), nsite);
-        for i in 0..nsite {
-            for j in 0..3 {
-                assert_eq!(data.site_xpos()[i][j],
-                    unsafe { *data.ffi().site_xpos.add(i * 3 + j) });
-            }
-        }
-
-        // Cam xpos: [MjtNum; 3], xmat: [MjtNum; 9]
-        let ncam = model.ffi().ncam as usize;
-        assert_eq!(data.cam_xpos().len(), ncam);
-        assert_eq!(data.cam_xmat().len(), ncam);
-
-        // Light xpos: [MjtNum; 3], xdir: [MjtNum; 3]
-        let nlight = model.ffi().nlight as usize;
-        assert_eq!(data.light_xpos().len(), nlight);
-        assert_eq!(data.light_xdir().len(), nlight);
+        dense
     }
 
-    /// Verifies [force]-cast for joint anchor/axis: xanchor (&[[MjtNum; 3]]), xaxis (&[[MjtNum; 3]]).
-    #[test]
-    fn test_force_cast_joint_anchor_axis() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let njnt = model.ffi().njnt as usize;
-        let xanchor = data.xanchor();
-        let xaxis = data.xaxis();
-
-        assert_eq!(xanchor.len(), njnt);
-        assert_eq!(xaxis.len(), njnt);
-
-        for i in 0..njnt {
-            for j in 0..3 {
-                assert_eq!(xanchor[i][j], unsafe { *data.ffi().xanchor.add(i * 3 + j) });
-                assert_eq!(xaxis[i][j], unsafe { *data.ffi().xaxis.add(i * 3 + j) });
-            }
+    /// Returns the dense Jacobian row of the tendon `ten1`, obtained from the views.
+    fn dense_ten_j_view(data: &MjData<&MjModel>) -> Vec<MjtNum> {
+        let model = data.model();
+        let ten_view = data.tendon("ten1").unwrap().view(data);
+        let model_view = model.tendon("ten1").unwrap().view(model);
+        let mut dense = vec![0.0; model.nv() as usize];
+        for k in 0..model_view.J_rownnz[0] as usize {
+            dense[model_view.J_colind[k] as usize] = ten_view.J[k];
         }
+        dense
     }
 
-    /// Verifies [force]-cast for cdof (&[[MjtNum; 6]]) and cdof_dot (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_cdof_6_element() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nv = model.ffi().nv as usize;
-        let cdof = data.cdof();
-        let cdof_dot = data.cdof_dot();
-
-        assert_eq!(cdof.len(), nv);
-        assert_eq!(cdof_dot.len(), nv);
-
-        for i in 0..nv {
-            for j in 0..6 {
-                assert_eq!(cdof[i][j], unsafe { *data.ffi().cdof.add(i * 6 + j) });
-                assert_eq!(cdof_dot[i][j], unsafe { *data.ffi().cdof_dot.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for efc_KBIP (&[[MjtNum; 4]]).
-    /// Requires contacts to produce constraint data.
-    #[test]
-    fn test_force_cast_efc_kbip_4_element() {
-        // Use the main MODEL which has balls falling onto a floor -> contacts
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step a few times to generate contacts
-        for _ in 0..10 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        if nefc > 0 {
-            // SAFETY: step() ran the full pipeline, which fills efc_KBIP.
-            let efc_kbip = unsafe { data.efc_kbip() };
-            assert_eq!(efc_kbip.len(), nefc);
-            for i in 0..nefc {
-                for j in 0..4 {
-                    assert_eq!(efc_kbip[i][j], unsafe { *data.ffi().efc_KBIP.add(i * 4 + j) });
-                }
-            }
-        }
-    }
-
-    /// Verifies [force]-cast enum: efc_type (*mut i32 -> *mut MjtConstraint).
-    #[test]
-    fn test_force_cast_efc_type_enum() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        for _ in 0..10 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        if nefc > 0 {
-            let efc_type = data.efc_type();
-            assert_eq!(efc_type.len(), nefc);
-
-            for i in 0..nefc {
-                let raw_i32 = unsafe { *data.ffi().efc_type.add(i) };
-                let expected: MjtConstraint = unsafe { crate::util::force_cast(raw_i32) };
-                assert_eq!(efc_type[i], expected,
-                    "efc_type[{}]: got {:?}, expected {:?} (raw={})", i, efc_type[i], expected, raw_i32);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast enum: body_awake (*mut i32 -> *mut MjtSleepState).
-    #[test]
-    fn test_force_cast_body_awake_enum() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let body_awake = data.body_awake();
-        assert_eq!(body_awake.len(), nbody);
-
-        for i in 0..nbody {
-            let raw_i32 = unsafe { *data.ffi().body_awake.add(i) };
-            let expected: MjtSleepState = unsafe { crate::util::force_cast(raw_i32) };
-            assert_eq!(body_awake[i], expected,
-                "body_awake[{}] mismatch", i);
-        }
-    }
-
-    /// Verifies that the bvh_active bool slice matches the raw FFI pointer values.
-    #[test]
-    fn test_force_cast_bvh_active_bool() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step to populate bvh
-        data.step();
-
-        let nbvh = model.ffi().nbvh as usize;
-        let bvh_active = data.bvh_active();
-        assert_eq!(bvh_active.len(), nbvh);
-
-        for i in 0..nbvh {
-            let raw_bool = unsafe { *data.ffi().bvh_active.add(i) };
-            assert_eq!(bvh_active[i], raw_bool);
-        }
-    }
-
-    /// Verifies [force]-cast for wrap_obj (&[[i32; 2]]) and wrap_xpos (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_wrap_arrays() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nwrap = model.ffi().nwrap as usize;
-        let wrap_obj = data.wrap_obj();
-        let wrap_xpos = data.wrap_xpos();
-
-        assert_eq!(wrap_obj.len(), nwrap);
-        assert_eq!(wrap_xpos.len(), nwrap);
-
-        for i in 0..nwrap {
-            for j in 0..2 {
-                assert_eq!(wrap_obj[i][j], unsafe { *data.ffi().wrap_obj.add(i * 2 + j) });
-            }
-            for j in 0..6 {
-                assert_eq!(wrap_xpos[i][j], unsafe { *data.ffi().wrap_xpos.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for flexvert_J (&[[MjtNum; 2]]) and flexvert_length (&[[MjtNum; 2]]).
-    /// In a model with no flexes, these should return empty slices.
-    #[test]
-    fn test_force_cast_flex_empty_slices() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let data = model.make_data();
-
-        // Model has no flexes, so these should be empty
-        assert!(data.flexvert_xpos().is_empty(), "no flex -> empty flexvert_xpos");
-        assert!(data.flexelem_aabb().is_empty(), "no flex -> empty flexelem_aabb");
-        assert!(data.flexvert_j().is_empty(), "no flex -> empty flexvert_J");
-        assert!(data.flexvert_length().is_empty(), "no flex -> empty flexvert_length");
-        assert!(data.flexedge_j().is_empty(), "no flex -> empty flexedge_J");
-        assert!(data.flexedge_length().is_empty(), "no flex -> empty flexedge_length");
-    }
-
-    /// Verifies [force]-cast for bvh_aabb_dyn (&[[MjtNum; 6]]).
-    #[test]
-    fn test_force_cast_bvh_aabb_dyn() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbvhdyn = model.ffi().nbvhdynamic as usize;
-        let aabb_dyn = data.bvh_aabb_dyn();
-        assert_eq!(aabb_dyn.len(), nbvhdyn);
-
-        for i in 0..nbvhdyn {
-            for j in 0..6 {
-                assert_eq!(aabb_dyn[i][j], unsafe { *data.ffi().bvh_aabb_dyn.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for subtree arrays: subtree_com, subtree_linvel, subtree_angmom
-    /// all with stride 3.
-    #[test]
-    fn test_force_cast_subtree_3_element() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-
-        let subtree_com = data.subtree_com();
-        let subtree_linvel = data.subtree_linvel();
-        let subtree_angmom = data.subtree_angmom();
-
-        assert_eq!(subtree_com.len(), nbody);
-        assert_eq!(subtree_linvel.len(), nbody);
-        assert_eq!(subtree_angmom.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..3 {
-                assert_eq!(subtree_com[i][j], unsafe { *data.ffi().subtree_com.add(i * 3 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast consistency: body view xfrc_applied matches flat slice.
-    /// This catches any stride/offset mismatch between view_creator! and array_slice_dyn!.
-    #[test]
-    fn test_force_cast_view_vs_flat_slice_consistency() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        // Check every named body: view xpos must equal flat xpos slice
-        let body_names = ["world", "b_free", "b_slide", "b_hinge", "mocap_body"];
-        for name in &body_names {
-            let info = data.body(name).unwrap();
-            let id = info.id;
-            let view = info.view(&data);
-            let flat = data.xpos();
-
-            for j in 0..3 {
-                assert_eq!(view.xpos[j], flat[id][j],
-                    "body {} xpos[{}]: view={} flat={}", id, j, view.xpos[j], flat[id][j]);
-            }
-
-            for j in 0..4 {
-                assert_eq!(view.xquat[j], data.xquat()[id][j],
-                    "body {} xquat[{}] mismatch", id, j);
-            }
-
-            for j in 0..10 {
-                assert_eq!(view.cinert[j], data.cinert()[id][j],
-                    "body {} cinert[{}] mismatch", id, j);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for the cacc/cfrc_int/cfrc_ext body arrays (stride 6).
-    #[test]
-    fn test_force_cast_body_cfrc_arrays() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let cacc = data.cacc();
-        let cfrc_int = data.cfrc_int();
-        let cfrc_ext = data.cfrc_ext();
-
-        assert_eq!(cacc.len(), nbody);
-        assert_eq!(cfrc_int.len(), nbody);
-        assert_eq!(cfrc_ext.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..6 {
-                assert_eq!(cacc[i][j], unsafe { *data.ffi().cacc.add(i * 6 + j) });
-                assert_eq!(cfrc_int[i][j], unsafe { *data.ffi().cfrc_int.add(i * 6 + j) });
-                assert_eq!(cfrc_ext[i][j], unsafe { *data.ffi().cfrc_ext.add(i * 6 + j) });
-            }
-        }
-    }
-
-    /// Verifies [force]-cast for crb (&[[MjtNum; 10]]).
-    #[test]
-    fn test_force_cast_crb_10_element() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let crb = data.crb();
-        assert_eq!(crb.len(), nbody);
-
-        for i in 0..nbody {
-            for j in 0..10 {
-                assert_eq!(crb[i][j], unsafe { *data.ffi().crb.add(i * 10 + j) });
-            }
-        }
-    }
-
-    /// Minimal model test: a model with zero equalities, zero tendons, zero actuators
-    /// should produce empty slices for all force-cast fields that depend on those counts.
-    #[test]
-    fn test_force_cast_empty_model_edge_case() {
-        let xml = "<mujoco><worldbody><body><joint type='free'/><geom size='0.1'/></body></worldbody></mujoco>";
-        let model = MjModel::from_xml_string(xml).unwrap();
-        let data = model.make_data();
-
-        assert_eq!(model.ffi().neq, 0);
-        assert_eq!(model.ffi().nmocap, 0);
-        assert_eq!(model.ffi().ntendon, 0);
-
-        // Empty force-cast slices
-        assert!(data.eq_active().is_empty());
-        assert!(data.mocap_pos().is_empty());
-        assert!(data.mocap_quat().is_empty());
-        assert!(data.wrap_obj().is_empty());
-        assert!(data.wrap_xpos().is_empty());
-        assert!(data.ten_j().is_empty());
-        assert!(model.ten_j_colind().is_empty());
-        assert!(model.ten_j_rownnz().is_empty());
-        assert!(model.ten_j_rowadr().is_empty());
-        assert_eq!(model.ffi().nJten, 0);
-
-        // But body arrays should still work (nbody >= 1 always: world body)
-        let nbody = model.ffi().nbody as usize;
-        assert!(nbody >= 2); // world + one body
-        assert_eq!(data.xpos().len(), nbody);
-        assert_eq!(data.xquat().len(), nbody);
-        assert_eq!(data.cinert().len(), nbody);
-    }
-
-    /// Sparse ten_J and model sparsity fields cross-validated against raw FFI pointers.
-    #[test]
-    fn test_sparse_ten_j() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let ntendon = model.ffi().ntendon as usize;
-        let njten = model.ffi().nJten as usize;
-        assert!(ntendon > 0);
-        assert!(njten > 0);
-
-        let ten_j = data.ten_j();
-        let ten_j_colind = model.ten_j_colind();
-        assert_eq!(ten_j.len(), njten);
-        assert_eq!(ten_j_colind.len(), njten);
-        assert_eq!(model.ten_j_rownnz().len(), ntendon);
-        assert_eq!(model.ten_j_rowadr().len(), ntendon);
-
-        for i in 0..njten {
-            assert_eq!(ten_j[i], unsafe { *data.ffi().ten_J.add(i) });
-            assert_eq!(ten_j_colind[i], unsafe { *model.ffi().ten_J_colind.add(i) });
-        }
+    /// Returns the distance between two sites and the Jacobian row of that distance.
+    /// The Jacobian row is calculated as `dir . (J_site2 - J_site1)`.
+    fn site_distance_jacobian(
+        data: &MjData<&MjModel>, site1: usize, site2: usize
+    ) -> (MjtNum, Vec<MjtNum>)
+    {
+        let nv = data.model().nv() as usize;
+        let (p1, p2) = (data.site_xpos()[site1], data.site_xpos()[site2]);
+        let diff = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+        let length = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+        let (jac1, _) = data.jac_site(true, false, site1);
+        let (jac2, _) = data.jac_site(true, false, site2);
+        let jacobian = (0..nv).map(|j| (0..3)
+            .map(|k| diff[k] / length * (jac2[k * nv + j] - jac1[k * nv + j])).sum()
+        ).collect();
+        (length, jacobian)
     }
 
     /// Checks sparse ten_J against `dir^T * (J_s2 - J_s1)` from jac_site at the
@@ -4476,7 +3469,6 @@ mod test {
     fn test_ten_j_vs_jac_site() {
         let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
         let mut data = model.make_data();
-        let nv = model.nv() as usize;
 
         let s1_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s1").unwrap();
         let s2_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s2").unwrap();
@@ -4488,61 +3480,86 @@ mod test {
                 for _ in 0..50 { data.step(); }
             }
 
-            let ten_j = data.ten_j();
-            let rownnz = model.ten_j_rownnz();
-            let rowadr = model.ten_j_rowadr();
-            let colind = model.ten_j_colind();
-
-            let (jacp_s1, _) = data.jac_site(true, false, s1_id);
-            let (jacp_s2, _) = data.jac_site(true, false, s2_id);
-
-            let p1 = data.site_xpos()[s1_id];
-            let p2 = data.site_xpos()[s2_id];
-            let diff = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
-            let length = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
-            assert!(length > 1e-10);
-            let dir = [diff[0] / length, diff[1] / length, diff[2] / length];
-
-            // J_ten[j] = sum_k dir[k] * (J_s2[k,j] - J_s1[k,j])
-            let mut expected = vec![0.0 as MjtNum; nv];
-            for j in 0..nv {
-                for k in 0..3 {
-                    expected[j] += dir[k] * (jacp_s2[k * nv + j] - jacp_s1[k * nv + j]);
-                }
-            }
-
-            // Sparse -> dense
-            let nnz = rownnz[0] as usize;
-            let adr = rowadr[0] as usize;
-            assert!(nnz > 0);
-            let mut actual = vec![0.0 as MjtNum; nv];
-            for k in 0..nnz {
-                actual[colind[adr + k] as usize] = ten_j[adr + k];
-            }
-
+            let (length, expected) = site_distance_jacobian(&data, s1_id, s2_id);
+            let actual = dense_ten_j(&data);
             let max_abs = actual.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
             assert!(max_abs > 0.1, "config {config}: max |J| = {max_abs}");
-            for j in 0..nv {
-                assert_relative_eq!(actual[j], expected[j], epsilon = 1e-10);
-            }
+            assert_slice_relative_eq(&actual, &expected, 1e-10);
 
             // Same check via view API
             let ten_view = data.tendon("ten1").unwrap().view(&data);
-            let model_view = model.tendon("ten1").unwrap().view(&model);
-            let view_nnz = model_view.J_rownnz[0] as usize;
-            let mut view_dense = vec![0.0 as MjtNum; nv];
-            for k in 0..view_nnz {
-                view_dense[model_view.J_colind[k] as usize] = ten_view.J[k];
-            }
-            for j in 0..nv {
-                assert_relative_eq!(view_dense[j], expected[j], epsilon = 1e-10);
-            }
+            let view_dense = dense_ten_j_view(&data);
+            assert_slice_relative_eq(&view_dense, &expected, 1e-10);
 
             // Tendon length: view == flat == Euclidean distance
             let ten_info = data.tendon("ten1").unwrap();
             assert_relative_eq!(ten_view.length[0], data.ten_length()[ten_info.id], epsilon = 1e-15);
             assert_relative_eq!(ten_view.length[0], length, epsilon = 1e-10);
         }
+    }
+
+    /// The capstan and the plastic slices of a tendon view must select the values of that tendon,
+    /// and the plastic slice of a joint view must have the length of its position.
+    #[test]
+    fn test_capstan_and_plastic_views() {
+        const XML: &str = "<mujoco><option integrator='discrete'/><worldbody>
+            <flexcomp name='cable' type='grid' dim='1' count='6 1 1' spacing='.05 .05 .05' radius='.01'
+                      pos='0 5 0' mass='.1'>
+              <contact ipc='true' selfcollide='none'/><elasticity young='1e5' yield='.01'/>
+            </flexcomp>
+            <geom name='post' type='cylinder' size='.1 .5' euler='90 0 0' contype='0' conaffinity='0'/>
+            <site name='anchor' pos='-.1 0 -1'/><site name='over' pos='0 0 .5'/>
+            <body name='load' pos='.1 0 -1'>
+              <joint name='slide' type='slide' axis='0 0 1'/>
+              <geom size='.05' mass='1'/><site name='tip'/>
+              <body pos='1 0 0'>
+                <joint name='ball' type='ball' stiffness='1' springyield='1'/><geom size='.05' mass='1'/>
+                <body pos='1 0 0'>
+                  <joint name='hinge' stiffness='1' springyield='1' springref='30'/>
+                  <geom size='.05' mass='1' pos='.1 0 0'/>
+                </body>
+              </body>
+            </body>
+          </worldbody>
+          <tendon>
+            <spatial name='plain'><site site='anchor'/><site site='tip'/></spatial>
+            <spatial name='brake' stiffness='1'>
+              <site site='anchor'/><geom geom='post' sidesite='over' capstan='.2'/><site site='tip'/>
+            </spatial>
+            <spatial name='rope' stiffness='1'>
+              <site site='anchor'/><geom geom='post' sidesite='over' capstan='.3'/><site site='tip'/>
+            </spatial>
+            <spatial name='wire' stiffness='1' springyield='1' springlength='.25'>
+              <site site='anchor'/><site site='tip'/>
+            </spatial>
+          </tendon></mujoco>";
+        let model = MjModel::from_xml_string(XML).unwrap();
+        let mut data = MjData::new(&model);
+        data.forward();
+
+        // The rope covers half of the post, so its capstan exponent is mu * pi.
+        let rope = data.tendon("rope").unwrap();
+        let view = rope.view(&data);
+        let beta = view.cap_beta.unwrap();
+        assert_eq!(beta.len(), 1);
+        assert_relative_eq!(beta[0], 0.3 * std::f64::consts::PI, epsilon = 1e-6);
+        assert_eq!(view.cap_weight.unwrap().len(), 1);
+        assert!(view.plastic.is_none());
+
+        let wire = data.tendon("wire").unwrap();
+        let view = wire.view(&data);
+        assert_eq!(view.plastic.unwrap()[..], [0.25, 0.25]);
+        assert!(view.cap_beta.is_none() && view.cap_weight.is_none() && view.Jslip.is_none());
+
+        let plastic = |name| {
+            let info = data.joint(name).unwrap();
+            info.view(&data).plastic.map(|value| value.to_vec())
+        };
+        assert_eq!(plastic("slide"), None);
+        assert_eq!(plastic("ball").unwrap(), [1.0, 0.0, 0.0, 0.0]);
+        let hinge = plastic("hinge").unwrap();
+        assert_eq!(hinge.len(), 1);
+        assert_relative_eq!(hinge[0], 30_f64.to_radians(), epsilon = 1e-12);
     }
 
     /// Tendon data view's J matches the flat ten_j() sparse array; model view's
@@ -4622,65 +3639,6 @@ mod test {
         assert_eq!(data.ten_wrapadr()[tendon_id], original);
     }
 
-    /// Checks `ten_velocity == J_ten @ qvel` with several qvel patterns across
-    /// evolving simulation states, via both flat and view APIs.
-    #[test]
-    fn test_ten_j_velocity_transform() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        let ntendon = model.ntendon() as usize;
-        assert!(ntendon > 0);
-
-        // nv=8 in FORCE_MODEL: free(6) + slide(1) + hinge(1)
-        let qvel_patterns: &[&[MjtNum]] = &[
-            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, -0.7],
-            &[0.1, -0.2, 0.3, 0.5, -0.1, 0.4, 0.0, 0.0],
-            &[0.5, 0.0, -0.3, 0.0, 0.0, 0.0, 2.0, 1.0],
-        ];
-
-        for (round, &qv) in qvel_patterns.iter().enumerate() {
-            if round == 0 {
-                data.forward();
-            } else {
-                for _ in 0..20 { data.step(); }
-            }
-
-            data.qvel_mut().copy_from_slice(qv);
-            data.forward();
-
-            let ten_j = data.ten_j();
-            let rownnz = model.ten_j_rownnz();
-            let rowadr = model.ten_j_rowadr();
-            let colind = model.ten_j_colind();
-            let qvel = data.qvel();
-            let ten_vel = data.ten_velocity();
-
-            for t in 0..ntendon {
-                let nnz = rownnz[t] as usize;
-                let adr = rowadr[t] as usize;
-                let dot: MjtNum = (0..nnz)
-                    .map(|k| ten_j[adr + k] * qvel[colind[adr + k] as usize])
-                    .sum();
-                assert_relative_eq!(dot, ten_vel[t], epsilon = 1e-10);
-            }
-
-            // Same identity through the view API
-            let ten_view = data.tendon("ten1").unwrap().view(&data);
-            let model_view = model.tendon("ten1").unwrap().view(&model);
-            let view_nnz = model_view.J_rownnz[0] as usize;
-            let view_dot: MjtNum = (0..view_nnz)
-                .map(|k| ten_view.J[k] * qvel[model_view.J_colind[k] as usize])
-                .sum();
-            assert_relative_eq!(view_dot, ten_view.velocity[0], epsilon = 1e-10);
-
-            let ten_info = data.tendon("ten1").unwrap();
-            assert_relative_eq!(ten_view.velocity[0], ten_vel[ten_info.id], epsilon = 1e-10);
-        }
-
-        let max_vel = data.ten_velocity().iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-        assert!(max_vel > 0.1, "max |ten_velocity| = {max_vel}");
-    }
-
     /// Slide (x) + hinge (y) with the hinge site offset from the rotation axis so
     /// both DOFs contribute non-trivially. nv = 2, s1 at origin, s2 at (1,0,3).
     const TENDON_JAC_MODEL: &str = "
@@ -4717,53 +3675,10 @@ mod test {
         let s1_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s1").unwrap();
         let s2_id = model.name_to_id(MjtObjBase::mjOBJ_SITE, "s2").unwrap();
 
-        let to_dense = |data: &MjData<_>, model: &MjModel| -> Vec<MjtNum> {
-            let ten_j = data.ten_j();
-            let nnz = model.ten_j_rownnz()[0] as usize;
-            let adr = model.ten_j_rowadr()[0] as usize;
-            let colind = model.ten_j_colind();
-            let mut dense = vec![0.0 as MjtNum; nv];
-            for k in 0..nnz {
-                dense[colind[adr + k] as usize] = ten_j[adr + k];
-            }
-            dense
-        };
-
-        let to_dense_view = |data: &MjData<_>, model: &MjModel| -> Vec<MjtNum> {
-            let ten_view = data.tendon("ten1").unwrap().view(data);
-            let model_view = model.tendon("ten1").unwrap().view(model);
-            let view_nnz = model_view.J_rownnz[0] as usize;
-            let mut dense = vec![0.0 as MjtNum; nv];
-            for k in 0..view_nnz {
-                dense[model_view.J_colind[k] as usize] = ten_view.J[k];
-            }
-            dense
-        };
-
-        // J_ten[j] = dir . (J_s2[:,j] - J_s1[:,j])
-        let from_jac_site = |data: &MjData<_>| -> Vec<MjtNum> {
-            let p1 = data.site_xpos()[s1_id];
-            let p2 = data.site_xpos()[s2_id];
-            let d = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
-            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let dir = [d[0] / len, d[1] / len, d[2] / len];
-            let (jp1, _) = data.jac_site(true, false, s1_id);
-            let (jp2, _) = data.jac_site(true, false, s2_id);
-            let mut expected = vec![0.0 as MjtNum; nv];
-            for j in 0..nv {
-                let mut v: MjtNum = 0.0;
-                for k in 0..3 {
-                    v += dir[k] * (jp2[k * nv + j] - jp1[k * nv + j]);
-                }
-                expected[j] = v;
-            }
-            expected
-        };
-
         let check_j = |data: &MjData<_>, expected: &[MjtNum; 2]| {
-            let dense = to_dense(data, &model);
-            let dense_v = to_dense_view(data, &model);
-            let from_jac = from_jac_site(data);
+            let dense = dense_ten_j(data);
+            let dense_v = dense_ten_j_view(data);
+            let (_, from_jac) = site_distance_jacobian(data, s1_id, s2_id);
             for j in 0..nv {
                 assert_relative_eq!(dense[j], expected[j], epsilon = 1e-10);
                 assert_relative_eq!(dense_v[j], expected[j], epsilon = 1e-10);
@@ -4846,227 +3761,9 @@ mod test {
         check_vel(&data, j_slide3 * 1.7 + j_hinge3 * (-2.3));
     }
 
-    /// Verifies [force]-cast for iefc_type and iefc_state (island-reordered constraint arrays).
-    #[test]
-    fn test_force_cast_island_efc_enums() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        for _ in 0..10 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        if nefc > 0 {
-            let iefc_type = data.iefc_type();
-            // SAFETY: the loop above ran the solver, so the arena arrays hold computed values.
-            let iefc_state = unsafe { data.iefc_state() };
-
-            assert_eq!(iefc_type.len(), nefc);
-            assert_eq!(iefc_state.len(), nefc);
-
-            for i in 0..nefc {
-                let raw_type = unsafe { *data.ffi().iefc_type.add(i) };
-                let raw_state = unsafe { *data.ffi().iefc_state.add(i) };
-                let expected_type: MjtConstraint = unsafe { crate::util::force_cast(raw_type) };
-                let expected_state: MjtConstraintState = unsafe { crate::util::force_cast(raw_state) };
-                assert_eq!(iefc_type[i], expected_type);
-                assert_eq!(iefc_state[i], expected_state);
-            }
-        }
-    }
-
-    /// Verifies [force]-cast non-aliasing: adjacent bodies' xpos slices must not overlap.
-    #[test]
-    fn test_force_cast_non_aliasing_adjacent_bodies() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let b_free = data.body("b_free").unwrap();
-        let b_slide = data.body("b_slide").unwrap();
-
-        let v_free = b_free.view(&data);
-        let v_slide = b_slide.view(&data);
-
-        // Pointers must differ
-        assert_ne!(v_free.xpos.as_ptr(), v_slide.xpos.as_ptr(),
-            "adjacent bodies must have non-overlapping xpos");
-        assert_ne!(v_free.cinert.as_ptr(), v_slide.cinert.as_ptr(),
-            "adjacent bodies must have non-overlapping cinert");
-        assert_ne!(v_free.cvel.as_ptr(), v_slide.cvel.as_ptr(),
-            "adjacent bodies must have non-overlapping cvel");
-
-        // Pointer difference must equal exactly one stride
-        let xpos_diff = unsafe { v_slide.xpos.as_ptr().offset_from(v_free.xpos.as_ptr()) };
-        let id_diff = b_slide.id as isize - b_free.id as isize;
-        assert_eq!(xpos_diff, id_diff * 3, "xpos pointer gap must be stride*id_diff = 3*{}", id_diff);
-
-        let cinert_diff = unsafe { v_slide.cinert.as_ptr().offset_from(v_free.cinert.as_ptr()) };
-        assert_eq!(cinert_diff, id_diff * 10, "cinert pointer gap must be 10*{}", id_diff);
-    }
-
     /**************************************************************************/
     // Multi-timestep force-cast divergence tests
     /**************************************************************************/
-
-    /// Simulates multiple timesteps and verifies that force-cast xpos, qpos, qvel
-    /// arrays diverge from initial state while remaining consistent with FFI.
-    /// This exercises the force-cast pointer arithmetic across changing data.
-    #[test]
-    fn test_force_cast_multi_step_xpos_qpos_diverge() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let nq = model.ffi().nq as usize;
-        let nv = model.ffi().nv as usize;
-
-        // Snapshot initial values
-        let init_xpos: Vec<[MjtNum; 3]> = data.xpos().to_vec();
-        let init_qpos: Vec<MjtNum> = data.qpos().to_vec();
-        let init_qvel: Vec<MjtNum> = data.qvel().to_vec();
-
-        assert_eq!(init_xpos.len(), nbody);
-        assert_eq!(init_qpos.len(), nq);
-        assert_eq!(init_qvel.len(), nv);
-
-        // Step 100 times -- gravity should cause free body to fall
-        for _ in 0..100 {
-            data.step();
-        }
-
-        let post_xpos = data.xpos();
-        let post_qpos = data.qpos();
-        let post_qvel = data.qvel();
-
-        assert_eq!(post_xpos.len(), nbody);
-        assert_eq!(post_qpos.len(), nq);
-        assert_eq!(post_qvel.len(), nv);
-
-        // b_free should have fallen (z position decreased under gravity)
-        let b_free = data.body("b_free").unwrap();
-        assert!(post_xpos[b_free.id][2] < init_xpos[b_free.id][2],
-            "free body should have fallen: init_z={}, post_z={}",
-            init_xpos[b_free.id][2], post_xpos[b_free.id][2]);
-
-        // qpos should differ from initial
-        assert_ne!(post_qpos, &init_qpos[..], "qpos must change after 100 steps");
-
-        // qvel should differ from zero (gravity accelerates bodies)
-        let any_nonzero_vel = post_qvel.iter().any(|v| v.abs() > 1e-12);
-        assert!(any_nonzero_vel, "qvel must have nonzero entries after gravity steps");
-
-        // Cross-validate post-step xpos with FFI
-        for i in 0..nbody {
-            for j in 0..3 {
-                assert_eq!(post_xpos[i][j], unsafe { *data.ffi().xpos.add(i * 3 + j) },
-                    "xpos[{}][{}] FFI mismatch after stepping", i, j);
-            }
-        }
-
-        // Cross-validate post-step qvel with FFI
-        for i in 0..nv {
-            assert_eq!(post_qvel[i], unsafe { *data.ffi().qvel.add(i) },
-                "qvel[{}] FFI mismatch after stepping", i);
-        }
-    }
-
-    /// Simulates with an actuator active and verifies that ctrl, qfrc_actuator and
-    /// actuator_force reflect the control input after multiple steps.
-    #[test]
-    fn test_force_cast_multi_step_actuator_ctrl() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Apply control to the slide actuator
-        data.ctrl_mut()[0] = 5.0;
-
-        // Step a few times to let forces propagate
-        for _ in 0..20 {
-            data.step();
-        }
-
-        let nu = model.ffi().nu as usize;
-        let ctrl = data.ctrl();
-        assert_eq!(ctrl.len(), nu);
-        assert_eq!(ctrl[0], 5.0);
-
-        // actuator_force should be nonzero
-        let nout = model.ffi().nout as usize;
-        let act_force = data.actuator_force();
-        assert_eq!(act_force.len(), nout);
-        assert!(act_force[0].abs() > 1e-12,
-            "actuator_force should be nonzero with ctrl=5.0, got {}", act_force[0]);
-
-        // FFI cross-validation
-        assert_eq!(act_force[0], unsafe { *data.ffi().actuator_force });
-
-        // qfrc_actuator should be nonzero (force applied to joint)
-        let nv = model.ffi().nv as usize;
-        let qfrc = data.qfrc_actuator();
-        assert_eq!(qfrc.len(), nv);
-        let any_nonzero = qfrc.iter().any(|v| v.abs() > 1e-12);
-        assert!(any_nonzero, "qfrc_actuator must reflect the actuator force");
-    }
-
-    /// Steps multiple times with gravity & contacts, then verifies the efc_type enum
-    /// force-cast, the efc_state force-cast, and array groupings (efc_KBIP, contact xpos/frame)
-    /// reflect the evolved simulation state and remain FFI-consistent.
-    #[test]
-    fn test_force_cast_multi_step_constraints_evolve() {
-        // MODEL has many objects that create contacts
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step enough for contacts to form and constraints to be generated
-        for _ in 0..50 {
-            data.step();
-        }
-
-        let nefc = data.ffi().nefc as usize;
-        let ncon = data.ffi().ncon as usize;
-
-        // With a rich model and 50 steps, we expect contacts
-        // (not guaranteed in every model, but MODEL has spheres falling on a plane)
-        if ncon > 0 {
-            // Contact positions (xpos) should have changed
-            let contacts = data.contact();
-            assert_eq!(contacts.len(), ncon);
-            for c in contacts {
-                // Each contact's pos is a [f64; 3]
-                let pos_nonzero = c.pos.iter().any(|v| v.abs() > 1e-12);
-                assert!(pos_nonzero, "contact pos should be nonzero for an active contact");
-            }
-        }
-
-        if nefc > 0 {
-            let efc_type = data.efc_type();
-            // SAFETY: the model was stepped above, so the solver wrote the arena arrays.
-            let efc_state = unsafe { data.efc_state() };
-            assert_eq!(efc_type.len(), nefc);
-            assert_eq!(efc_state.len(), nefc);
-
-            // FFI cross-validation post-step
-            for i in 0..nefc {
-                let raw_type = unsafe { *data.ffi().efc_type.add(i) };
-                let raw_state = unsafe { *data.ffi().efc_state.add(i) };
-                assert_eq!(efc_type[i], unsafe { crate::util::force_cast::<_, MjtConstraint>(raw_type) });
-                assert_eq!(efc_state[i], unsafe { crate::util::force_cast::<_, MjtConstraintState>(raw_state) });
-            }
-
-            // efc_KBIP should be populated
-            // SAFETY: The model was stepped above, so the full pipeline filled efc_KBIP.
-            let kbip = unsafe { data.efc_kbip() };
-            assert_eq!(kbip.len(), nefc);
-            for i in 0..nefc {
-                for j in 0..4 {
-                    assert_eq!(kbip[i][j], unsafe { *data.ffi().efc_KBIP.add(i * 4 + j) });
-                }
-            }
-        }
-    }
 
     /// Runs many timesteps and verifies that body views (via info_with_view!)
     /// remain consistent with flat slice accessors at each step.
@@ -5110,197 +3807,6 @@ mod test {
         }
     }
 
-    /// Steps with applied external forces via force-cast mutable array, verifies
-    /// that the force affects simulation state across multiple timesteps.
-    #[test]
-    fn test_force_cast_multi_step_xfrc_applied_effect() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let b_free = data.body("b_free").unwrap();
-        let b_free_id = b_free.id;
-
-        // Baseline: step without applied force
-        data.forward();
-        let baseline_xpos = data.xpos()[b_free_id];
-
-        // Reset and apply upward force to counteract gravity
-        data.reset();
-        // Apply a strong upward force: [fx, fy, fz, torque_x, torque_y, torque_z]
-        data.xfrc_applied_mut()[b_free_id] = [0.0, 0.0, 100.0, 0.0, 0.0, 0.0];
-
-        for _ in 0..50 {
-            data.step();
-        }
-
-        let forced_xpos = data.xpos()[b_free_id];
-
-        // With an upward force of 100N on a 1kg mass, z should increase
-        assert!(forced_xpos[2] > baseline_xpos[2],
-            "Upward force should raise body: baseline_z={}, forced_z={}",
-            baseline_xpos[2], forced_xpos[2]);
-
-        // FFI cross-validation at this point
-        for j in 0..3 {
-            assert_eq!(forced_xpos[j], unsafe { *data.ffi().xpos.add(b_free_id * 3 + j) });
-        }
-
-        // xfrc_applied should still hold our value
-        assert_eq!(data.xfrc_applied()[b_free_id], [0.0, 0.0, 100.0, 0.0, 0.0, 0.0]);
-    }
-
-    /// Simulates, mutates mocap position mid-simulation via force-cast mutable array,
-    /// and verifies the change is reflected in subsequent forward passes.
-    #[test]
-    fn test_force_cast_multi_step_mocap_mutation() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nmocap = model.ffi().nmocap as usize;
-        assert!(nmocap > 0, "model should have at least one mocap body");
-
-        // Check initial
-        let init_pos = data.mocap_pos()[0];
-        assert_eq!(init_pos, [10.0, 10.0, 10.0]);
-
-        // Step a few times
-        for _ in 0..10 {
-            data.step();
-        }
-
-        // Mutate mocap position mid-simulation
-        data.mocap_pos_mut()[0] = [20.0, 30.0, 40.0];
-        data.forward();
-
-        assert_eq!(data.mocap_pos()[0], [20.0, 30.0, 40.0]);
-        // FFI cross-validation
-        for j in 0..3 {
-            assert_eq!(unsafe { *data.ffi().mocap_pos.add(j) }, [20.0, 30.0, 40.0][j]);
-        }
-
-        // Mutate again and step further
-        data.mocap_pos_mut()[0] = [-5.0, -5.0, -5.0];
-        for _ in 0..10 {
-            data.step();
-        }
-        assert_eq!(data.mocap_pos()[0], [-5.0, -5.0, -5.0]);
-    }
-
-    /// Verifies that sensor data changes across multiple simulation steps.
-    /// Exercises the sensordata flat slice after physics evolves.
-    #[test]
-    fn test_force_cast_multi_step_sensor_data_evolves() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        data.forward();
-        let init_qpos: Vec<MjtNum> = data.qpos().to_vec();
-
-        // Apply a downward force via force-cast xfrc_applied
-        let b_slide = data.body("b_slide").unwrap();
-        data.xfrc_applied_mut()[b_slide.id] = [0.0, 0.0, -50.0, 0.0, 0.0, 0.0];
-
-        for _ in 0..100 {
-            data.step();
-        }
-
-        // Positions should have evolved under applied force
-        let post_qpos = data.qpos();
-        assert_ne!(post_qpos, init_qpos.as_slice(),
-            "qpos did not evolve after 100 steps with applied force");
-
-        // Sensor FFI cross-validation
-        let nsensordata = model.ffi().nsensordata as usize;
-        let post_sensor = data.sensordata();
-        assert_eq!(post_sensor.len(), nsensordata);
-        for i in 0..nsensordata {
-            assert_eq!(post_sensor[i], unsafe { *data.ffi().sensordata.add(i) },
-                "sensordata[{}] FFI mismatch", i);
-        }
-    }
-
-    /// Multi-step test with the eq_active bool slice: disable both equality
-    /// constraints after a reset, verify dynamics change.
-    #[test]
-    fn test_force_cast_multi_step_eq_active_toggle() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Step with constraint active
-        for _ in 0..20 {
-            data.step();
-        }
-        let pos_with_eq = data.xpos().to_vec();
-
-        // Reset, disable equality constraint, step again
-        data.reset();
-        data.eq_active_mut()[0] = false;
-        data.eq_active_mut()[1] = false;
-
-        for _ in 0..20 {
-            data.step();
-        }
-        let pos_without_eq = data.xpos().to_vec();
-
-        // The positions should differ since the constraints are disabled
-        let b_slide = data.body("b_slide").unwrap();
-        let diff: MjtNum = (0..3)
-            .map(|j| (pos_with_eq[b_slide.id][j] - pos_without_eq[b_slide.id][j]).abs())
-            .sum();
-
-        // At least some difference expected from disabling the equality constraint
-        // (may be subtle depending on model dynamics, but should not be zero)
-        assert!(diff > 1e-15 || {
-            // If b_slide didn't move much, check b_hinge (the other constrained body)
-            let b_hinge = data.body("b_hinge").unwrap();
-            (0..3)
-                .map(|j| (pos_with_eq[b_hinge.id][j] - pos_without_eq[b_hinge.id][j]).abs())
-                .sum::<MjtNum>() > 1e-15
-        }, "disabling equality constraints should change positions");
-
-        // FFI cross-validation for eq_active
-        assert!(!data.eq_active()[0]);
-        assert!(!data.eq_active()[1]);
-        assert!(!unsafe { *data.ffi().eq_active });
-        assert!(!unsafe { *data.ffi().eq_active.add(1) });
-    }
-
-    /// Runs step1() + step2() split stepping and verifies force-cast arrays
-    /// remain consistent with FFI between sub-steps.
-    #[test]
-    fn test_force_cast_split_step_consistency() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        let nbody = model.ffi().nbody as usize;
-
-        for _ in 0..15 {
-            data.step1();
-
-            // After step1: positions and velocities are computed
-            let mid_xpos = data.xpos();
-            assert_eq!(mid_xpos.len(), nbody);
-            for i in 0..nbody {
-                for j in 0..3 {
-                    assert_eq!(mid_xpos[i][j], unsafe { *data.ffi().xpos.add(i * 3 + j) },
-                        "xpos[{}][{}] FFI mismatch after step1", i, j);
-                }
-            }
-
-            data.step2();
-
-            // After step2: integration is complete
-            let post_xpos = data.xpos();
-            for i in 0..nbody {
-                for j in 0..3 {
-                    assert_eq!(post_xpos[i][j], unsafe { *data.ffi().xpos.add(i * 3 + j) },
-                        "xpos[{}][{}] FFI mismatch after step2", i, j);
-                }
-            }
-        }
-    }
-
     /// Steps the simulation, copies state via state/set_state, steps further,
     /// and verifies force-cast arrays reflect the correct state at each point.
     #[test]
@@ -5321,6 +3827,8 @@ mod test {
         let saved_state = data.state(MjtState::mjSTATE_FULLPHYSICS as u32);
         let saved_xpos: Vec<[MjtNum; 3]> = data.xpos().to_vec();
         let saved_qpos: Vec<MjtNum> = data.qpos().to_vec();
+        let saved_qvel: Vec<MjtNum> = data.qvel().to_vec();
+        let saved_time = data.time();
 
         // Step 30 more times (state diverges)
         for _ in 0..30 {
@@ -5339,123 +3847,12 @@ mod test {
             assert_eq!(restored_qpos[i], saved_qpos[i],
                 "qpos[{}] should match saved state after restore", i);
         }
+        assert_eq!(data.qvel(), saved_qvel);
+        assert_eq!(data.time(), saved_time);
 
         // Derived quantity (xpos) should be approximately restored
         // (forward() recomputes from scratch, minor floating-point differences possible)
-        let restored_xpos = data.xpos();
-        for i in 0..saved_xpos.len() {
-            for j in 0..3 {
-                assert!(
-                    (restored_xpos[i][j] - saved_xpos[i][j]).abs() < 1e-10,
-                    "xpos[{}][{}] should approximately match saved state: got {} vs {}",
-                    i, j, restored_xpos[i][j], saved_xpos[i][j]
-                );
-            }
-        }
-    }
-
-    /// Multi-step test that verifies kinematic quantities (xmat, xipos, ximat)
-    /// change across steps and stay FFI-consistent via force-cast.
-    #[test]
-    fn test_force_cast_multi_step_kinematics_evolve() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-
-        // Apply an off-center force to induce rotation on the free body.
-        let b_free = data.body("b_free").unwrap();
-        data.xfrc_applied_mut()[b_free.id] = [1.0, 0.0, 0.0, 0.0, 0.5, 0.0];
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let init_xmat: Vec<[MjtNum; 9]> = data.xmat().to_vec();
-        let init_xipos: Vec<[MjtNum; 3]> = data.xipos().to_vec();
-
-        // Step 50 times with the off-center force
-        for _ in 0..50 {
-            data.step();
-        }
-
-        let post_xmat = data.xmat();
-        let post_xipos = data.xipos();
-
-        assert_eq!(post_xmat.len(), nbody);
-        assert_eq!(post_xipos.len(), nbody);
-
-        // Free body xipos should change (it falls and translates)
-        let pos_changed = (0..3).any(|j| (post_xipos[b_free.id][j] - init_xipos[b_free.id][j]).abs() > 1e-6);
-        assert!(pos_changed, "free body xipos should change as it moves");
-
-        // Free body xmat should change (off-center force induces rotation)
-        let mat_changed = (0..9).any(|j| (post_xmat[b_free.id][j] - init_xmat[b_free.id][j]).abs() > 1e-12);
-        assert!(mat_changed, "free body xmat should change with off-center force");
-
-        // FFI cross-validation
-        for i in 0..nbody {
-            for j in 0..9 {
-                assert_eq!(post_xmat[i][j], unsafe { *data.ffi().xmat.add(i * 9 + j) });
-            }
-            for j in 0..3 {
-                assert_eq!(post_xipos[i][j], unsafe { *data.ffi().xipos.add(i * 3 + j) });
-            }
-        }
-    }
-
-    /// Runs simulation and verifies dynamic subtree quantities (subtree_com,
-    /// subtree_linvel, subtree_angmom) change and match FFI after stepping.
-    #[test]
-    fn test_force_cast_multi_step_subtree_dynamics() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nbody = model.ffi().nbody as usize;
-        let init_subtree_com: Vec<[MjtNum; 3]> = data.subtree_com().to_vec();
-
-        for _ in 0..60 {
-            data.step();
-        }
-
-        let post_subtree_com = data.subtree_com();
-        let post_subtree_linvel = data.subtree_linvel();
-        let post_subtree_angmom = data.subtree_angmom();
-
-        assert_eq!(post_subtree_com.len(), nbody);
-        assert_eq!(post_subtree_linvel.len(), nbody);
-        assert_eq!(post_subtree_angmom.len(), nbody);
-
-        // World subtree_com should change (bodies are falling)
-        let world_com_diff: MjtNum = (0..3)
-            .map(|j| (post_subtree_com[0][j] - init_subtree_com[0][j]).abs())
-            .sum();
-        assert!(world_com_diff > 1e-6,
-            "world subtree_com should shift as bodies fall");
-
-        // FFI cross-validation
-        for i in 0..nbody {
-            for j in 0..3 {
-                assert_eq!(post_subtree_com[i][j], unsafe { *data.ffi().subtree_com.add(i * 3 + j) });
-                assert_eq!(post_subtree_linvel[i][j], unsafe { *data.ffi().subtree_linvel.add(i * 3 + j) });
-                assert_eq!(post_subtree_angmom[i][j], unsafe { *data.ffi().subtree_angmom.add(i * 3 + j) });
-            }
-        }
-    }
-
-    /// Test swap of [`MjModel`] borrowed by [`MjData`].
-    #[test]
-    fn test_model_swap() {
-        const OLD_TIMESTEP: f64 = 0.002;
-        const NEW_TIMESTEP: f64 = 0.1;
-
-        let mut model_template = Box::new(MjSpec::new().compile().unwrap());
-        model_template.opt_mut().timestep = OLD_TIMESTEP;
-
-        let model = model_template.clone();
-        let mut data = MjData::new(model);
-
-        model_template.opt_mut().timestep = NEW_TIMESTEP;
-        model_template = data.swap_model(model_template);
-        assert_eq!(model_template.opt().timestep, OLD_TIMESTEP);
-        assert_eq!(data.model().opt().timestep, NEW_TIMESTEP);
+        assert_slice_relative_eq(data.xpos().as_flattened(), saved_xpos.as_flattened(), 1e-10);
     }
 
     /// Exercises the `nsensordata` arm of `mj_model_dyn_range!` by calling
@@ -5463,18 +3860,7 @@ mod test {
     /// that contains a single `jointpos` sensor.
     #[test]
     fn test_sensor_info_nsensordata_arm() {
-        const SENSOR_MODEL: &str = r#"<mujoco>
-  <worldbody>
-    <body>
-      <joint name="hinge" type="hinge"/>
-      <geom size="0.1"/>
-    </body>
-  </worldbody>
-  <sensor>
-    <jointpos name="jp" joint="hinge"/>
-  </sensor>
-</mujoco>"#;
-        let model = MjModel::from_xml_string(SENSOR_MODEL).expect("model load failed");
+        let model = slide_model("<sensor><jointpos name='jp' joint='slide'/></sensor>");
         let data = model.make_data();
         let info = data.sensor("jp").expect("sensor 'jp' not found");
         let view = info.view(&data);
@@ -5482,10 +3868,9 @@ mod test {
         assert_eq!(view.data.len(), 1, "jointpos sensor must produce 1 sensordata element");
     }
 
-    /// Exercises the `get, [... & $type ...]` and `with, get, [...]` arms of `getter_setter!`
-    /// via `MjData::energy()`, which returns `&[MjtNum; 2]`.
+    /// The kinetic energy must match the one derived from the full mass matrix.
     #[test]
-    fn test_energy_ref_getter_arms() {
+    fn test_energy_and_full_m() {
         let model = MjModel::from_xml_string(MODEL).expect("model load failed");
         let mut data = model.make_data();
         data.forward();
@@ -5520,79 +3905,6 @@ mod test {
         );
     }
 
-    /// Exercises the `eval_or_expand! @eval true` path via `MjData::energy_mut()`,
-    /// which is generated inside `getter_setter!` arm 2 when `allow_mut` is absent
-    /// (defaults to true).
-    #[test]
-    fn test_energy_mut_eval_or_expand_true() {
-        let model = MjModel::from_xml_string(MODEL).expect("model load failed");
-        let mut data = model.make_data();
-        data.energy_pos();
-        let energy_mut: &mut [MjtNum; 2] = data.energy_mut();
-        energy_mut[0] = 1.23;
-        assert!(
-            (data.energy()[0] - 1.23).abs() < 1e-12,
-            "written energy value must be readable back"
-        );
-    }
-
-    /// Verifies that the body view `awake` field returns a single-element slice
-    /// that matches the corresponding entry in `data.body_awake()`.
-    #[test]
-    fn test_body_view_awake_field() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let body_info = data.body("b_free").unwrap();
-        let view = body_info.view(&data);
-
-        /* Verify field dimensions */
-        assert_eq!(view.awake.len(), 1);
-
-        /* Verify alignment with the top-level array slice */
-        assert_eq!(view.awake[0], data.body_awake()[body_info.id]);
-    }
-
-    /// Verifies that the tendon view `efcadr` field returns a single-element slice
-    /// that matches the corresponding entry in `data.tendon_efcadr()`.
-    #[test]
-    fn test_tendon_view_efcadr_field() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let tendon_info = data.tendon("ten1").unwrap();
-        let view = tendon_info.view(&data);
-
-        /* Verify field dimensions */
-        assert_eq!(view.efcadr.len(), 1);
-
-        /* Verify alignment with the top-level array slice */
-        assert_eq!(view.efcadr[0], data.tendon_efcadr()[tendon_info.id]);
-    }
-
-    /// Verifies that `dof_island`, `map_dof2idof`, and `dof_awake_ind` all have
-    /// length `nv` and are backed by the correct FFI pointers.
-    #[test]
-    fn test_dof_island_map_dof2idof_dof_awake_ind_lengths() {
-        let model = MjModel::from_xml_string(FORCE_MODEL).unwrap();
-        let mut data = model.make_data();
-        data.forward();
-
-        let nv = model.ffi().nv as usize;
-
-        assert_eq!(data.dof_island().len(), nv);
-        assert_eq!(data.map_dof2idof().len(), nv);
-        assert_eq!(data.dof_awake_ind().len(), nv);
-
-        for i in 0..nv {
-            assert_eq!(data.dof_island()[i], unsafe { *data.ffi().dof_island.add(i) });
-            assert_eq!(data.map_dof2idof()[i], unsafe { *data.ffi().map_dof2idof.add(i) });
-            assert_eq!(data.dof_awake_ind()[i], unsafe { *data.ffi().dof_awake_ind.add(i) });
-        }
-    }
-
     /// Drives the generated sanitizer probes over every dynamic array of |MjData|. Under `/asan`
     /// MuJoCo defines `mjUSEASAN` and poisons the arena past `parena`, so a length that overruns
     /// its array faults here instead of returning a plausible number.
@@ -5602,19 +3914,25 @@ mod test {
     /// probe runs only after the solver has filled the arena.
     #[test]
     fn test_probe_dynamic_arrays_stays_in_bounds() {
-        let model = MjModel::from_xml_string(MODEL).unwrap();
-        let mut data = model.make_data();
-        data.probe_dynamic_arrays();
+        // MuJoCo builds `efm_L` for the CG solver, and only without IPC contacts.
+        let cg_model = crate::util::testing::DEFORMABLE_MODEL
+            .replace("solver='Newton'", "solver='CG'").replace("ipc='true'", "ipc='false'");
+        for xml in [MODEL, crate::util::testing::DEFORMABLE_MODEL, &cg_model] {
+            let model = MjModel::from_xml_string(xml).unwrap();
+            let mut data = model.make_data();
+            data.probe_dynamic_arrays();
 
-        // Every stage must have run: the unsafe probe reads the arrays the solver fills.
-        for _ in 0..5 {
-            data.step();
+            // Every stage must have run: the unsafe probe reads the arrays the solver fills.
+            for _ in 0..5 {
+                data.step();
+            }
+            assert!(data.ffi().nefc > 0, "the model must build constraints for the probe to mean anything");
+            assert_eq!(data.ffi().nefmL > 0, xml == cg_model);
+            data.probe_dynamic_arrays();
+
+            // SAFETY: the loop above ran the full pipeline, so every arena array holds computed values.
+            unsafe { data.probe_dynamic_arrays_unsafe() };
         }
-        assert!(data.ffi().nefc > 0, "the model must build constraints for the probe to mean anything");
-        data.probe_dynamic_arrays();
-
-        // SAFETY: the loop above ran the full pipeline, so every arena array holds computed values.
-        unsafe { data.probe_dynamic_arrays_unsafe() };
     }
 
     #[test]

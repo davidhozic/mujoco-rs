@@ -5,13 +5,15 @@
 //! Set `opt.wind` in `build_tree` to a non-zero value to make them sway.
 //!
 //! Adapted from the MuJoCo mjspec tutorial:
-//! https://colab.research.google.com/github/google-deepmind/mujoco/blob/3.17.0/python/mjspec.ipynb
+//! https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/mjspec.ipynb
 
 use std::time::Duration;
-use mujoco_rs::prelude::*;
-use mujoco_rs::wrappers::mj_editing::MjsBody;
+
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
 use mujoco_rs::mujoco_c::mjtDisableBit;
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::viewer::Viewer;
+use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 const MAX_DEPTH:    usize = 4;
@@ -140,7 +142,7 @@ fn main() {
     let mut data = MjData::new(&model);
     log::info!("tree: {} bodies, {} DOFs", model.ffi().nbody, model.ffi().nv);
 
-    let mut viewer = MjViewer::launch_passive(&model, 0).expect("failed to launch viewer");
+    let mut viewer = Viewer::launch_passive(&model, 0).expect("failed to launch viewer");
     let dt = model.opt().timestep;
 
     while viewer.running() {

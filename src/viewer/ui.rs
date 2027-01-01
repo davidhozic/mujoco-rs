@@ -16,7 +16,7 @@ use egui_winit::winit::window::Window;
 use egui_winit::egui;
 
 use crate::wrappers::mj_visualization::{MjvOption, MjvCamera, MjvScene};
-use crate::viewer::{ViewerSharedState, ViewerStatusBit, MjViewerError};
+use crate::viewer::{ViewerSharedState, ViewerStatusBit, ViewerError};
 use crate::wrappers::mj_model::{MjModel, MjtObjBase};
 
 use windows::sensor::SensorDisplayInfo;
@@ -40,6 +40,13 @@ const MAX_SPAN_WIDTH: f32 = 350.0;
 
 /// Type alias for a user-provided UI callback function.
 pub(crate) type UiCallback = Box<dyn FnMut(&mut egui::Ui, &Arc<Mutex<ViewerSharedState>>)>;
+
+impl MjModel {
+    /// Returns display name of the element. This is either its actual name or otherwise "<Kind> ID".
+    fn display_name(&self, type_: MjtObjBase, kind: &str, id: usize) -> String {
+        self.id_to_name(type_, id).map_or_else(|| format!("{kind} {id}"), str::to_owned)
+    }
+}
 
 /// Processed egui data to be painted.
 struct PendingPaint {
@@ -101,7 +108,7 @@ pub(crate) struct ViewerUI {
 
 impl ViewerUI {
     /// Create a new [`ViewerUI`] instance for the specific winit window.
-    pub(crate) fn new(model: &MjModel, window: &Window, gl: &Arc<glow::Context>) -> Result<Self, MjViewerError> {
+    pub(crate) fn new(model: &MjModel, window: &Window, gl: &Arc<glow::Context>) -> Result<Self, ViewerError> {
         let egui_ctx = egui::Context::default();
         let viewport_id = egui_ctx.viewport_id();
 
@@ -115,7 +122,7 @@ impl ViewerUI {
             "",
             None,
             false
-        ).map_err(|e| MjViewerError::PainterInitError(e.to_string()))?;
+        ).map_err(|e| ViewerError::PainterInitError(e.to_string()))?;
 
         let mut viewer_ui = Self {
             egui_ctx, state, painter, gl: gl.clone(), events: VecDeque::new(),
@@ -148,11 +155,9 @@ impl ViewerUI {
     /// Must be called whenever the active model changes.
     pub(crate) fn reset_to_model(&mut self, model: &MjModel) {
         /* Model caches */
-        self.camera_names = (0..model.ncam()).map(|i| {
-            if let Some(name) = model.id_to_name(MjtObjBase::mjOBJ_CAMERA, i as usize) {
-                name.to_string()
-            } else { format!("Camera {i}") }
-        }).collect();
+        self.camera_names = (0..model.ncam() as usize)
+            .map(|camera_id| model.display_name(MjtObjBase::mjOBJ_CAMERA, "Camera", camera_id))
+            .collect();
 
         self.actuator_info = windows::actuator::display_infos(model).collect();
         self.joint_info = windows::joint::display_infos(model).collect();
@@ -177,6 +182,11 @@ impl ViewerUI {
         where F: FnOnce(&egui::Context)
     {
         once_fn(&mut self.egui_ctx)
+    }
+
+    /// Returns `true` when a modal is open.
+    pub(crate) fn is_modal_open(&self) -> bool {
+        self.show_exit_modal || self.show_tracking_modal
     }
 
     /// Opens the exit confirmation modal. Returns `true` if the modal was already open.
@@ -256,7 +266,7 @@ impl ViewerUI {
                     );
 
                     /* Visualization */
-                    panel::visualization::show(ui, &mut self.events, shared_viewer_state);
+                    panel::visualization::show(ui, &mut self.events, camera, shared_viewer_state);
 
                     // Make the scroll bars span to the edges of the sidebar.
                     ui.take_available_space();
@@ -432,7 +442,7 @@ impl Drop for ViewerUI {
     }
 }
 
-/// Implement an empty shell to support use in [`MjViewer`](super::MjViewer).
+/// Implement an empty shell to support use in [`Viewer`](super::Viewer).
 impl Debug for ViewerUI {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ViewerUI {{ .. }}")

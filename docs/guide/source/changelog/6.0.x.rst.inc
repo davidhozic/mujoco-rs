@@ -44,7 +44,7 @@
 - ``mujoco_rs::get_mujoco_version`` (:docs-rs:`~mujoco_rs::<fn>mujoco_version`), |mj_vfs|'s
   ``add_from_file`` (:docs-rs:`~mujoco_rs::wrappers::mj_auxiliary::<struct>MjVfs::<method>add_file`
   and :docs-rs:`~mujoco_rs::wrappers::mj_auxiliary::<struct>MjVfs::<method>add_file_from`),
-  ``MjRenderer::sync`` (:docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`), ``MjvFigure::new``
+  ``MjRenderer::sync`` (:docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`), ``MjvFigure::new``
   (:docs-rs:`~mujoco_rs::wrappers::mj_visualization::<type>MjvFigure`), |mj_data|'s ``contacts``
   and ``get_state``, and ``MjsSkin::set_vertid`` and ``MjsSkin::set_vertweight``
   (:docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsSkin`) are gone.
@@ -65,7 +65,7 @@
 *UI callbacks receive an* `egui::Ui <https://docs.rs/egui/0.36.1/egui/struct.Ui.html>`_ *and the shared state*
 
 - The closure passed to
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>add_ui_callback` now receives
+  :docs-rs:`MjViewer::add_ui_callback <mujoco_rs::viewer::<struct>Viewer::<method>add_ui_callback>` now receives
   ``&mut egui::Ui`` and ``&Arc<Mutex<ViewerSharedState>>``
   (:docs-rs:`~mujoco_rs::viewer::<struct>ViewerSharedState`), instead of ``&egui::Context``
   (`egui::Context <https://docs.rs/egui/0.36.1/egui/struct.Context.html>`_) and
@@ -77,7 +77,7 @@
 - ``SignatureMismatch`` becomes ``IncompatibleModel`` in
   :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>IncompatibleModel`,
   :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>IncompatibleModel`,
-  :docs-rs:`~~mujoco_rs::viewer::<enum>MjViewerError::<variant>IncompatibleModel` and
+  :docs-rs:`MjViewerError::IncompatibleModel <mujoco_rs::viewer::<enum>ViewerError::<variant>IncompatibleModel>` and
   :docs-rs:`~~mujoco_rs::renderer::<enum>RendererError::<variant>IncompatibleModel`. The guard
   behind each of them now tests the whole model memory layout instead of the incomplete
   signature only.
@@ -269,23 +269,23 @@
 .. rubric:: Deprecations
 
 - Deprecated |mj_spec|'s
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>delete_element`. Call
+  ``delete_element``. Call
   ``SpecObject::delete`` on the element handle instead.
 - Deprecated |mj_model|'s
-  :docs-rs:`~mujoco_rs::wrappers::mj_model::<struct>MjModel::<method>try_clone` --- its
-  :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>AllocationFailed` arm is
+  ``try_clone`` --- its
+  ``MjModelError::AllocationFailed`` arm is
   unreachable. Use ``clone`` instead.
 
-- Deprecated |mj_data|'s :docs-rs:`~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>try_clone`
+- Deprecated |mj_data|'s ``try_clone``
   --- its :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>AllocationFailed` arm is
   unreachable. Use ``clone`` instead.
 
 - Deprecated |mj_spec|'s
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_new`,
-  :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_frame` on |mjs_body|
+  ``try_new``,
+  ``try_add_frame`` on |mjs_body|
   and |mjs_frame|, and every
   macro-generated ``try_add_*`` element constructor on |mj_spec|, |mjs_body| and |mjs_frame| ---
-  their :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>AllocationFailed` arm is
+  their ``MjEditError::AllocationFailed`` arm is
   unreachable. Use ``new`` and the
   panicking ``add_*`` methods instead.
   :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjSpec::<method>try_add_default` and
@@ -405,9 +405,9 @@
 
 *Cloneable renderer builder*
 
-- :docs-rs:`~mujoco_rs::renderer::<struct>MjRendererBuilder` now derives ``Clone``, so a configured
+- :docs-rs:`MjRendererBuilder <mujoco_rs::renderer::<struct>RendererBuilder>` now derives ``Clone``, so a configured
   builder can be duplicated before
-  :docs-rs:`~mujoco_rs::renderer::<struct>MjRendererBuilder::<method>build`.
+  :docs-rs:`~mujoco_rs::renderer::<struct>RendererBuilder::<method>build`.
 
 *Procedural flex creation*
 
@@ -418,7 +418,7 @@
     procedurally create a flex with auto-generated bodies, joints, and optional equality constraints
     (the programmatic equivalent of the ``flexcomp`` element). The generation is configured
     through the new
-    :docs-rs:`~mujoco_rs::wrappers::mj_editing::<struct>MjFlexcompConfig` :sup:`new` builder.
+    :docs-rs:`MjFlexcompConfig <mujoco_rs::wrappers::mj_editing::<struct>FlexcompConfig>` :sup:`new` builder.
 
 *New type aliases*
 
@@ -488,10 +488,10 @@
 - The viewer no longer clamps ``ctrl`` to the range of its slider. While the "Actuator" window
   was open, it wrote the clamped control back on every frame, so a program that set a control
   outside the slider range lost that value.
-- :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>render` no longer rebuilds the window
+- :docs-rs:`MjViewer::render <mujoco_rs::viewer::<struct>Viewer::<method>render>` no longer rebuilds the window
   and the OpenGL context when it is called after the window closed.
 - The viewer can no longer panic on a double click that arrives in the same frame as a model swap
-  through :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>sync_data`. The click is dropped
+  through :docs-rs:`MjViewer::sync_data <mujoco_rs::viewer::<struct>Viewer::<method>sync_data>`. The click is dropped
   while the scene still follows the previous model.
 - The viewer's side panel and its windows can no longer panic, or write to the wrong actuator,
   joint or equality, when a model swap through ``sync_data`` arrives in the same frame.
@@ -569,7 +569,7 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>read_pixels` no longer
   wraps when the pixel count or the ``rgb`` byte count overflows ``usize`` on a 32-bit target; it
   reports :docs-rs:`~mujoco_rs::error::<enum>MjrContextError::<variant>InvalidViewport` instead.
-- :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>new` no longer truncates its
+- :docs-rs:`MjRenderer::new <mujoco_rs::renderer::<struct>Renderer::<method>new>` no longer truncates its
   ``width``, ``height`` and ``max_user_geom`` arguments; they now saturate at ``u32::MAX``.
 
 *Model editing*

@@ -16,15 +16,17 @@
 //! The render loop runs on the main thread, as required by OpenGL.
 //!
 //! Asset updates are queued via [`mujoco_rs::viewer::ViewerSharedState::update_hfields_from`] and friends,
-//! then flushed to the GPU on the next [`MjViewer::render`] call.
+//! then flushed to the GPU on the next [`Viewer::render`] call.
 //!
 //! Mutating asset arrays requires `unsafe { data.model_mut() }`; reading layout
 //! offsets (addresses and counts) uses safe read-only accessors.
 use std::time::Instant;
 use std::thread;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase, MjtTexture, MjtTextureRoleBase};
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 /// Width and height of the 2-D texture in pixels.
@@ -57,7 +59,7 @@ fn main() {
     let hf_ncol      = data.model().hfield_ncol()[0] as usize;
     let hf_nrow      = data.model().hfield_nrow()[0] as usize;
 
-    let mut viewer = MjViewer::builder().vsync(true).build_passive(data.model()).unwrap();
+    let mut viewer = Viewer::builder().vsync(true).build_passive(data.model()).unwrap();
     let state = viewer.state().clone();
 
     let physics_thread = thread::spawn(move || {
@@ -106,7 +108,8 @@ fn main() {
 
             /* Mesh: sinusoidal Z deformation based on radial distance + time */
             // `mesh_vert_mut()` returns `&mut [[f32; 3]]`; each entry is one vertex [x, y, z].
-            let verts = m.mesh_vert_mut();
+            // SAFETY: the values are finite, and the mesh geom does not collide.
+            let verts = unsafe { m.mesh_vert_mut() };
             for k in 0..mesh_count {
                 let x = verts[mesh_adr + k][0];
                 let y = verts[mesh_adr + k][1];
@@ -244,6 +247,8 @@ fn create_model() -> MjModel {
         .add_geom()
         .with_type(MjtGeomBase::mjGEOM_MESH)
         .with_meshname("wave")
+        .with_contype(0)
+        .with_conaffinity(0)
         .with_rgba([0.3, 0.7, 1.0, 1.0]);
 
     spec.compile().unwrap()

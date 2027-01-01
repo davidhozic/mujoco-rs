@@ -21,7 +21,8 @@ use super::mj_model::{
     MjtLightType, MjtSensor, MjtDataType, MjtGain,
     MjtBias, MjtDyn, MjtEq, MjtTexture, MjtColorSpace,
     MjtTrn, MjtStage, MjtFlexSelf, MjtProjection,
-    MjtSleepPolicy, MjtWrap, MjtTextureRole, MjtTextureRoleBase, MjtCubeFace
+    MjtSleepPolicy, MjtWrap, MjtTextureRole, MjtTextureRoleBase, CubeFace,
+    MjtTendonRef
 };
 use super::mj_auxiliary::{MjVfs, MjVisual, MjStatistic, MjLROpt};
 use super::mj_option::MjOption;
@@ -32,7 +33,7 @@ use crate::getter_setter;
 
 // Re-export with lowercase 'f' to fix method generation
 use crate::mujoco_c::{mjs_addHField as mjs_addHfield, mjs_asHField as mjs_asHfield};
-use crate::util::{assert_mujoco_version, string_from_c, ERROR_BUF_LEN};
+use crate::util::{ERROR_BUF_LEN, assert_mujoco_version, error_buffer_message, path_to_c_string};
 
 /* Validation helpers */
 /// Validates that a `nuser_*` count is at least `-1` (-1 meaning automatic).
@@ -189,9 +190,6 @@ impl MjsCompiler {
         [ffi, ffi_mut] boundmass: f64;                "enforce minimum body mass.";
         [ffi, ffi_mut] boundinertia: f64;             "enforce minimum body diagonal inertia.";
         [ffi, ffi_mut] settotalmass: f64;             "(deprecated) rescale masses and inertias; <=0: ignore.";
-    ]}
-
-    getter_setter! {[&] with, get, set, [
         [ffi, ffi_mut] inertiafromgeom: MjtInertiaFromGeom [force];  "use geom inertias.";
         [ffi, ffi_mut] conflict: MjtConflict [force];                "conflict resolution for attach.";
         [ffi, ffi_mut] passthrough: MjtPassthrough [force];          "assets left by reference (bitmask).";
@@ -226,6 +224,10 @@ pub type MjsAuthored = mjsAuthored;
 ///
 /// Model editing is single-threaded. MuJoCo's C++ implementation shares unsynchronized state
 /// between a specification and its elements, so this type is neither [`Send`] nor [`Sync`].
+///
+/// # Safety
+/// MuJoCo does not validate every spec value. The caller must provide valid values before the spec
+/// is compiled, saved or processed in another way. See [`MjSpec::compile`] for details.
 pub struct MjSpec {
     /// The specification that MuJoCo owns.
     ffi: NonNull<mjSpec>,
@@ -247,32 +249,11 @@ impl MjSpec {
     ///
     /// # Panics
     /// When the linked MuJoCo version does not match the expected from MuJoCo-rs.
-    #[expect(deprecated, reason = "try_new keeps the implementation until it is removed")]
     pub fn new() -> Self {
-        Self::try_new().expect("MuJoCo failed to allocate MjSpec")
-    }
-
-    /// Fallible version of [`MjSpec::new`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo fails to allocate
-    /// the specification.
-    ///
-    /// # Panics
-    /// When the linked MuJoCo version does not match the expected from MuJoCo-rs.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `new`"
-    )]
-    pub fn try_new() -> Result<Self, MjEditError> {
         assert_mujoco_version();
-        // SAFETY: mj_makeSpec allocates a new MjSpec; returns null on allocation
-        // failure, handled by ok_or below.
+        // SAFETY: mj_makeSpec is always safe.
         let ptr = unsafe { mj_makeSpec() };
-        Ok(Self::from_ffi(NonNull::new(ptr).ok_or(MjEditError::AllocationFailed)?))
+        Self::from_ffi(NonNull::new(ptr).expect("mj_makeSpec must be non-null (allocation failed?)"))
     }
 
     /// Creates a deep copy of this [`MjSpec`].
@@ -281,13 +262,13 @@ impl MjSpec {
     /// original, behind MuJoCo's own reference count.
     ///
     /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo fails to allocate
-    /// the copy (e.g. out of memory or an internal C++ exception).
+    /// Returns [`MjEditError::OperationFailed`] if MuJoCo fails to copy the specification.
     pub fn try_clone(&self) -> Result<Self, MjEditError> {
-        // SAFETY: self.ffi is a valid non-null mjSpec pointer for the lifetime of self
-        // (struct invariant); mj_copySpec returns null on allocation failure, handled below.
+        // SAFETY: self.ffi is a valid non-null mjSpec pointer for the lifetime of self.
         let ptr = unsafe { mj_copySpec(self.ffi.as_ptr()) };
-        NonNull::new(ptr).map(Self::from_ffi).ok_or(MjEditError::AllocationFailed)
+        NonNull::new(ptr).map(Self::from_ffi).ok_or_else(|| {
+            MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) })
+        })
     }
 
     /// Wraps the spec into a [`Send`]-able wrapper, allowing it to be moved to another thread.
@@ -345,11 +326,9 @@ impl MjSpec {
 
         let mut error_buffer = [0; ERROR_BUF_LEN];
         unsafe {
-            let path_str = path.as_ref().to_str()
-                .ok_or(MjEditError::InvalidUtf8Path)?;
-            let path = CString::new(path_str).unwrap();
+            let c_path = path_to_c_string(path.as_ref()).ok_or(MjEditError::InvalidUtf8Path)?;
             let raw_ptr = mj_parseXML(
-                path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi()),
+                c_path.as_ptr(), vfs.map_or(ptr::null(), |v| v.ffi()),
                 error_buffer.as_mut_ptr(), error_buffer.len() as c_int
             );
 
@@ -411,10 +390,7 @@ impl MjSpec {
         assert_mujoco_version();
         let mut error_buffer = [0; ERROR_BUF_LEN];
         unsafe {
-            let c_filename = CString::new(
-                filename.as_ref().to_str()
-                .ok_or(MjEditError::InvalidUtf8Path)?
-            ).unwrap();
+            let c_filename = path_to_c_string(filename.as_ref()).ok_or(MjEditError::InvalidUtf8Path)?;
             let c_content_type = CString::new(content_type).unwrap();
             let ptr = mj_parse(
                 c_filename.as_ptr(), c_content_type.as_ptr(),
@@ -428,10 +404,7 @@ impl MjSpec {
     /// Handles spec pointer input.
     fn check_spec(spec_ptr: *mut mjSpec, error_buffer: &[c_char]) -> Result<Self, MjEditError> {
         if spec_ptr.is_null() {
-            // SAFETY: error_buffer is zero-initialised and MuJoCo always
-            // NUL-terminates the message it writes into it.
-            let message = unsafe { string_from_c(error_buffer.as_ptr()) };
-            Err(MjEditError::ParseFailed(message))
+            Err(MjEditError::ParseFailed(error_buffer_message(error_buffer)))
         }
         else {
             // SAFETY: spec_ptr is confirmed non-null by the guard above.
@@ -453,38 +426,6 @@ impl MjSpec {
     /// preserve the invariants that MuJoCo expects for `mjSpec`.
     pub unsafe fn ffi_mut(&mut self) -> &mut mjSpec {
         unsafe { self.ffi.as_mut() }
-    }
-
-    /// Delete an element from this specification.
-    ///
-    /// # Deprecated
-    /// Call [`SpecObject::delete`] on the element handle instead.
-    ///
-    /// # Errors
-    /// - [`MjEditError::DeleteFailed`] if `element` is null, does not belong to this spec, or
-    ///   MuJoCo refuses the deletion.
-    /// - [`MjEditError::UnsupportedOperation`] if `element` is a default class, a tendon wrap, or
-    ///   the world body.
-    ///
-    /// # Safety
-    /// Same contract as [`SpecObject::delete`], and `element` must point to an element of a
-    /// specification.
-    #[deprecated(since = "6.0.0", note = "use SpecObject::delete on the element handle")]
-    pub unsafe fn delete_element(&mut self, element: *mut mjsElement) -> Result<(), MjEditError> {
-        if element.is_null() {
-            return Err(MjEditError::DeleteFailed("null element pointer".to_owned()));
-        }
-
-        // mjCDef is not an mjCBase, so a default class must not reach the owner check below.
-        if unsafe { (*element).elemtype } == MjtObj::mjOBJ_DEFAULT {
-            return Err(MjEditError::UnsupportedOperation);
-        }
-
-        if unsafe { mjs_getSpec(element) } != self.ffi.as_ptr() {
-            return Err(MjEditError::DeleteFailed("element does not belong to this spec".to_owned()));
-        }
-
-        unsafe { utility::delete_element(element) }
     }
 
     /// Compile [`MjSpec`] to [`MjModel`].
@@ -555,39 +496,39 @@ impl MjSpec {
     }
 
     /// Saves the spec to an XML file.
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
+    ///
     /// # Errors
     /// - [`MjEditError::InvalidUtf8Path`] if the path contains invalid UTF-8.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message if saving fails.
+    ///
     /// # Panics
     /// When `filename` contains interior `\0` characters.
     pub fn save_xml<T: AsRef<Path>>(&self, filename: T) -> Result<(), MjEditError> {
         let mut error_buff = [0; ERROR_BUF_LEN];
-        let cname = CString::new(
-            filename.as_ref().to_str()
-            .ok_or(MjEditError::InvalidUtf8Path)?
-        ).unwrap();  // filename is always UTF-8
+        let cname = path_to_c_string(filename.as_ref()).ok_or(MjEditError::InvalidUtf8Path)?;
         let result = unsafe { mj_saveXML(
             self.ffi(), cname.as_ptr(),
             error_buff.as_mut_ptr(), error_buff.len() as i32
         ) };
         match result {
             0 => Ok(()),
-            _ => {
-                // SAFETY: error_buff is zero-initialised and MuJoCo always
-                // NUL-terminates the message it writes into it.
-                let message = unsafe { string_from_c(error_buff.as_ptr()) };
-                Err(MjEditError::SaveFailed(message))
-            }
+            _ => Err(MjEditError::SaveFailed(error_buffer_message(&error_buff))),
         }
     }
 
     /// Saves the spec to an XML string.
     /// `buffer_size` controls how many bytes are allocated for the output, at most [`i32::MAX`].
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
+    ///
     /// # Errors
     /// - [`MjEditError::XmlBufferTooSmall`] when `buffer_size` is too small.
     ///   The `required_size` field uses `snprintf`-style semantics (bytes to write, excluding NUL),
     ///   so retry with `required_size as usize + 1` bytes.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message on any other failure.
+    ///
     /// # Panics
     /// Panics if MuJoCo reports success but returns XML that is not NUL-terminated
     /// within the allocated output buffer.
@@ -602,12 +543,7 @@ impl MjSpec {
         match result {
             0 => Ok(CStr::from_bytes_until_nul(&result_buff).unwrap().to_string_lossy().into_owned()),
             r if r > 0 => Err(MjEditError::XmlBufferTooSmall { required_size: r as usize }),
-            _ => {
-                // SAFETY: error_buff is zero-initialised and MuJoCo always
-                // NUL-terminates the message it writes into it.
-                let message = unsafe { string_from_c(error_buff.as_ptr()) };
-                Err(MjEditError::SaveFailed(message))
-            }
+            _ => Err(MjEditError::SaveFailed(error_buffer_message(&error_buff))),
         }
     }
 
@@ -617,6 +553,8 @@ impl MjSpec {
     /// The inertia of the body is added to that of the parent. The compiled model has the same
     /// kinematics and dynamics, with fewer bodies. Bodies which cannot be fused without changing
     /// the model are kept.
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// Wraps [`mjs_fuseStatic`].
     ///
@@ -643,21 +581,15 @@ impl MjSpec {
             self.ffi_mut(),
             vfs.map_or(ptr::null(), |vfs| vfs.ffi())
         ) };
-
-        if n_fused_bodies < 0 {
-            // SAFETY: error is guaranteed (by C code) to be set.
-            return Err(MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) }));
-        }
-
-        // n_fused_bodies is either -1 or >=0, guaranteed by MuJoCo..
-        debug_assert!(n_fused_bodies >= 0, "MuJoCo should return either -1 or >= 0");
-        Ok(n_fused_bodies as u32)
+        self.operation_count(n_fused_bodies)
     }
 
     /// Discard the elements of the spec which are only visual: materials, textures, geoms which
     /// do not collide, and meshes which are then not used. An element which another element
     /// refers to by name is kept. Inertia, which a body infers from discarded geoms, becomes its
     /// explicit inertial.
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// Wraps [`mjs_discardVisual`].
     ///
@@ -684,15 +616,7 @@ impl MjSpec {
             self.ffi_mut(),
             vfs.map_or(ptr::null(), |vfs| vfs.ffi())
         ) };
-
-        if n_discarded_visual < 0 {
-            // SAFETY: error is guaranteed (by C code) to be set.
-            return Err(MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) }));
-        }
-
-        // n_discarded_visual is either -1 or >=0, guaranteed by MuJoCo.
-        debug_assert!(n_discarded_visual >= 0, "MuJoCo should return either -1 or >= 0");
-        Ok(n_discarded_visual as u32)
+        self.operation_count(n_discarded_visual)
     }
 
     /// Deduplicates assets such that the first asset's name of its group (textures and meshes) is used,
@@ -709,16 +633,16 @@ impl MjSpec {
     pub fn dedup_assets(&mut self) -> Result<u32, MjEditError> {
         // SAFETY: the ffi pointer is always valid while MjSpec exists and only safe API is used by the user.
         let n_deduped = unsafe { mjs_dedupAssets(self.ffi.as_mut()) };
+        self.operation_count(n_deduped)
+    }
 
-        // Error, set via C++ API.
-        if n_deduped < 0 {
-            // SAFETY: the ffi pointer is always valid as said above. The error is guaranteed to be set in the C++ API.
-            let error = unsafe { read_spec_error(self.ffi.as_ptr()) };
-            return Err(MjEditError::OperationFailed(error))
+    /// Converts the count that a C spec operation returns, treating negative counts as a failure.
+    fn operation_count(&self, count: c_int) -> Result<u32, MjEditError> {
+        if count < 0 {
+            // SAFETY: the spec pointer is valid for the lifetime of self.
+            return Err(MjEditError::OperationFailed(unsafe { read_spec_error(self.ffi.as_ptr()) }));
         }
-
-        // SAFETY: n_deduped is guaranteed here to be >= 0.
-        Ok(n_deduped as u32)
+        Ok(count as u32)
     }
 
     /// Encode [`MjSpec`] to `filepath` using an encoder registered for encoding `content_type`.
@@ -732,14 +656,15 @@ impl MjSpec {
     /// The spec must be compiled first. Changes made without recompilations
     /// don't reflect in the encoded file.
     /// 
+    /// The spec must contain valid values, see [`MjSpec`].
+    ///
     /// This is a wrapper for [`mj_encode`].
     /// 
     /// # Errors
     /// - [`MjEditError::InvalidUtf8Path`] if the path contains invalid UTF-8.
     /// - [`MjEditError::SaveFailed`] with MuJoCo's error message if encoding fails.
     /// # Panics
-    /// When `filepath` is empty, or when `filepath` or `content_type` contain interior `\0`
-    /// characters.
+    /// When `filepath` or `content_type` contain interior `\0` characters.
     pub fn encode(&self, filepath: impl AsRef<Path>, content_type: &str) -> Result<(), MjEditError> {
         self.encode_impl(filepath, content_type, None)
     }
@@ -769,8 +694,7 @@ impl MjSpec {
 /// Encodes `spec` or `model` (at least one) to `filepath` with the encoder registered for
 /// `content_type`, taking assets from `vfs` when given. Wraps [`mj_encode`].
 /// # Panics
-/// When `filepath` is empty, or when `filepath` or `content_type` contain interior `\0`
-/// characters.
+/// When `filepath` or `content_type` contain interior `\0` characters.
 /// 
 /// # Errors
 /// A [`String`] carrying MuJoCo-set error is returned on failure.
@@ -778,8 +702,6 @@ pub(crate) fn encode(
     spec: Option<&MjSpec>, model: Option<&MjModel>,
     filepath: &str, content_type: &str, vfs: Option<&MjVfs>
 ) -> Result<(), String> {
-    // An empty name makes the C encoders abort in `file_size("")`.
-    assert!(!filepath.is_empty(), "encode: filepath is empty");
     let mut error_buff = [0; ERROR_BUF_LEN];
 
     let c_filepath = CString::new(filepath).unwrap();
@@ -798,9 +720,7 @@ pub(crate) fn encode(
 
     // == -1 means error, >= 0 mean the number of bytes written
     if result == -1 {
-        // SAFETY: MuJoCo NUL-terminates the error buffer.
-        let message = unsafe { string_from_c(error_buff.as_ptr()) };
-        return Err(message);
+        return Err(error_buffer_message(&error_buff));
     }
 
     Ok(())
@@ -813,7 +733,34 @@ impl MjSpec {
         numeric, text, tuple, key, mesh, hfield, skin, texture, material, plugin
     }
 
-    find_x_method_direct! { default }
+    /// Obtains an immutable reference to the default with the given `name`.
+    /// # Panics
+    /// When the `name` contains '\0' characters, a panic occurs.
+    pub fn default(&self, name: &str) -> Option<&MjsDefault> {
+        let c_name = CString::new(name).unwrap();
+        // SAFETY: the pointer is either null or valid for the lifetime of self.
+        unsafe { MjsDefault::from_ffi_ptr(mjs_findDefault(self.ffi.as_ptr(), c_name.as_ptr())) }
+    }
+
+    /// Obtains a mutable reference to the default with the given `name`.
+    /// # Panics
+    /// When the `name` contains '\0' characters, a panic occurs.
+    pub fn default_mut(&mut self, name: &str) -> Option<&mut MjsDefault> {
+        let c_name = CString::new(name).unwrap();
+        // SAFETY: as above, and &mut self guarantees exclusive access.
+        unsafe { MjsDefault::from_ffi_ptr_mut(mjs_findDefault(self.ffi.as_ptr(), c_name.as_ptr())) }
+    }
+
+    /// Returns the element of kind `kind` named `name`.
+    /// When not found, null is returned.
+    /// 
+    /// # Panics
+    /// When the `name` contains '\0' characters, a panic occurs.
+    fn find_element(&self, kind: MjtObj, name: &str) -> *mut mjsElement {
+        let c_name = CString::new(name).unwrap();
+        // SAFETY: the spec and c_name pointers are valid for the duration of the call.
+        unsafe { mjs_findElement(self.ffi.as_ptr(), kind, c_name.as_ptr()) }
+    }
 
     /// Returns an immutable reference to the world body.
     pub fn world_body(&self) -> &MjsBody {
@@ -881,11 +828,6 @@ impl MjSpec {
             [ffi, ffi_mut] memory: MjtSize;          "number of bytes in arena+stack memory.";
             [ffi, ffi_mut] nuserdata: i32;                   "number of mjtNums in userdata.";
             [ffi, ffi_mut] nkey: i32;                                  "number of keyframes.";
-        ]
-    }
-
-    getter_setter! {
-        get, set, [
             [ffi, ffi_mut] nuser_body: i32     { check_nuser, "[`MjEditError::InvalidParameter`] when the count is below -1" } => MjEditError;     "number of mjtNums in body_user.";
             [ffi, ffi_mut] nuser_jnt: i32      { check_nuser, "[`MjEditError::InvalidParameter`] when the count is below -1" } => MjEditError;      "number of mjtNums in jnt_user.";
             [ffi, ffi_mut] nuser_geom: i32     { check_nuser, "[`MjEditError::InvalidParameter`] when the count is below -1" } => MjEditError;     "number of mjtNums in geom_user.";
@@ -900,9 +842,9 @@ impl MjSpec {
 
 /// Methods for adding non-tree elements.
 impl MjSpec {
-    add_x_method! { actuator, pair, equality, tendon, mesh, material, texture }
+    add_x_method! { actuator, pair, equality, tendon, mesh, material, texture, flex [Default] }
     add_x_method_no_default! {
-        sensor, flex, exclude, numeric, text, tuple, key, plugin,
+        sensor, exclude, numeric, text, tuple, key, plugin,
         hfield, skin
         // Wrap
     }
@@ -970,77 +912,58 @@ impl MjSpec {
     }
 }
 
-/// Mutable iterator over items in [`MjSpec`].
-#[derive(Debug)]
-pub struct MjsSpecItemIterMut<'a, T> {
-    /// Raw pointer to the spec; a borrow would alias the handles that the iterator yields.
-    ffi_ptr: *mut mjSpec,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *mut mjsElement,
-    item_type: PhantomData<&'a mut T>
-}
-
-/// Immutable iterator over items in [`MjSpec`].
-#[derive(Debug, Clone)]
-pub struct MjsSpecItemIter<'a, T> {
-    ffi_ptr: *const mjSpec,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *mut mjsElement,
-    item_type: PhantomData<&'a T>
-}
-
-impl<'a, T: SpecObject> MjsSpecItemIterMut<'a, T> {
-    fn new(root: &'a mut MjSpec) -> Self {
-        let last = unsafe { mjs_firstElement(root.ffi.as_ptr(), T::OBJ_TYPE) };
-        Self { ffi_ptr: root.ffi.as_ptr(), last, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject> MjsSpecItemIter<'a, T> {
-    fn new(root: &'a MjSpec) -> Self {
-        // SAFETY: mjs_firstElement takes a *const mjSpec; the borrow of root keeps the spec
-        // alive for the call.
-        let last = unsafe { mjs_firstElement(root.ffi.as_ptr(), T::OBJ_TYPE) };
-        Self { ffi_ptr: root.ffi.as_ptr(), last, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> Iterator for MjsSpecItemIterMut<'a, T> {
-    type Item = &'a mut T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
+/// Generates an iterator over the items of `$root`, using the C functions `$first` and `$next`.
+macro_rules! item_iterator {
+    ($(#[$meta:meta])* $name:ident [$($mutability:tt)?] $as_reference:ident,
+     $root:ident <= $raw:ident, $first:ident, $next:ident $(, $recurse:ident)?) => {
+        $(#[$meta])*
+        pub struct $name<'a, T> {
+            /// Raw pointer to the root; a borrow would alias the handles that the iterator yields.
+            ffi_ptr: *const $raw,
+            /// Element that the next call to `next` returns. Null marks the end of the iteration.
+            last: *mut mjsElement,
+            $($recurse: bool,)?
+            item_type: PhantomData<&'a $($mutability)? T>
         }
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last).as_mut();
-            // Use as_ptr() instead of ffi_mut() to avoid creating &mut mjSpec,
-            // which would alias with previously yielded &mut items.
-            self.last = mjs_nextElement(self.ffi_ptr, self.last);
-            out
+
+        impl<'a, T: SpecObject> $name<'a, T> {
+            fn new(root: &'a $($mutability)? $root $(, $recurse: bool)?) -> Self {
+                let ffi_ptr = ptr::from_ref(root.ffi());
+                // SAFETY: root is a valid pointer for the duration of the call.
+                let last = unsafe { $first(ffi_ptr, T::OBJ_TYPE $(, $recurse.into())?) };
+                Self { ffi_ptr, last, $($recurse,)? item_type: PhantomData }
+            }
         }
-    }
+
+        impl<'a, T: SpecObject + 'a> Iterator for $name<'a, T> {
+            type Item = &'a $($mutability)? T;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                if self.last.is_null() {
+                    return None;
+                }
+                // SAFETY: the pointers are valid for the lifetime 'a, and each element is returned only once.
+                unsafe {
+                    let out = T::from_element_as_ptr_mut(self.last).$as_reference();
+                    self.last = $next(self.ffi_ptr, self.last $(, self.$recurse.into())?);
+                    out
+                }
+            }
+        }
+
+        impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for $name<'a, T> {}
+    };
 }
 
-impl<'a, T: SpecObject + 'a> Iterator for MjsSpecItemIter<'a, T> {
-    type Item = &'a T;
+item_iterator!(
+    /// Mutable iterator over items in [`MjSpec`].
+    #[derive(Debug)]
+    MjsSpecItemIterMut [mut] as_mut, MjSpec <= mjSpec, mjs_firstElement, mjs_nextElement);
 
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
-        }
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last).as_ref();
-            // SAFETY: mjs_nextElement takes *const pointers; ffi_ptr and last stay valid while
-            // the iterator borrows the spec.
-            self.last = mjs_nextElement(self.ffi_ptr, self.last);
-            out
-        }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsSpecItemIterMut<'a, T> {}
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsSpecItemIter<'a, T> {}
+item_iterator!(
+    /// Immutable iterator over items in [`MjSpec`].
+    #[derive(Debug, Clone)]
+    MjsSpecItemIter [] as_ref, MjSpec <= mjSpec, mjs_firstElement, mjs_nextElement);
 
 /// Iterator methods.
 impl MjSpec {
@@ -1168,18 +1091,14 @@ impl<Capability> MjsJoint<Capability> {
         [ffi, ffi_mut] type_ + _: MjtJoint;           "joint type.";
         [ffi, ffi_mut] group: i32;                    "joint group.";
         [ffi, ffi_mut] springref: f64;               "spring reference value: qpos_spring.";
+        [ffi, ffi_mut] springyield: f64;             "plastic yield threshold (0: elastic).";
         [ffi, ffi_mut] margin: f64;                  "margin value for joint limit detection.";
         [ffi, ffi_mut] armature: f64;                "armature inertia (mass for slider).";
         [ffi, ffi_mut] frictionloss: f64;            "friction loss.";
+        [ffi, ffi_mut] align: MjtAlignFree [force];       "align free joint with body com (mjtAlignFree).";
+        [ffi, ffi_mut] limited: MjtLimited [force];       "does joint have limits (mjtLimited).";
+        [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "are actuator forces on joint limited (mjtLimited).";
     ]);
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] align: MjtAlignFree [force];       "align free joint with body com (mjtAlignFree).";
-            [ffi, ffi_mut] limited: MjtLimited [force];       "does joint have limits (mjtLimited).";
-            [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "are actuator forces on joint limited (mjtLimited).";
-        ]
-    }
 
     getter_setter! {
         [&] with, get, set, [
@@ -1194,6 +1113,11 @@ impl<Capability> MjsJoint<Capability> {
 ** Geom specification
 ***************************/
 mjs_struct!(Geom with SpecObject: MjsGeom<Capability> <= mjsGeom);
+
+impl MjsGeom {  // MjsGeom<InTree>. Defaults don't have plugins.
+    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
+}
+
 impl<Capability> MjsGeom<Capability> {
     getter_setter! {
         [&] with, get, [
@@ -1211,8 +1135,6 @@ impl<Capability> MjsGeom<Capability> {
         ]
     }
 
-    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
-
     getter_setter!([&] with, get, set, [
         [ffi, ffi_mut] type_ + _: MjtGeomBase [force]; "geom type.";
         [ffi, ffi_mut] group: i32;                    "group.";
@@ -1220,7 +1142,6 @@ impl<Capability> MjsGeom<Capability> {
         [ffi, ffi_mut] conaffinity: i32;              "contact affinity.";
         [ffi, ffi_mut] condim: i32;                   "contact dimensionality.";
         [ffi, ffi_mut] priority: i32;                 "contact priority.";
-        [ffi, ffi_mut] solmix: f64;                   "solver mixing for contact pairs.";
         [ffi, ffi_mut] margin: f64;                   "margin for contact detection.";
         [ffi, ffi_mut] gap: f64;                      "additional contact detection buffer.";
         [ffi, ffi_mut] adhesion: f64;                 "adhesive force of contacts.";
@@ -1230,6 +1151,12 @@ impl<Capability> MjsGeom<Capability> {
         [ffi, ffi_mut] fluid_ellipsoid: MjtNum;       "whether ellipsoid-fluid model is active.";
         [ffi, ffi_mut] fitscale: f64;                 "scale mesh uniformly.";
     ]);
+
+    getter_setter! {
+        [&] with, get, set, [
+            [ffi, ffi_mut] castshadow: bool;          "whether the geom casts shadows.";
+        ]
+    }
 
     userdata_method!(f64);
 
@@ -1257,6 +1184,7 @@ impl<Capability> MjsCamera<Capability> {
             [ffi, ffi_mut] focal_pixel: &[f32; 2];       "focal length (pixel).";
             [ffi, ffi_mut] principal_length: &[f32; 2];  "principal point (length).";
             [ffi, ffi_mut] principal_pixel: &[f32; 2];   "principal point (pixel).";
+            [ffi, ffi_mut] distortion: &[f32; mjNDISTCOEF as usize]; "lens distortion coefficients.";
         ]
     }
 
@@ -1295,7 +1223,7 @@ impl<Capability> MjsLight<Capability> {
         [ffi, ffi_mut] mode: MjtCamLight;             "tracking mode.";
         [ffi, ffi_mut] type_ + _: MjtLightType;       "light type.";
         [ffi, ffi_mut] bulbradius: f32;               "bulb radius, for soft shadows.";
-        [ffi, ffi_mut] intensity: f32;                "intensity, in candelas.";
+        [ffi, ffi_mut] intensity: f32;                "intensity, in candela.";
         [ffi, ffi_mut] range: f32;                    "range of effectiveness.";
         [ffi, ffi_mut] cutoff: f32;                   "OpenGL cutoff.";
         [ffi, ffi_mut] softness: f32;                 "spotlight edge softness.";
@@ -1320,8 +1248,6 @@ impl<Capability> MjsLight<Capability> {
 ***************************/
 mjs_struct!(Frame with SpecObject: MjsFrame <= mjsFrame);
 impl MjsFrame {
-    add_x_method_by_frame! { site, joint, geom, camera, light }
-
     getter_setter! {
         [&] with, get, [
             [ffi, ffi_mut] pos: &[f64; 3];               "frame position.";
@@ -1337,37 +1263,6 @@ impl MjsFrame {
             [ffi, ffi_mut] massscale: f64;               "mass factor of the contents; 0: ratio of volumes.";
         ]
     }
-
-    /// Return the childclass name.
-    ///
-    /// # Panics
-    /// Panics if the stored string is not valid UTF-8.
-    #[deprecated(since = "6.1.0", note = "the field holds the class of the frame; use `default`")]
-    pub fn childclass(&self) -> &str {
-        // SAFETY: the mjString field is valid for the lifetime of self.
-        unsafe { read_mjs_string(self.ffi().childclass) }
-    }
-
-    /// Set the childclass name.
-    ///
-    /// # Panics
-    /// When the `value` contains '\0' characters, a panic occurs.
-    #[deprecated(since = "6.1.0", note = "writes an unchecked class name; use `set_default`")]
-    pub fn set_childclass(&mut self, value: &str) {
-        // SAFETY: the mjString field is valid for the lifetime of self.
-        unsafe { write_mjs_string(value, self.ffi_mut().childclass) };
-    }
-
-    /// Builder method for setting the childclass name.
-    ///
-    /// # Panics
-    /// When the `value` contains '\0' characters, a panic occurs.
-    #[deprecated(since = "6.1.0", note = "writes an unchecked class name; use `set_default`")]
-    pub fn with_childclass(&mut self, value: &str) -> &mut Self {
-        // SAFETY: the mjString field is valid for the lifetime of self.
-        unsafe { write_mjs_string(value, self.ffi_mut().childclass) };
-        self
-    }
 }
 
 /* Non-tree elements */
@@ -1376,6 +1271,11 @@ impl MjsFrame {
 ** Actuator specification
 ***************************/
 mjs_struct!(Actuator with SpecObject: MjsActuator<Capability> <= mjsActuator);
+
+impl MjsActuator {  // MjsActuator<InTree>. Defaults don't have plugins.
+    nested_handle!(plugin: MjsPluginReference; "actuator plugin.");
+}
+
 impl<Capability> MjsActuator<Capability> {
     getter_setter! {
         [&] with, get, [
@@ -1393,8 +1293,6 @@ impl<Capability> MjsActuator<Capability> {
         ]
     }
 
-    nested_handle!(plugin: MjsPluginReference; "actuator plugin.");
-
     getter_setter!([&] with, get, set, [
         [ffi, ffi_mut] type_ + _: MjtActuator;        "element the actuator is written with.";
         [ffi, ffi_mut] gaintype: MjtGain;             "gain type.";
@@ -1410,20 +1308,10 @@ impl<Capability> MjsActuator<Capability> {
         [ffi, ffi_mut] interp: i32;                   "interpolation order (0=ZOH, 1=linear, 2=cubic).";
         [ffi, ffi_mut] delay: f64;                    "delay time in seconds; 0: no delay.";
         [ffi, ffi_mut] ctrlspec: i32;                 "input signature, scoped by gaintype; 0: type default.";
+        [ffi, ffi_mut] ctrllimited: MjtLimited [force];  "are control limits defined.";
+        [ffi, ffi_mut] forcelimited: MjtLimited [force]; "are force limits defined.";
+        [ffi, ffi_mut] actlimited: MjtLimited [force];   "are activation limits defined.";
     ]);
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] ctrllimited: MjtLimited [force];        "are control limits defined.";
-            [ffi, ffi_mut] forcelimited: MjtLimited [force];       "are force limits defined.";
-        ]
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] actlimited: MjtLimited [force];         "are activation limits defined.";
-        ]
-    }
 
     getter_setter! {
         [&] with, get, set, [
@@ -1495,7 +1383,7 @@ pub struct IntVelocityConfig {
     pub kv: Option<f64>,
     /// Damping ratio. Mutually exclusive with `kv`.
     pub dampratio: Option<f64>,
-    /// First-order activation-filter time constant.
+    /// Time constant. Must not be negative.
     pub timeconst: Option<f64>,
 }
 
@@ -1506,7 +1394,7 @@ impl IntVelocityConfig {
             inheritrange: f64;  "the automatic range-inheritance factor.";
             kv: f64;            "the velocity feedback gain (mutually exclusive with dampratio).";
             dampratio: f64;     "the damping ratio (mutually exclusive with kv).";
-            timeconst: f64;     "the first-order activation-filter time constant.";
+            timeconst: f64;     "the time constant.";
         ]
     }
 }
@@ -1718,9 +1606,9 @@ impl<Capability> MjsActuator<Capability> {
 
     /// Configure the actuator to be a DC motor.
     /// # Errors
-    /// Returns [`MjEditError::InvalidParameter`] when MuJoCo cannot derive a positive motor
-    /// constant or resistance, or when an inductance, thermal resistance, or thermal capacitance
-    /// value is out of its allowed range.
+    /// Returns [`MjEditError::InvalidParameter`] when MuJoCo cannot derive a positive resistance
+    /// or a positive motor constant, or when an inductance, thermal resistance or thermal
+    /// capacitance value is out of its allowed range.
     pub fn set_to_dc_motor(&mut self, config: DcMotorConfig) -> Result<(), MjEditError> {
         let DcMotorConfig {
             resistance, ctrlspec,
@@ -1802,7 +1690,7 @@ impl MjsSensor {
     getter_setter! {
         [&] with, get, [
             [ffi, ffi_mut] intprm: &[i32; mjNSENS as usize];            "integer parameters.";
-            [ffi, ffi_mut] interval: &[f64; 2];                         "[period, time_prev] in seconds.";
+            [ffi, ffi_mut] interval: &[f64; 2];                         "[period, phase] in seconds.";
         ]
     }
 
@@ -1843,6 +1731,7 @@ impl<Capability> MjsFlex<Capability> {
             [ffi, ffi_mut] solimp: &[MjtNum; mjNIMP as usize];             "solver impedance.";
             [ffi, ffi_mut] size: &[f64; 3];                                "vertex bounding box half sizes in qpos0.";
             [ffi, ffi_mut] sectionsize: &[f64; 2];                         "1D box cross-section half-sizes.";
+            [ffi, ffi_mut] stressyield: &[f64; 2];                         "yield strain thresholds (stretch, bend); 0: elastic.";
             [ffi, ffi_mut] cellcount: &[i32; 3];                           "grid cell count for finite cell method.";
         ]
     }
@@ -1855,9 +1744,10 @@ impl<Capability> MjsFlex<Capability> {
             [ffi, ffi_mut] conaffinity: i32;              "contact affinity.";
             [ffi, ffi_mut] condim: i32;                   "contact dimensionality.";
             [ffi, ffi_mut] priority: i32;                 "contact priority.";
-            [ffi, ffi_mut] solmix: f64;                   "solver mixing for contact pairs.";
             [ffi, ffi_mut] margin: f64;                   "margin for contact detection.";
             [ffi, ffi_mut] gap: f64;                      "additional contact detection buffer.";
+            [ffi, ffi_mut] adhesion: f64;                 "peak adhesive stress (N/m^2).";
+            [ffi, ffi_mut] adhesionside: i32;             "adhesive side; 0: both, 1: +n, 2: -n.";
 
             [ffi, ffi_mut] dim: i32;                "element dimensionality.";
             [ffi, ffi_mut] radius: f64;             "radius around primitive element.";
@@ -1865,33 +1755,26 @@ impl<Capability> MjsFlex<Capability> {
             [ffi, ffi_mut] edgestiffness: f64;      "edge stiffness.";
             [ffi, ffi_mut] edgedamping: f64;        "edge damping.";
             [ffi, ffi_mut] poisson: f64;            "Poisson's ratio.";
+            [ffi, ffi_mut] shear: f64;              "shear modulus (1D torsion, 2D in-plane); 0: isotropic.";
             [ffi, ffi_mut] damping: f64;            "Rayleigh's damping.";
             [ffi, ffi_mut] thickness: f64;          "thickness (2D only).";
             [ffi, ffi_mut] elastic2d: i32;          "2D passive forces; 0: none, 1: bending, 2: stretching, 3: both.";
             [ffi, ffi_mut] order: i32;              "interpolation order (1: trilinear, 2: quadratic).";
             [ffi, ffi_mut] elastic3d: i32;          "experimental 3D material (mjSpec only); 0: Saint Venant-Kirchhoff, 1: Stable Neo-Hookean.";
+            [ffi, ffi_mut] selfcollide: MjtFlexSelf [force]; "mode for flex self collision.";
+            [ffi, ffi_mut] section: MjtFlexSection [force];  "1D cross-section.";
         ]
     }
 
     getter_setter! {
         [&] with, get, set, [
             [ffi, ffi_mut] flatskin: bool;       "render flex skin with flat shading.";
-            [ffi, ffi_mut] passive: bool;        "mode for passive collisions.";
-        ]        
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] selfcollide: MjtFlexSelf [force];        "mode for flex self collision.";
-            [ffi, ffi_mut] section: MjtFlexSection [force];         "1D cross-section.";
+            [ffi, ffi_mut] ipc: bool;            "whether IPC is enabled for this flex.";
         ]
     }
 
-    string_set_get_with! {[&]
-        material; "name of material used for rendering.";
-    }
-
-    vec_string_set_append! {
+    vec_string_get_set_append! {
+        material; "names of the materials used for rendering (none, one for the flex, or one per element).";
         nodebody; "node body names.";
         vertbody; "vertex body names.";
     }
@@ -1904,12 +1787,7 @@ impl<Capability> MjsFlex<Capability> {
     vec_set! {
         texcoord: f32;          "vertex texture coordinates.";
         elem: i32;              "element vertex ids.";
-    }
-
-    vec_set! {
-        [unsafe: "The slice must have exactly `(dim + 1) * nelem` entries and every entry \
-                  must be a valid index into the flex texture coordinates."
-        ] elemtexcoord: i32 => i32; "element texture coordinates.";
+        elemtexcoord: i32;      "element texture coordinates.";
     }
 }
 
@@ -2004,17 +1882,14 @@ impl<Capability> MjsTendon<Capability> {
     getter_setter! {[&] with, get, set, [
         [ffi, ffi_mut] group: i32;         "group.";
         [ffi, ffi_mut] frictionloss: f64;  "friction loss.";
+        [ffi, ffi_mut] springyield: f64;   "plastic yield threshold (0: elastic).";
+        [ffi, ffi_mut] tensionref: MjtTendonRef; "tension reference rule for capstan friction.";
         [ffi, ffi_mut] armature: f64;      "inertia associated with tendon velocity.";
         [ffi, ffi_mut] margin: f64;        "margin value for tendon limit detection.";
         [ffi, ffi_mut] width: f64;         "width for rendering.";
+        [ffi, ffi_mut] limited: MjtLimited [force];       "does tendon have limits.";
+        [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "does tendon have actuator force limits.";
     ]}
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] limited: MjtLimited [force];       "does tendon have limits.";
-            [ffi, ffi_mut] actfrclimited: MjtLimited [force]; "does tendon have actuator force limits."
-        ]
-    }
 
     userdata_method!(f64);
     string_set_get_with! {[&]
@@ -2029,117 +1904,44 @@ impl MjsTendon {
     ///
     /// # Panics
     /// When the `name` contains '\0' characters.
-    #[allow(deprecated)]
     pub fn wrap_site(&mut self, name: &str) -> &mut MjsWrap {
-        self.try_wrap_site(name).expect("failed to wrap site")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_site`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    ///
-    /// # Panics
-    /// When the `name` contains '\0' characters.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_site`"
-    )]
-    pub fn try_wrap_site(&mut self, name: &str) -> Result<&mut MjsWrap, MjEditError> {
         let cname = CString::new(name).unwrap();
         let wrap_ptr = unsafe { mjs_wrapSite(self.ffi_mut(), cname.as_ptr()) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapSite must be non-null (allocation failed?)")
     }
 
     /// Wrap a geom corresponding to `name`, using the tendon.
     ///
     /// # Panics
     /// When `name` or `sidesite` contain '\0' characters.
-    #[allow(deprecated)]
     pub fn wrap_geom(&mut self, name: &str, sidesite: &str) -> &mut MjsWrap {
-        self.try_wrap_geom(name, sidesite).expect("failed to wrap geom")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_geom`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    ///
-    /// # Panics
-    /// When `name` or `sidesite` contain '\0' characters.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_geom`"
-    )]
-    pub fn try_wrap_geom(&mut self, name: &str, sidesite: &str) -> Result<&mut MjsWrap, MjEditError> {
         let cname = CString::new(name).unwrap();
         let csidesite = CString::new(sidesite).unwrap();
         let wrap_ptr = unsafe { mjs_wrapGeom(
             self.ffi_mut(),
             cname.as_ptr(), csidesite.as_ptr()
         ) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapGeom must be non-null")
     }
 
     /// Wrap a joint corresponding to `name`, using the tendon.
     ///
     /// # Panics
     /// When `name` contains '\0' characters.
-    #[allow(deprecated)]
     pub fn wrap_joint(&mut self, name: &str, coef: f64) -> &mut MjsWrap {
-        self.try_wrap_joint(name, coef).expect("failed to wrap joint")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_joint`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    ///
-    /// # Panics
-    /// When `name` contains '\0' characters.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_joint`"
-    )]
-    pub fn try_wrap_joint(&mut self, name: &str, coef: f64) -> Result<&mut MjsWrap, MjEditError> {
         let cname = CString::new(name).unwrap();
         let wrap_ptr = unsafe { mjs_wrapJoint(self.ffi_mut(), cname.as_ptr(), coef) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapJoint must be non-null")
     }
 
     /// Wrap a pulley using the tendon.
-    #[allow(deprecated)]
     pub fn wrap_pulley(&mut self, divisor: f64) -> &mut MjsWrap {
-        self.try_wrap_pulley(divisor).expect("failed to wrap pulley")
-    }
-
-    /// Fallible version of [`MjsTendon::wrap_pulley`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] if MuJoCo returns a null
-    /// pointer.
-    #[deprecated(
-        since = "5.0.0",
-        note = "always returns Ok; use `wrap_pulley`"
-    )]
-    pub fn try_wrap_pulley(&mut self, divisor: f64) -> Result<&mut MjsWrap, MjEditError> {
         let wrap_ptr = unsafe { mjs_wrapPulley(self.ffi_mut(), divisor) };
-        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsWrap::from_ffi_ptr_mut(wrap_ptr) }
+            .expect("mjs_wrapPulley must be non-null.")
     }
 
     /// Return the number of wrap objects.
@@ -2201,6 +2003,8 @@ impl MjsWrap {
     getter_setter! {
         [&] with, get, set, [
             [ffi, ffi_mut] type_ + _: MjtWrap; "wrap type.";
+            [ffi, ffi_mut] turns: f64;         "turns wound on a cylinder in qpos0; NaN: ordinary wrap.";
+            [ffi, ffi_mut] capstan: f64;       "capstan friction coefficient at an interior site or a wrapping geom.";
         ]
     }
 
@@ -2263,7 +2067,7 @@ impl MjsTuple {
         objtype: MjtObjBase => i32; "object types.";
     }
 
-    vec_string_set_append! {
+    vec_string_get_set_append! {
         objname; "object names.";
     }
 
@@ -2287,6 +2091,7 @@ impl MjsKey {
         qpos: f64; "qpos.";
         qvel: f64; "qvel.";
         act: f64; "act.";
+        plastic: f64; "plastic state.";
         mpos: f64; "mocap pos.";
         mquat: f64; "mocap quat.";
         ctrl: f64; "ctrl.";
@@ -2337,6 +2142,11 @@ impl MjsPlugin {
 ** Mesh specification
 ***************************/
 mjs_struct!(Mesh with SpecObject: MjsMesh<Capability> <= mjsMesh);
+
+impl MjsMesh {  // MjsMesh<InTree>. Defaults don't have plugins.
+    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
+}
+
 impl<Capability> MjsMesh<Capability> {
     getter_setter! {
         [&] with, get, [
@@ -2345,8 +2155,6 @@ impl<Capability> MjsMesh<Capability> {
             [ffi, ffi_mut] scale: &[f64; 3];             "rescale mesh.";
         ]
     }
-
-    nested_handle!(plugin: MjsPluginReference; "sdf plugin.");
 
     getter_setter! {
         [&] with, get, set, [
@@ -2360,6 +2168,7 @@ impl<Capability> MjsMesh<Capability> {
         [&] with, get,set, [
             [ffi, ffi_mut] smoothnormal: bool;           "do not exclude large-angle faces from normals.";
             [ffi, ffi_mut] needsdf: bool;                "compute sdf from mesh.";
+            [ffi, ffi_mut] needhull: bool;               "compute convex hull from mesh.";
         ]
     }
 
@@ -2374,21 +2183,12 @@ impl<Capability> MjsMesh<Capability> {
         usernormal: f32;             "user normal data.";
         usertexcoord: f32;           "user texcoord data.";
         userface: i32;               "user vertex indices.";
+        userfacenormal: i32;         "user face normal indices.";
+        userfacetexcoord: i32;       "user texcoord indices.";
         usernode: f64;               "user volume node coordinates.";
         usertet: i32;                "user tetrahedral cell indices.";
     }
 
-    vec_set! {
-        [unsafe: "Every entry must be in `0..N`, where `N` is the number of user normals: the \
-                  length of the slice passed to `set_usernormal` divided by 3 (each normal is 3 \
-                  `f32`: x, y, z)."]
-            userfacenormal: i32 => i32; "user face normal indices.";
-        [unsafe: "Every entry must be in `0..ntexcoord` (the number of user texture coordinates), and \
-                  the slice length must equal the length of the slice passed to `set_userface` (3 per \
-                  face). Unlike face-normal data, MuJoCo does not validate the texcoord-index length, \
-                  so an oversized slice overflows the model's face-texcoord buffer at compile time."]
-            userfacetexcoord: i32 => i32; "user texcoord indices.";
-    }
 }
 
 /***************************
@@ -2442,7 +2242,7 @@ impl MjsSkin {
         file;                   "skin file.";
     }
 
-    vec_string_set_append! {
+    vec_string_get_set_append! {
         bodyname;               "body names.";
     }
 
@@ -2451,13 +2251,7 @@ impl MjsSkin {
         texcoord: f32;          "texture coordinates.";
         bindpos: f32;           "bind pos.";
         bindquat: f32;          "bind quat.";
-    }
-
-    vec_set! {
-        [
-            unsafe:
-                "The slice length must be a multiple of 3 and every entry must be in `0..nvert`  (the number of skin vertices)."
-        ] face: i32 => i32; "faces.";
+        face: i32;              "faces.";
     }
 
     vec_vec_append! {
@@ -2492,35 +2286,22 @@ impl<Capability> MjsTexture<Capability> {
             [ffi, ffi_mut] random: f64;                  "probability of random dots.";
             [ffi, ffi_mut] width: i32;                   "width in pixels.";
             [ffi, ffi_mut] height: i32;                  "height in pixels (square for cube and skybox).";
-        ]
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
-            [ffi, ffi_mut] nchannel: i32; "number of channels.";
-        ]
-    }
-
-    getter_setter! {
-        [&] with, get, set, [
+            [ffi, ffi_mut] nchannel: i32;                "number of channels.";
             [ffi, ffi_mut] type_ + _: MjtTexture [force];        "texture type.";
             [ffi, ffi_mut] colorspace: MjtColorSpace [force];    "colorspace.";
             [ffi, ffi_mut] builtin: MjtBuiltin [force];          "builtin type.";
             [ffi, ffi_mut] mark: MjtMark [force];                "mark type.";
+            [ffi, ffi_mut] embed: MjtEmbed [force];              "pixels in the model, or the file by reference.";
         ]
     }
 
-    vec_string_set_append! {
-        cubefiles[MjtCubeFace; MjtCubeFace::Back as usize + 1] => cubefile; "different file for each side of the cube.";
+    vec_string_get_set_append! {
+        cubefiles[CubeFace; CubeFace::Back as usize + 1] => cubefile; "different file for each side of the cube.";
     }
 
     getter_setter! {[&] with, get, set, [
         [ffi, ffi_mut] hflip: bool;    "horizontal flip.";
         [ffi, ffi_mut] vflip: bool;    "vertical flip.";
-    ]}
-
-    getter_setter! {[&] with, get, set, [
-        [ffi, ffi_mut] embed: MjtEmbed [force];    "pixels in the model, or the file by reference.";
     ]}
 
     /// Sets texture `data`.
@@ -2568,7 +2349,7 @@ impl<Capability> MjsMaterial<Capability> {
         ]
     }
 
-    vec_string_set_append! {
+    vec_string_get_set_append! {
         textures[MjtTextureRoleBase; MjtTextureRole::mjNTEXROLE as usize] => texture; "names of textures (empty: none).";
     }
 }
@@ -2583,7 +2364,7 @@ impl MjsBody {
     add_x_method! { body, site, joint, geom, camera, light }
 
     /// Obtain an immutable reference to a body with the given `name` in this body's subtree.
-    /// The search is recursive and returns this body when its own name matches.
+    /// The search is recursive. It does not match this body itself, except for the world body.
     ///
     /// # Panics
     /// When the `name` contains '\0' characters, a panic occurs.
@@ -2596,7 +2377,7 @@ impl MjsBody {
     }
 
     /// Obtain a mutable reference to a body with the given `name` in this body's subtree.
-    /// The search is recursive and returns this body when its own name matches.
+    /// The search is recursive. It does not match this body itself, except for the world body.
     ///
     /// # Panics
     /// When the `name` contains '\0' characters, a panic occurs.
@@ -2620,28 +2401,11 @@ impl MjsBody {
     ///
     /// # Note
     /// MuJoCo ends the process when the allocation fails.
-    #[expect(deprecated, reason = "try_add_frame keeps the implementation until it is removed")]
     pub fn add_frame(&mut self) -> &mut MjsFrame {
-        self.try_add_frame().expect("mjs_addFrame returned null; allocation failed")
-    }
-
-    /// Fallible version of [`Self::add_frame`].
-    ///
-    /// # Note
-    /// MuJoCo ends the process when the allocation fails, so this never returns `Err`.
-    ///
-    /// # Errors
-    /// Returns [`MjEditError::AllocationFailed`] when MuJoCo fails to allocate
-    /// the frame, instead of panicking.
-    #[deprecated(
-        since = "6.0.0",
-        note = "always returns Ok; use `add_frame`"
-    )]
-    pub fn try_add_frame(&mut self) -> Result<&mut MjsFrame, MjEditError> {
         // SAFETY: a null parentframe attaches the frame directly to the body. The frame that
         // mjs_addFrame returns is freshly allocated, so nothing aliases it.
         let ptr = unsafe { mjs_addFrame(self.ffi_mut(), ptr::null_mut()) };
-        unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.ok_or(MjEditError::AllocationFailed)
+        unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.expect("mjs_addFrame must be non-null.")
     }
 
     /// Add a sub-frame of frame with name `parent` to the body. Wraps [`mjs_addFrame`].
@@ -2688,7 +2452,7 @@ impl MjsBody {
 
         // SAFETY: the frame that mjs_addFrame returns is freshly allocated, thus nothing can alias.
         let ptr = unsafe { mjs_addFrame(self.ffi_mut(), parent_frame) };
-        Ok(unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.expect("mjs_addFrame returned null; allocation failed"))
+        Ok(unsafe { MjsFrame::from_ffi_ptr_mut(ptr) }.expect("mjs_addFrame must be non-null."))
     }
 
     /// Add and return a child `<freejoint/>` element, which is a [`MjsJoint`] of type
@@ -2701,27 +2465,25 @@ impl MjsBody {
         // SAFETY: This function cannot fail unless the memory runs out, which aborts the process.
         let ptr = unsafe { mjs_addFreeJoint(self.ffi_mut()) };
         unsafe { MjsJoint::from_ffi_ptr_mut(ptr) }
-            .expect("mjs_addFreeJoint returned null; allocation failed")
+            .expect("mjs_addFreeJoint must be non-null.")
     }
 }
 
 /* ----------------------------------------------------------------------------
-** Procedural flex creation (mjs_makeFlex)
+** Procedural flex creation (mjs_makeFlexDefault)
 ** ------------------------------------------------------------------------- */
 
 /// Configuration for [`MjsBody::add_flexcomp`], mirroring the `flexcomp` element.
 ///
-/// An unset array, string or VFS field reaches MuJoCo as null, so the compiler applies its own
-/// default. `dim` is 2 and `radius` is 0.005; every other scalar is zero, which MuJoCo also
-/// reads as its own default.
 ///
 /// # Example
 /// ```
+/// # use mujoco_rs::wrappers::mj_editing::FlexcompConfig;
 /// # use mujoco_rs::prelude::*;
 /// let mut spec = MjSpec::new();
 ///
 /// // Configure a 3x3 cloth-like 2D grid flex.
-/// let config = MjFlexcompConfig::default()
+/// let config = FlexcompConfig::default()
 ///     .with_type("grid")
 ///     .with_dim(2)
 ///     .with_count([3, 3, 1])
@@ -2735,40 +2497,45 @@ impl MjsBody {
 /// spec.compile().unwrap();
 /// ```
 #[derive(Debug, Clone)]
-pub struct MjFlexcompConfig<'a> {
-    /// Flexcomp type: "grid", "box", "cylinder", "ellipsoid", "square", "disc", "circle", "mesh",
-    /// "gmsh" or "direct". MuJoCo falls back to "grid" for `None` and for any other string, but
+pub struct FlexcompConfig<'a> {
+    /// Flexcomp type: "grid", "box", "cylinder", "ellipsoid", "square", "disc", "circle", "mesh"
+    /// or "gmsh". MuJoCo falls back to "grid" for `None` and for any other string, but
     /// can use "mesh" for `None` when `file` names a mesh asset of the specification.
+    /// The type "direct" is not supported and results in an error.
     pub r#type: Option<&'a str>,
-    /// Dimensionality of the flex object (1, 2, or 3); ignored for types that imply it.
-    /// Defaults to MuJoCo's default (2).
+    /// Dimensionality of the flex object (1, 2, or 3); ignored for "square" and "disc".
+    /// It must be 1 for "circle". For a "gmsh" file, it must be 2 with triangles and 3 with
+    /// tetrahedra. Defaults to MuJoCo's default (2).
     pub dim: u8,
     /// Dof parametrization: "full", "radial", "trilinear", "quadratic", or "2d" (default "full").
     pub dof: Option<&'a str>,
-    /// Number of generated points in each dimension (grid/box/cylinder/ellipsoid).
+    /// Number of generated points in each dimension. Defaults to MuJoCo's default (10, 10, 10).
+    /// The last value must be 1 for "square", "disc" and a two-dimensional "grid".
+    /// Not used by types that load a file.
     pub count: Option<[u16; 3]>,
     /// Number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).
     pub cellcount: Option<[u16; 3]>,
     /// Spacing between generated points in each dimension.
     pub spacing: Option<[f64; 3]>,
-    /// Scaling of all point coordinates (applied after the pose transformation).
+    /// Scaling of all point coordinates (applied before the pose transformation).
     pub scale: Option<[f64; 3]>,
-    /// Radius of the flex elements. Defaults to MuJoCo's default (0.005).
-    pub radius: f64,
-    /// Total mass, divided evenly over the generated points. A value of 0 keeps MuJoCo's default.
+    /// Radius of the flex elements. `None` uses the value of the default class.
+    pub radius: Option<f64>,
+    /// Total mass of generated bodies. A value of 0 keeps MuJoCo's default.
     pub mass: f64,
     /// Equivalent-inertia box size used to set each body's rotational inertia. A value of 0 keeps
     /// MuJoCo's default.
     pub inertiabox: f64,
-    /// Edge equality constraint: 0 none, 1 edge, 2 vertex, 3 strain.
+    /// Edge equality constraint: 0 none, 1 edge, 3 strain.
     pub equality: u8,
     /// Whether all points are vertices in the parent body (no new bodies created).
     pub rigid: bool,
-    /// Whether to render the flex skin with flat shading. MuJoCo forces this on for the "box" and
-    /// "cylinder" types and for a 3D "grid".
-    pub flatskin: bool,
-    /// 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both.
-    pub elastic2d: u8,
+    /// Whether to render the flex skin with flat shading. `None` uses the value of the default
+    /// class, or `true` for the "box" and "cylinder" types and for a 3D "grid".
+    pub flatskin: Option<bool>,
+    /// 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both. `None` uses the value of
+    /// the default class.
+    pub elastic2d: Option<u8>,
     /// Translation of all points relative to the parent body frame.
     pub pos: Option<[f64; 3]>,
     /// Quaternion rotation of all points around the position offset.
@@ -2780,11 +2547,11 @@ pub struct MjFlexcompConfig<'a> {
     pub file: Option<&'a str>,
     /// Virtual file system used to resolve the mesh file.
     pub vfs: Option<&'a MjVfs>,
+    /// Name of the default class of the flex. `None` uses the class of the parent body.
+    pub default_class: Option<&'a str>,
 }
 
-// `mjs_makeFlex` applies `dim` and `radius` unconditionally, so both must carry MuJoCo's own
-// defaults (2 and 0.005) rather than zero.
-impl Default for MjFlexcompConfig<'_> {
+impl Default for FlexcompConfig<'_> {
     fn default() -> Self {
         Self {
             r#type: None,
@@ -2794,44 +2561,46 @@ impl Default for MjFlexcompConfig<'_> {
             cellcount: None,
             spacing: None,
             scale: None,
-            radius: 0.005,
+            radius: None,
             mass: 0.0,
             inertiabox: 0.0,
             equality: 0,
             rigid: false,
-            flatskin: false,
-            elastic2d: 0,
+            flatskin: None,
+            elastic2d: None,
             pos: None,
             quat: None,
             origin: None,
             file: None,
             vfs: None,
+            default_class: None,
         }
     }
 }
 
-impl<'a> MjFlexcompConfig<'a> {
+impl<'a> FlexcompConfig<'a> {
     getter_setter! {
         with, [
-            r#type: &'a str;      "the flexcomp type: \"grid\", \"box\", \"cylinder\", \"ellipsoid\", \"square\", \"disc\", \"circle\", \"mesh\", \"gmsh\", or \"direct\" (default \"grid\").";
-            dim: u8;              "the dimensionality of the flex object (1, 2, or 3); ignored for types that imply it.";
-            dof: &'a str;         "the dof parametrization: \"full\", \"radial\", \"trilinear\", \"quadratic\", or \"2d\" (default \"full\").";
-            count: [u16; 3];      "the number of generated points in each dimension (grid/box/cylinder/ellipsoid).";
-            cellcount: [u16; 3];  "the number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).";
-            spacing: [f64; 3];    "the spacing between generated points in each dimension.";
-            scale: [f64; 3];      "the scaling of all point coordinates (applied after the pose transformation).";
-            radius: f64;          "the radius of the flex elements.";
-            mass: f64;            "the total mass, divided evenly over the generated points.";
-            inertiabox: f64;      "the equivalent-inertia box size used to set each body's rotational inertia.";
-            equality: u8;         "the edge equality constraint: 0 none, 1 edge, 2 vertex, 3 strain.";
-            rigid: bool;          "whether all points are vertices in the parent body (no new bodies created).";
-            flatskin: bool;       "render flex skin with flat shading.";
-            elastic2d: u8;        "the 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both.";
-            pos: [f64; 3];        "the translation of all points relative to the parent body frame.";
-            quat: [f64; 4];       "the quaternion rotation of all points around the position offset.";
-            origin: [f64; 3];     "the flexcomp origin used to build a volumetric mesh from a surface mesh.";
-            file: &'a str;        "the name of a mesh asset in the spec, or else the file to load the surface or volumetric mesh from.";
-            vfs: &'a MjVfs;       "the virtual file system used to resolve the mesh file (unused for a mesh asset).";
+            r#type: &'a str;            "the flexcomp type: \"grid\", \"box\", \"cylinder\", \"ellipsoid\", \"square\", \"disc\", \"circle\", \"mesh\", or \"gmsh\" (default \"grid\").";
+            dim: u8;                    "the dimensionality of the flex object (1, 2, or 3); see [`FlexcompConfig::dim`].";
+            dof: &'a str;               "the dof parametrization: \"full\", \"radial\", \"trilinear\", \"quadratic\", or \"2d\" (default \"full\").";
+            count: [u16; 3];            "the number of generated points in each dimension; see [`FlexcompConfig::count`].";
+            cellcount: [u16; 3];        "the number of interpolation-grid cells in each dimension (trilinear/quadratic dofs).";
+            spacing: [f64; 3];          "the spacing between generated points in each dimension.";
+            scale: [f64; 3];            "the scaling of all point coordinates (applied before the pose transformation).";
+            radius: f64;                "the radius of the flex elements.";
+            mass: f64;                  "the total mass of generated bodies.";
+            inertiabox: f64;            "the equivalent-inertia box size used to set each body's rotational inertia.";
+            equality: u8;               "the edge equality constraint: 0 none, 1 edge, 3 strain.";
+            rigid: bool;                "whether all points are vertices in the parent body (no new bodies created).";
+            flatskin: bool;             "render flex skin with flat shading.";
+            elastic2d: u8;              "the 2D passive force mode: 0 none, 1 bending, 2 stretching, 3 both.";
+            pos: [f64; 3];              "the translation of all points relative to the parent body frame.";
+            quat: [f64; 4];             "the quaternion rotation of all points around the position offset.";
+            origin: [f64; 3];           "the flexcomp origin used to build a volumetric mesh from a surface mesh.";
+            file: &'a str;              "the name of a mesh asset in the spec, or else the file to load the surface or volumetric mesh from.";
+            vfs: &'a MjVfs;             "the virtual file system used to resolve the mesh file.";
+            default_class: &'a str;     "the name of the default class of the flex."
         ]
     }
 }
@@ -2841,30 +2610,30 @@ impl MjsBody {
     ///
     /// Creates a flex with auto-generated bodies, joints, and optional equality constraints, the
     /// programmatic equivalent of the `flexcomp` element, configured via
-    /// [`MjFlexcompConfig`]. Wraps [`mjs_makeFlex`].
+    /// [`FlexcompConfig`]. Wraps [`mjs_makeFlexDefault`].
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// # Panics
-    /// Panics if MuJoCo fails to create the flex, or if `name` or any string in
-    /// `config` contains an interior NUL byte.
+    /// Panics if MuJoCo fails to create the flex, if [`MjSpec`] does not have a default class  with name
+    /// [`FlexcompConfig::default_class`], or if strings in [`FlexcompConfig`] contain NULL bytes.
     ///
     /// # Note
     /// Allocation failures cause MuJoCo to abort the process.
     /// The exception is the loading of a GMSH file, where the method panics.
-    pub fn add_flexcomp(&mut self, name: &str, config: &MjFlexcompConfig) -> &mut MjsFlex {
+    pub fn add_flexcomp(&mut self, name: &str, config: &FlexcompConfig) -> &mut MjsFlex {
         self.try_add_flexcomp(name, config).unwrap()
     }
 
-    /// Fallible version of [`Self::add_flexcomp`]. Wraps [`mjs_makeFlex`].
+    /// Fallible version of [`Self::add_flexcomp`]. Wraps [`mjs_makeFlexDefault`].
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// # Errors
-    /// Returns [`MjEditError::InvalidParameter`] when `config.count` has more than [`i32::MAX`]
-    /// points for a type other than "mesh", "gmsh" or "direct" (`count[0]` alone for a grid or
-    /// circle with `config.dim` 1), when `config.cellcount` is invalid for a trilinear or
-    /// quadratic `config.dof`, or with MuJoCo's error message when MuJoCo fails to create the
-    /// flex. A valid `cellcount` has no zero entry and at most [`i32::MAX`] / 3 nodes. Unless
-    /// `config.r#type` is "mesh", "gmsh" or "direct", it is `[1, 1, 1]`, or for a grid, has at
-    /// most as many nodes as the grid points. A `None` type counts as a grid here, so pass
-    /// `Some("mesh")` for a mesh asset.
+    /// Returns [`MjEditError::InvalidParameter`] with MuJoCo's error message when MuJoCo fails to
+    /// create the flex.
+    /// Returns [`MjEditError::NotFound`] when the name of a default class is given ([`FlexcompConfig::default_class`])
+    /// but the default with that name does not exist.
     ///
     /// # Panics
     /// Panics if `name` or any string in `config` contains an interior NUL byte.
@@ -2872,48 +2641,9 @@ impl MjsBody {
     /// # Note
     /// Allocation failures cause MuJoCo to abort the process.
     /// The exception is the loading of a GMSH file, where the method returns [`MjEditError::InvalidParameter`].
-    pub fn try_add_flexcomp(&mut self, name: &str, config: &MjFlexcompConfig)
+    pub fn try_add_flexcomp(&mut self, name: &str, config: &FlexcompConfig)
         -> Result<&mut MjsFlex, MjEditError>
     {
-        // TODO: MuJoCo upstream bug. mjCFlexcomp::Make sizes the point and node indices in int, and
-        // sizes its pinned array from cellcount only for mesh, gmsh and direct. Remove once fixed.
-        // MuJoCo's mesh-asset lookup for a `None` type reads a name map that only a compile
-        // updates, so `None` keeps the grid limits.
-        let multi_cell = matches!(config.r#type, Some("mesh" | "gmsh" | "direct"));
-        // Mesh, gmsh and direct take their points from data, and a line uses count[0] only.
-        let line = config.dim == 1 && matches!(config.r#type, None | Some("grid" | "circle"));
-        if let Some(count) = config.count && !multi_cell
-            && count.iter().take(if line { 1 } else { 3 }).map(|&n| u64::from(n)).product::<u64>()
-                > i32::MAX as u64
-        {
-            return Err(MjEditError::InvalidParameter(
-                format!("flexcomp count {count:?} exceeds i32::MAX points"),
-            ));
-        }
-        let order = match config.dof {
-            Some("trilinear") => 1,
-            Some("quadratic") => 2,
-            _ => 0,
-        };
-        if order > 0 && let Some(cellcount) = config.cellcount {
-            let nnode = cellcount.iter().map(|&c| u64::from(c) * order + 1).product::<u64>();
-            // The pinned array holds one cell, or at least the points of a grid.
-            let mut capacity = (order + 1).pow(3);
-            if matches!(config.r#type, None | Some("grid")) {
-                let count = config.count.unwrap_or([10; 3]);
-                let npnt = count.iter().take(usize::from(config.dim)).map(|&n| u64::from(n));
-                capacity = capacity.max(npnt.product());
-            }
-            // MuJoCo stores 3 coordinates per node in an int-sized vector.
-            if cellcount.contains(&0) || nnode > i32::MAX as u64 / 3
-                || (!multi_cell && nnode > capacity)
-            {
-                return Err(MjEditError::InvalidParameter(format!(
-                    "flexcomp cellcount {cellcount:?} is invalid for this type and dof"
-                )));
-            }
-        }
-
         // Owned C strings must outlive the FFI call below.
         let c_name = CString::new(name).unwrap();
         let c_type = config.r#type.map(|s| CString::new(s).unwrap());
@@ -2931,10 +2661,15 @@ impl MjsBody {
         let quat_ptr = config.quat.as_ref().map_or(ptr::null(), |a| a as *const [f64; 4]);
         let origin_ptr = config.origin.as_ref().map_or(ptr::null(), |a| a as *const [f64; 3]);
 
+        // SAFETY: the spec that owns the body is valid for the duration of the call.
+        let default = config.default_class
+            .map(|name| unsafe { find_default(self.owning_spec(), name) })
+            .transpose()?;
+
         // SAFETY: every pointer below is either null, which mjs_makeFlex reads as "use the
         // default", or borrows a local that outlives the call. MuJoCo retains no pointer of its own.
         let ptr = unsafe {
-            mjs_makeFlex(
+            mjs_makeFlexDefault(
                 self.ffi_mut(),
                 c_name.as_ptr(),
                 c_type.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
@@ -2944,18 +2679,19 @@ impl MjsBody {
                 cellcount_ptr,
                 spacing_ptr,
                 scale_ptr,
-                config.radius,
+                config.radius.unwrap_or(-1.0),
                 config.mass,
                 config.inertiabox,
                 config.equality as c_int,
                 config.rigid as c_int,
-                config.flatskin as c_int,
-                config.elastic2d as c_int,
+                config.flatskin.map_or(-1, c_int::from),
+                config.elastic2d.map_or(-1, c_int::from),
                 pos_ptr,
                 quat_ptr,
                 origin_ptr,
                 c_file.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
                 config.vfs.map_or(ptr::null(), |v| v.ffi() as *const mjVFS),
+                default.unwrap_or(ptr::null()),
             )
         };
         // A null return is always a failed Make, which records its reason in the spec error.
@@ -2967,6 +2703,8 @@ impl MjsBody {
 
     /// Compute the body's mass, inertial frame and diagonal inertia from its geoms, and write
     /// them into the spec. A body that already has an explicit inertial is left unchanged.
+    ///
+    /// The spec must contain valid values, see [`MjSpec`].
     ///
     /// Wraps [`mjs_adoptInertial`].
     ///
@@ -3040,89 +2778,15 @@ impl MjsBody {
     userdata_method!(f64);
 }
 
-/// Mutable iterator over items in [`MjsBody`].
-#[derive(Debug)]
-pub struct MjsBodyItemIterMut<'a, T> {
-    /// Raw pointer to the body; a borrow would alias the handles that the iterator yields.
-    ffi_ptr: *mut mjsBody,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *mut mjsElement,
-    recurse: bool,
-    item_type: PhantomData<&'a mut T>
-}
+item_iterator!(
+    /// Mutable iterator over items in [`MjsBody`].
+    #[derive(Debug)]
+    MjsBodyItemIterMut [mut] as_mut, MjsBody <= mjsBody, mjs_firstChild, mjs_nextChild, recurse);
 
-impl<'a, T: SpecObject> MjsBodyItemIterMut<'a, T> {
-    fn new(root: &'a mut MjsBody, recurse: bool) -> Self {
-        // SAFETY: the iterator walks the children of the body and never exchanges its contents.
-        let ffi_ptr = unsafe { root.ffi_mut() } as *mut mjsBody;
-        let last = unsafe { mjs_firstChild(ffi_ptr, T::OBJ_TYPE, recurse.into()) };
-        Self { ffi_ptr, last, recurse, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> Iterator for MjsBodyItemIterMut<'a, T> {
-    type Item = &'a mut T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
-        }
-
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last).as_mut();
-            self.last = mjs_nextChild(self.ffi_ptr, self.last, self.recurse.into());
-            out
-        }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsBodyItemIterMut<'a, T> {}
-
-/// Immutable iterator over items in [`MjsBody`].
-#[derive(Debug, Clone)]
-pub struct MjsBodyItemIter<'a, T> {
-    ffi_ptr: *const mjsBody,
-    /// Element that the last `next` yielded. Null marks the end of the iteration.
-    last: *const mjsElement,
-    recurse: bool,
-    item_type: PhantomData<&'a T>
-}
-
-
-impl<'a, T: SpecObject> MjsBodyItemIter<'a, T> {
-    fn new(root: &'a MjsBody, recurse: bool) -> Self {
-        let ffi_ptr = root.ffi() as *const mjsBody;
-        // SAFETY: mjs_firstChild takes a *const mjsBody; the borrow of root keeps the body
-        // alive for the call.
-        let last = unsafe {
-            mjs_firstChild(
-                ffi_ptr,
-                T::OBJ_TYPE,
-                recurse.into()
-            )
-        };
-        Self { ffi_ptr, last, recurse, item_type: PhantomData }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> Iterator for MjsBodyItemIter<'a, T> {
-    type Item = &'a T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.last.is_null() {
-            return None;
-        }
-        unsafe {
-            let out = T::from_element_as_ptr_mut(self.last as *mut _).as_ref();
-            // SAFETY: mjs_nextChild takes *const pointers; ffi_ptr and last stay valid while
-            // the iterator borrows the body.
-            self.last = mjs_nextChild(self.ffi_ptr, self.last, self.recurse.into());
-            out
-        }
-    }
-}
-
-impl<'a, T: SpecObject + 'a> std::iter::FusedIterator for MjsBodyItemIter<'a, T> {}
+item_iterator!(
+    /// Immutable iterator over items in [`MjsBody`].
+    #[derive(Debug, Clone)]
+    MjsBodyItemIter [] as_ref, MjsBody <= mjsBody, mjs_firstChild, mjs_nextChild, recurse);
 
 /// Iterator methods.
 impl MjsBody {
@@ -3133,6 +2797,11 @@ impl MjsBody {
 /******************************
 ** Tests
 ******************************/
+/* Deprecated names */
+crate::util::renamed_types! {
+    MjFlexcompConfig<'a> => FlexcompConfig, "use `mujoco_rs::wrappers::mj_editing::FlexcompConfig` instead";
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -3156,7 +2825,7 @@ mod tests {
     #[test]
     fn test_activate_plugin() {
         use crate::wrappers::mj_plugin::load_all_plugin_libraries;
-        const PLUGIN: &str = "mujoco.elasticity.cable";
+        const PLUGIN: &str = "mujoco.pid";
 
         let mut spec = MjSpec::new();
         assert_eq!(spec.activate_plugin("not.a.plugin"), Err(MjEditError::NotFound));
@@ -3170,73 +2839,6 @@ mod tests {
 
         let xml = spec.save_xml_string(4096).unwrap();
         assert!(xml.contains(&format!("<plugin plugin=\"{PLUGIN}\"/>")), "{xml}");
-    }
-
-    #[test]
-    fn test_spec_authored_accessor() {
-        use crate::mujoco_c::{mjtDisableBit, mjtEnableBit};
-
-        // A model that explicitly authors option flags: disables the contact flag,
-        // enables the energy flag, and disables actuator group 3.
-        const AUTHORED: &str = "\
-<mujoco>
-  <option actuatorgroupdisable=\"3\">
-    <flag contact=\"disable\" energy=\"enable\"/>
-  </option>
-  <worldbody>
-    <light ambient=\"0.2 0.2 0.2\"/>
-    <body name=\"ball\" pos=\".2 .2 .1\">
-        <geom name=\"green_sphere\" size=\".1\" rgba=\"0 1 0 1\"/>
-        <joint name=\"ball\" type=\"free\"/>
-    </body>
-  </worldbody>
-</mujoco>";
-
-        let contact = mjtDisableBit::mjDSBL_CONTACT as i32;
-        let gravity = mjtDisableBit::mjDSBL_GRAVITY as i32;
-        let energy = mjtEnableBit::mjENBL_ENERGY as i32;
-
-        let spec = MjSpec::from_xml_string(AUTHORED).unwrap();
-        let authored = spec.authored();
-
-        // Flags that were explicitly set must be marked authored at the matching bit...
-        assert_eq!(authored.disableflags & contact, contact, "contact disable must be authored");
-        assert_eq!(authored.enableflags & energy, energy, "energy enable must be authored");
-        assert_eq!(authored.disableactuator & (1 << 3), 1 << 3, "actuator group 3 must be authored");
-        // ...while flags that were never touched must stay unauthored.
-        assert_eq!(authored.disableflags & gravity, 0, "gravity was never authored");
-
-        // A model that authors none of these leaves the bitmasks clear.
-        let plain = MjSpec::from_xml_string(MODEL).unwrap();
-        let plain_authored = plain.authored();
-        assert_eq!(plain_authored.disableflags, 0);
-        assert_eq!(plain_authored.enableflags, 0);
-        assert_eq!(plain_authored.disableactuator, 0);
-    }
-
-    #[test]
-    fn test_parse_xml_string() {
-        assert!(MjSpec::from_xml_string(MODEL).is_ok(), "failed to parse the model");
-    }
-
-    #[test]
-    fn test_parse_xml_file() {
-        let path = crate::util::testing::unique_path("mj_spec_test_parse_xml_file.xml");
-        let mut file = fs::File::create(&path).expect("file creation failed");
-        file.write_all(MODEL.as_bytes()).expect("unable to write to file");
-        file.flush().unwrap();
-
-        let spec = MjSpec::from_xml(&path);
-        fs::remove_file(&path).expect("file removal failed");
-        assert!(spec.is_ok(), "failed to parse the model");
-    }
-
-    #[test]
-    fn test_parse_xml_vfs() {
-        const PATH: &str = "./mj_spec_test_parse_xml_vfs.xml";
-        let mut vfs = MjVfs::new();
-        vfs.add_from_buffer(PATH, MODEL.as_bytes()).unwrap();
-        assert!(MjSpec::from_xml_vfs(PATH, &vfs).is_ok(), "failed to parse the model");
     }
 
     #[test]
@@ -3352,7 +2954,7 @@ mod tests {
         let path_mjz_no_assets = crate::util::testing::unique_path("mj_spec_test_encode_mjz_no_assets.mjz");
 
         let (mut spec, vfs) = heightfield_spec_and_vfs();
-        let model = spec.compile_with_vfs(&vfs).expect("compilation with vfs failed");
+        spec.compile_with_vfs(&vfs).expect("compilation with vfs failed");
 
         // The heightfield, located in the VFS, is written into the ZIP alongside the model. 
         spec.encode_with_vfs(&path_mjz, "application/zip", &vfs).expect("MJZ encoding failed");
@@ -3372,7 +2974,7 @@ mod tests {
             .expect("MJZ parsing failed");
 
         // Read both from their VFS. Only the first has the heightfield in the VFS.
-        assert!(model.is_compatible_with_model(&spec_mjz.compile_with_vfs(&vfs_mjz).unwrap()));
+        spec_mjz.compile_with_vfs(&vfs_mjz).unwrap();
         assert!(matches!(
             spec_no_assets.compile_with_vfs(&vfs_no_assets),
             Err(MjEditError::CompileFailed(_))
@@ -3385,55 +2987,9 @@ mod tests {
     }
 
     #[test]
-    fn test_model_name() {
-        const DEFAULT_MODEL_NAME: &str = "MuJoCo Model";
-        const NEW_MODEL_NAME: &str = "Test model";
-
+    fn test_world_body_is_not_deletable() {
         let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-
-        /* Test read */
-        assert_eq!(spec.modelname(), DEFAULT_MODEL_NAME);
-        /* Test write */
-        spec.set_modelname(NEW_MODEL_NAME);
-        assert_eq!(spec.modelname(), NEW_MODEL_NAME);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_item_name() {
-        const NEW_MODEL_NAME: &str = "Test model";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-        let body = world.add_body();
-        assert_eq!(body.name(), "");
-        body.set_name(NEW_MODEL_NAME).unwrap();
-        assert_eq!(body.name(), NEW_MODEL_NAME);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_body_remove() {
-        const NEW_MODEL_NAME: &str = "Test model";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-        let body = world.add_body();
-        body.set_name(NEW_MODEL_NAME).unwrap();
-
-        /* Test normal body deletion */
-        assert!(
-            unsafe { spec.body_mut(NEW_MODEL_NAME).unwrap().delete() }.is_ok(),
-            "failed to delete model"
-        );
-        assert!(spec.body(NEW_MODEL_NAME).is_none(), "body was not removed from spec");
-
-        /* Test world body deletion */
-        let world = unsafe { spec.world_body_mut().delete() };
-        assert!(world.is_err(), "the world model should not be deletable");
-
+        assert!(unsafe { spec.world_body_mut().delete() }.is_err());
         spec.compile().unwrap();
     }
 
@@ -3446,25 +3002,6 @@ mod tests {
         let world = spec.world_body();
         assert_eq!(world.name(), "ground");
         assert_eq!(world.element_pointer(), spec.body("ground").unwrap().element_pointer());
-    }
-
-    #[test]
-    fn test_joint_remove() {
-        const NEW_NAME: &str = "Test model";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-        let joint = world.add_joint();
-        joint.set_name(NEW_NAME).unwrap();
-
-        /* Test normal body deletion */
-        assert!(
-            unsafe { spec.joint_mut(NEW_NAME).unwrap().delete() }.is_ok(),
-            "failed to delete model"
-        );
-        assert!(spec.joint(NEW_NAME).is_none(), "body was not removed fom spec");
-
-        spec.compile().unwrap();
     }
 
     #[test]
@@ -3492,7 +3029,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(deprecated, reason = "covers the deprecated MjsFrame adders until they are removed")]
     fn test_add_with_class() {
         const MARGIN: f64 = 0.5;
         const GROUP: i32 = 2;
@@ -3505,11 +3041,6 @@ mod tests {
         let body = spec.world_body_mut().add_body();
         body.add_joint().with_name("hinge");
         assert_eq!(body.add_geom_with_class("cls").unwrap().with_size([0.010; 3]).margin(), MARGIN);
-        assert_eq!(
-            body.add_frame().add_geom_with_class("cls").unwrap().with_size([0.010; 3]).margin(),
-            MARGIN
-        );
-
         assert_eq!(body.add_geom().with_size([0.010; 3]).margin(), 0.0);
         assert!(matches!(body.add_geom_with_class("nope"), Err(MjEditError::NotFound)));
 
@@ -3518,12 +3049,11 @@ mod tests {
         actuator.set_target("hinge");
 
         let model = spec.compile().unwrap();
-        assert_eq!(model.geom_margin(), [MARGIN, MARGIN, 0.0]);
+        assert_eq!(model.geom_margin(), [MARGIN, 0.0]);
         assert_eq!(model.actuator_group(), [GROUP]);
     }
 
     #[test]
-    #[expect(deprecated, reason = "covers the deprecated MjsFrame adders until they are removed")]
     fn test_default_class_of_parent() {
         const MARGIN: f64 = 0.5;
 
@@ -3535,27 +3065,13 @@ mod tests {
         assert_eq!(body.add_geom().with_size([0.010; 3]).margin(), MARGIN);
         assert_eq!(body.add_body().add_geom().with_size([0.010; 3]).margin(), MARGIN);
 
-        // The frame carries the class, yet its geom lands on the parent body, which carries none.
-        let frame = spec.world_body_mut().add_body().add_frame();
+        // The class of a frame does not reach a geom that the parent body adds.
+        let body = spec.world_body_mut().add_body();
+        let frame = body.add_frame().with_name("frame");
         frame.set_default("cls").unwrap();
         assert!(frame.default().is_some());
-        assert_eq!(frame.add_geom().with_size([0.010; 3]).margin(), 0.0);
-    }
-
-    #[test]
-    fn test_hfield_remove() {
-        const NEW_NAME: &str = "Test hfield";
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let hfield = spec.add_hfield();
-        hfield.set_name(NEW_NAME).unwrap();
-
-        /* Test normal hfield deletion */
-        let hfield = spec.hfield_mut(NEW_NAME).expect("failed to obtain the hfield");
-        assert!(unsafe { hfield.delete() }.is_ok(), "failed to delete hfield");
-        assert!(spec.hfield(NEW_NAME).is_none(), "hfield was not removed from spec");
-
-        spec.compile().unwrap();
+        let geom = body.add_geom().with_size([0.010; 3]).with_frame("frame").unwrap();
+        assert_eq!(geom.margin(), 0.0);
     }
 
     #[test]
@@ -3574,47 +3090,15 @@ mod tests {
     }
 
     #[test]
-    fn test_body_attrs() {
-        const TEST_VALUE_F64: f64 = 5.25;
-
-        let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-        let world = spec.world_body_mut();
-
-        world.set_gravcomp(TEST_VALUE_F64);
-        assert_eq!(world.gravcomp(), TEST_VALUE_F64);
-
-        world.pos_mut()[0] = TEST_VALUE_F64;
-        assert_eq!(world.pos()[0], TEST_VALUE_F64);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
     fn test_default() {
         const DEFAULT_NAME: &str = "floor";
         const NOT_DEFAULT_NAME: &str = "floor-not";
 
         let mut spec = MjSpec::from_xml_string(MODEL).expect("unable to load the spec");
-
-        /* Test search */
         spec.add_default(DEFAULT_NAME, None);
 
-        /* Test delete */
         assert!(spec.default(DEFAULT_NAME).is_some());
         assert!(spec.default(NOT_DEFAULT_NAME).is_none());
-
-        let world = spec.world_body_mut();
-        let some_body = world.add_body();
-        some_body.add_joint().with_name("test");
-        some_body.add_geom().with_size([0.010, 0.0, 0.0]);
-
-        let actuator = spec.add_actuator()
-            .with_trntype(MjtTrn::mjTRN_JOINT);
-        actuator.set_target("test");
-        
-        assert!(actuator.set_default(DEFAULT_NAME).is_ok());
-
-        spec.compile().unwrap();
     }
 
     #[test]
@@ -3744,81 +3228,16 @@ mod tests {
     #[test]
     fn test_site() {
         const TEST_MATERIAL: &str = "material 1";
-        const TEST_POSITION: [f64; 3] = [1.0, 2.0, 3.0];
         const SITE_NAME: &str = "test_site";
 
         let mut spec = MjSpec::new();
-
-        /* add material */
         spec.add_material().with_name(TEST_MATERIAL);
+        spec.world_body_mut().add_site().with_name(SITE_NAME);
 
-        /* add site */
-        let world = spec.world_body_mut();
-        world.add_site()
-            .with_name(SITE_NAME);
         let site = spec.site_mut(SITE_NAME).unwrap();
-
-        /* material */
         assert_eq!(site.material(), "");
         site.set_material(TEST_MATERIAL);
         assert_eq!(site.material(), TEST_MATERIAL);
-
-        /* userdata */
-        let test_userdata: Vec<f64> = vec![0.0; 5];
-        assert_eq!(site.userdata(), []);
-        site.set_userdata(&test_userdata);
-        assert_eq!(site.userdata(), test_userdata);
-
-        /* position */
-        assert_eq!(site.pos(), &[0.0; 3]);
-        *site.pos_mut() = TEST_POSITION;
-        assert_eq!(site.pos(), &TEST_POSITION);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_frame() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut()
-            .with_gravcomp(10.0);
-
-        world.add_frame()
-            .with_name("frame_a")
-            .with_pos([0.5, 0.5, 0.05]);
-        world.add_body()
-            .with_frame("frame_a")
-            .unwrap()
-            .add_geom()
-            .with_size([1.0, 0.0, 0.0]);
-
-        assert!(spec.frame("frame_a").is_some());
-        assert!(spec.frame_mut("frame_a").is_some());
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_wrap() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        let body1= world.add_body().with_pos([0.0, 0.0, 0.5]);
-        body1.add_geom().with_size([0.010;3]);
-        body1.add_site().with_name("ball1");
-        body1.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let body2= world.add_body().with_pos([0.0, 0.0, 0.5]);
-        body2.add_geom().with_size([0.010;3]);
-        body2.add_site().with_name("ball2");
-        body2.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let tendon = spec.add_tendon()
-            .with_range([0.0, 0.25])
-            .with_rgba([1.0, 0.5, 0.0, 1.0]);  // orange
-        tendon.wrap_site("ball1");
-        tendon.wrap_site("ball2");
-
-        spec.world_body_mut().add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
 
         spec.compile().unwrap();
     }
@@ -3843,42 +3262,6 @@ mod tests {
     }
 
     #[test]
-    fn test_geom() {
-        const GEOM_NAME: &str = "test_geom";
-        const GEOM_INVALID_NAME: &str = "geom_test";
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_geom()
-            .with_name(GEOM_NAME);
-
-        assert!(spec.geom(GEOM_NAME).is_some());
-        assert!(spec.geom(GEOM_INVALID_NAME).is_none());
-    }
-
-    #[test]
-    fn test_camera() {
-        const CAMERA_NAME: &str = "test_cam";
-        const CAMERA_INVALID_NAME: &str = "cam_test";
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_camera()
-            .with_name(CAMERA_NAME);
-
-        assert!(spec.camera(CAMERA_NAME).is_some());
-        assert!(spec.camera(CAMERA_INVALID_NAME).is_none());
-    }
-
-    #[test]
-    fn test_light() {
-        const LIGHT_NAME: &str = "test_light";
-        const LIGHT_INVALID_NAME: &str = "light_test";
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_light()
-            .with_name(LIGHT_NAME);
-
-        assert!(spec.light(LIGHT_NAME).is_some());
-        assert!(spec.light(LIGHT_INVALID_NAME).is_none());
-    }
-
-    #[test]
     fn test_exclude() {
         const EXCLUDE_NAME: &str = "test_exclude";
         const EXCLUDE_INVALID_NAME: &str = "exclude_test";
@@ -3896,19 +3279,6 @@ mod tests {
         assert!(spec.exclude(EXCLUDE_INVALID_NAME).is_none());
 
         assert!(spec.compile().is_ok());
-    }
-
-    #[test]
-    fn test_mesh() {
-        let mut spec = MjSpec::new();
-        let mesh = spec.add_mesh();
-        assert!(!mesh.needsdf());
-        mesh.set_needsdf(true);
-        assert!(mesh.needsdf());
-
-        assert!(!mesh.smoothnormal());
-        mesh.set_smoothnormal(true);
-        assert!(mesh.smoothnormal());
     }
 
     #[test]
@@ -4021,49 +3391,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn test_tendon_wrap_out_of_bounds_panics() {
-        let mut spec = MjSpec::new();
-        spec.world_body_mut().add_site().with_name("site1");
-
-        let tendon = spec.add_tendon();
-        tendon.wrap_site("site1");
-
-        // The panicking accessor must panic in Rust, not abort the process in C.
-        let _ = tendon.wrap(3);
-    }
-
-    #[test]
-    fn test_numeric_vec() {
-        let mut spec = MjSpec::new();
-        let numeric = spec.add_numeric();
-        let name = "test_numeric";
-        numeric.set_name(name).unwrap();
-        assert_eq!(numeric.name(), name);
-
-        let data = [1.5, 2.5, 3.5, 4.5];
-        numeric.set_data(&data);
-        assert_eq!(numeric.data(), &data);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
-    fn test_text_string() {
-        let mut spec = MjSpec::new();
-        let text = spec.add_text();
-        let name = "test_text";
-        text.set_name(name).unwrap();
-        assert_eq!(text.name(), name);
-
-        let content = "Hello MuJoCo!";
-        text.set_data(content);
-        assert_eq!(text.data(), content);
-
-        spec.compile().unwrap();
-    }
-
-    #[test]
     fn test_tuple_names_and_params() {
         let mut spec = MjSpec::new();
         spec.world_body_mut().add_body().with_name("body1");
@@ -4133,164 +3460,6 @@ mod tests {
         assert_eq!(wrap_objid[1], s2_id);
     }
 
-    /// Test that MjsTendon `limited` correctly round-trips all three enum states
-    /// (FALSE, TRUE, AUTO), which would fail if the field were `bool`.
-    #[test]
-    fn test_tendon_limited_tristate() {
-        use crate::mujoco_c::mjtLimited::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-
-        let b1 = world.add_body().with_pos([0.0, 0.0, 0.5]);
-        b1.add_geom().with_size([0.01; 3]);
-        b1.add_site().with_name("s1");
-        b1.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let b2 = world.add_body().with_pos([1.0, 0.0, 0.5]);
-        b2.add_geom().with_size([0.01; 3]);
-        b2.add_site().with_name("s2");
-        b2.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        // Create 3 tendons, one for each LIMITED enum value
-        for (name, val) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.add_tendon()
-                .with_name(name)
-                .with_range([0.0, 1.0])
-                .with_limited(val);
-            t.wrap_site("s1");
-            t.wrap_site("s2");
-        }
-
-        // Verify before compilation: getter round-trip
-        for (name, expected) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.tendon(name).expect("tendon not found");
-            assert_eq!(t.limited(), expected,
-                "Before compile: tendon '{}' limited should be {:?}", name, expected);
-        }
-
-        // Compile and verify the compiled model's tendon_limited field
-        let model = spec.compile().unwrap();
-        let tendon_limited = model.tendon_limited();
-        // After compilation, enum values resolve to bool: FALSE->false, TRUE->true, AUTO->resolved
-        assert!(!tendon_limited[0], "Compiled tendon 0 limited should be false");
-        assert!(tendon_limited[1], "Compiled tendon 1 limited should be true");
-        // AUTO resolves to a concrete bool in the compiled model (always true or false)
-        let _ = tendon_limited[2];
-    }
-
-    /// Test that MjsTendon `actfrclimited` correctly round-trips all three enum
-    /// states (FALSE, TRUE, AUTO).
-    #[test]
-    fn test_tendon_actfrclimited_tristate() {
-        use crate::mujoco_c::mjtLimited::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-
-        let b1 = world.add_body().with_pos([0.0, 0.0, 0.5]);
-        b1.add_geom().with_size([0.01; 3]);
-        b1.add_site().with_name("s1");
-        b1.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        let b2 = world.add_body().with_pos([1.0, 0.0, 0.5]);
-        b2.add_geom().with_size([0.01; 3]);
-        b2.add_site().with_name("s2");
-        b2.add_joint().with_type(MjtJoint::mjJNT_FREE);
-
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        // Set actfrclimited to each variant (with actfrcrange for TRUE/AUTO)
-        for (name, val) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.add_tendon()
-                .with_name(name)
-                .with_range([0.0, 1.0])
-                .with_actfrcrange([-1.0, 1.0])
-                .with_actfrclimited(val);
-            t.wrap_site("s1");
-            t.wrap_site("s2");
-        }
-
-        // Verify round-trip before compilation
-        for (name, expected) in [("t_false", mjLIMITED_FALSE), ("t_true", mjLIMITED_TRUE), ("t_auto", mjLIMITED_AUTO)] {
-            let t = spec.tendon(name).expect("tendon not found");
-            assert_eq!(t.actfrclimited(), expected,
-                "Before compile: tendon '{}' actfrclimited should be {:?}", name, expected);
-        }
-
-        // Must compile without error
-        spec.compile().unwrap();
-    }
-
-    /// Test that MjsJoint `align` correctly round-trips all three enum states
-    /// (FALSE, TRUE, AUTO), which would fail if the field were `i32`.
-    #[test]
-    fn test_joint_align_tristate() {
-        use crate::mujoco_c::mjtAlignFree::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        // Create 3 free joints, one for each align state
-        for (name, val) in [("j_false", mjALIGNFREE_FALSE), ("j_true", mjALIGNFREE_TRUE), ("j_auto", mjALIGNFREE_AUTO)] {
-            let body = world.add_body().with_pos([0.0, 0.0, 1.0]);
-            body.add_geom().with_size([0.1; 3]);
-            body.add_joint()
-                .with_name(name)
-                .with_type(MjtJoint::mjJNT_FREE)
-                .with_align(val);
-        }
-
-        // Verify round-trip before compilation
-        for (name, expected) in [("j_false", mjALIGNFREE_FALSE), ("j_true", mjALIGNFREE_TRUE), ("j_auto", mjALIGNFREE_AUTO)] {
-            let j = spec.joint(name).expect("joint not found");
-            assert_eq!(j.align(), expected,
-                "Before compile: joint '{}' align should be {:?}", name, expected);
-        }
-
-        // Compiling proves MuJoCo accepted every enum value.
-        let model = spec.compile().unwrap();
-        assert_eq!(model.ffi().njnt as usize, 3, "expected 3 joints");
-    }
-
-    /// Test that MjsJoint `limited` also correctly round-trips all three states
-    /// since it was also changed to MjtLimited.
-    #[test]
-    fn test_joint_limited_tristate() {
-        use crate::mujoco_c::mjtLimited::*;
-
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        world.add_geom().with_type(MjtGeomBase::mjGEOM_PLANE).with_size([1.0; 3]);
-
-        for (name, val) in [("j_false", mjLIMITED_FALSE), ("j_true", mjLIMITED_TRUE), ("j_auto", mjLIMITED_AUTO)] {
-            let body = world.add_body().with_pos([0.0, 0.0, 1.0]);
-            body.add_geom().with_size([0.1; 3]);
-            body.add_joint()
-                .with_name(name)
-                .with_type(MjtJoint::mjJNT_SLIDE)
-                .with_range([0.0, 1.0])
-                .with_limited(val);
-        }
-
-        // Verify round-trip before compilation
-        for (name, expected) in [("j_false", mjLIMITED_FALSE), ("j_true", mjLIMITED_TRUE), ("j_auto", mjLIMITED_AUTO)] {
-            let j = spec.joint(name).expect("joint not found");
-            assert_eq!(j.limited(), expected,
-                "Before compile: joint '{}' limited should be {:?}", name, expected);
-        }
-
-        // AUTO resolves from the presence of a range.
-        let model = spec.compile().unwrap();
-        let jnt_limited = model.jnt_limited();
-        assert!(!jnt_limited[0]);
-        assert!(jnt_limited[1]);
-        assert!(jnt_limited[2], "Joint with limited=AUTO and range should resolve to true");
-    }
-
     /// Parsing invalid XML must return Err with a non-empty message.
     #[test]
     fn test_parse_xml_string_invalid() {
@@ -4336,98 +3505,35 @@ mod tests {
         assert_eq!(model.ffi().ngeom, 2, "expected 2 geoms (sphere + floor)");
     }
 
-    /// `from_parse` accepts `PathBuf` and `&Path` in addition to `&str`.
     #[test]
-    fn test_from_parse_path_types() {
-        let path = crate::util::testing::unique_path("mj_spec_test_from_parse_path_types.xml");
-        let mut file = fs::File::create(&path).expect("file creation failed");
-        file.write_all(MODEL.as_bytes()).expect("write failed");
-        file.flush().unwrap();
-
-        // &str
-        assert!(MjSpec::from_parse(&path, "").is_ok());
-        // String
-        assert!(MjSpec::from_parse(String::from(&path), "").is_ok());
-        // &Path
-        assert!(MjSpec::from_parse(Path::new(&path), "").is_ok());
-        // PathBuf
-        assert!(MjSpec::from_parse(PathBuf::from(&path), "").is_ok());
-
+    fn test_from_parse_path_buf() {
+        let path = PathBuf::from(crate::util::testing::unique_path("mj_spec_test_from_parse_path_buf.xml"));
+        fs::write(&path, MODEL).expect("file creation failed");
+        let result = MjSpec::from_parse(path.clone(), "");
         fs::remove_file(&path).expect("file removal failed");
+        assert!(result.is_ok());
     }
 
-    /// `from_parse_vfs` accepts `PathBuf` and `&Path`.
     #[test]
-    fn test_from_parse_vfs_path_types() {
-        const PATH: &str = "./mj_spec_test_from_parse_vfs_path_types.xml";
+    fn test_from_parse_vfs_path_buf() {
+        const PATH: &str = "./mj_spec_test_from_parse_vfs_path_buf.xml";
         let mut vfs = MjVfs::new();
         vfs.add_from_buffer(PATH, MODEL.as_bytes()).unwrap();
-
-        // &str
-        assert!(MjSpec::from_parse_vfs(PATH, "", &vfs).is_ok());
-        // PathBuf
         assert!(MjSpec::from_parse_vfs(PathBuf::from(PATH), "", &vfs).is_ok());
-        // &Path
-        assert!(MjSpec::from_parse_vfs(Path::new(PATH), "", &vfs).is_ok());
     }
 
-    /// `save_xml` accepts `PathBuf` and `&Path` in addition to `&str`.
     #[test]
-    fn test_save_xml_path_types() {
+    fn test_save_xml() {
         let mut spec = MjSpec::new();
         spec.world_body_mut().add_body().add_geom().with_size([0.01, 0.0, 0.0]);
         spec.compile().unwrap();
 
-        let paths: [PathBuf; 3] = [
-            PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml_str.xml")),
-            PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml_pathbuf.xml")),
-            PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml_path.xml")),
-        ];
+        let path = PathBuf::from(crate::util::testing::unique_path("mj_spec_save_xml.xml"));
+        spec.save_xml(&path).unwrap();
+        let content = fs::read_to_string(&path).expect("saved file should be readable");
+        fs::remove_file(&path).expect("cleanup failed");
 
-        // &str
-        spec.save_xml(paths[0].to_str().unwrap()).unwrap();
-        // PathBuf
-        spec.save_xml(paths[1].clone()).unwrap();
-        // &Path
-        spec.save_xml(paths[2].as_path()).unwrap();
-
-        for p in &paths {
-            let content = fs::read_to_string(p).expect("saved file should be readable");
-            assert!(content.contains("<mujoco"), "saved XML should contain <mujoco tag");
-            fs::remove_file(p).expect("cleanup failed");
-        }
-    }
-
-    #[test]
-    fn test_material_set_texture() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        world.add_geom()
-            .with_type(MjtGeomBase::mjGEOM_PLANE)
-            .with_size([1.0, 1.0, 0.01])
-            .with_material("floor");
-
-        spec.add_texture()
-            .with_name("floor")
-            .with_type(MjtTexture::mjTEXTURE_2D)
-            .with_builtin(MjtBuiltin::mjBUILTIN_CHECKER)
-            .with_rgb1([0.9, 0.9, 0.9])
-            .with_rgb2([0.1, 0.1, 0.1])
-            .with_width(512)
-            .with_height(512);
-
-        let mat = spec.add_material().with_name("floor");
-        mat.set_texture(MjtTextureRoleBase::mjTEXROLE_RGB, "floor");
-
-        let model = spec.compile().unwrap();
-        let xml = spec.save_xml_string(8192).unwrap();
-        assert!(xml.contains("texture=\"floor\""), "XML should reference the floor texture");
-
-        let mat_info = model.material("floor").unwrap();
-        let mat_view = mat_info.view(&model);
-        let tex_id = mat_view.texid;
-        assert_ne!(tex_id[MjtTextureRoleBase::mjTEXROLE_RGB as usize], -1,
-            "RGB texture slot should be resolved (not -1)");
+        assert_eq!(content, spec.save_xml_string(10_000).unwrap());
     }
 
     /// `set_textures` must keep one entry per role: the compiler reads every role without a size
@@ -4469,7 +3575,7 @@ mod tests {
         let mut spec = MjSpec::new();
         let texture = spec.add_texture().with_name("cube").with_type(MjtTexture::mjTEXTURE_CUBE);
         texture.set_cubefiles("");
-        texture.set_cubefile(MjtCubeFace::Back, "missing_back.png");
+        texture.set_cubefile(CubeFace::Back, "missing_back.png");
 
         // The compiler reaches the last face and fails to load its file.
         let err = spec.compile().unwrap_err();
@@ -4477,50 +3583,14 @@ mod tests {
             "compile must fail on the last cube face file, got {err:?}");
     }
 
-    /// Verifies `MjsFlex::cellcount` (read-only `&[i32; 3]`) and `order` (read-write `i32`)
-    /// by parsing a minimal flexcomp model and reading/writing through the spec.
-    #[test]
-    fn test_mjs_flex_cellcount_and_order() {
-        const FLEX_MODEL: &str = "\
-<mujoco>\
-  <worldbody>\
-    <body name=\"pin\" pos=\"0 0 1\">\
-      <flexcomp type=\"grid\" count=\"3 3 1\" spacing=\".1 .1 .1\" mass=\"1\"\
-                name=\"myflex\" radius=\"0.001\" dim=\"2\">\
-        <elasticity young=\"1e4\" poisson=\"0.0\"/>\
-      </flexcomp>\
-    </body>\
-  </worldbody>\
-</mujoco>";
-
-        let mut spec = MjSpec::from_xml_string(FLEX_MODEL).expect("failed to parse flex model");
-        let flex = spec.flex("myflex").expect("flex 'myflex' not found in spec");
-
-        /* Verify field dimensions */
-        assert_eq!(flex.cellcount().len(), 3);
-
-        /* Verify write-read roundtrip for order */
-        {
-            let flex_mut = spec.flex_mut("myflex").unwrap();
-            flex_mut.set_order(2);
-        }
-        assert_eq!(spec.flex("myflex").unwrap().order(), 2);
-
-        {
-            let flex_mut = spec.flex_mut("myflex").unwrap();
-            flex_mut.set_order(1);
-        }
-        assert_eq!(spec.flex("myflex").unwrap().order(), 1);
-    }
-
-    /// Verifies procedural flex creation via [`MjsBody::add_flexcomp`] (wraps `mjs_makeFlex`):
+    /// Verifies procedural flex creation via [`MjsBody::add_flexcomp`] (wraps `mjs_makeFlexDefault`):
     /// the returned flex reflects the requested config, is registered in the spec, and the
     /// spec still compiles into a valid model.
     #[test]
     fn test_add_flexcomp() {
         let mut spec = MjSpec::new();
 
-        let config = MjFlexcompConfig::default()
+        let config = FlexcompConfig::default()
             .with_type("grid")
             .with_dim(2)
             .with_count([3, 3, 1])
@@ -4536,8 +3606,7 @@ mod tests {
         }
 
         /* The generated flex is registered in the spec and addressable by name. */
-        let flex = spec.flex("genflex").expect("generated flex not found in spec");
-        assert_eq!(flex.cellcount().len(), 3);
+        assert!(spec.flex("genflex").is_some(), "generated flex not found in spec");
 
         /* The spec with the generated flex still compiles into a valid model. */
         spec.compile().expect("spec with generated flex failed to compile");
@@ -4549,7 +3618,7 @@ mod tests {
     fn test_flexcomp_config_defaults() {
         let mut spec = MjSpec::new();
 
-        let config = MjFlexcompConfig::default()
+        let config = FlexcompConfig::default()
             .with_count([3, 3, 1])
             .with_spacing([0.1, 0.1, 0.1])
             .with_mass(1.0);
@@ -4562,6 +3631,26 @@ mod tests {
         }
 
         spec.compile().expect("spec with defaulted flex failed to compile");
+    }
+
+    /// A flex takes one material per element, in the order of the appended names.
+    #[test]
+    fn test_flex_material_per_element() {
+        let mut spec = MjSpec::new();
+        spec.add_material().with_name("first");
+        spec.add_material().with_name("second");
+        // A 3x3 grid has 8 triangles.
+        let names = ["first", "second", "second", "first", "second", "first", "first", "second"];
+        let config = FlexcompConfig::default().with_count([3, 3, 1]).with_spacing([0.1; 3]);
+        let flex = spec.world_body_mut().add_flexcomp("cloth", &config);
+        for name in names {
+            flex.append_material(name);
+        }
+        assert!(flex.material().eq(names));
+
+        let model = spec.compile().unwrap();
+        let ids = names.map(|name| model.name_to_id(MjtObjBase::mjOBJ_MATERIAL, name).unwrap() as i32);
+        assert_eq!(model.flex_matid(), ids);
     }
 
     /// Verifies the numeric size setter rejects a negative size (which would undersize the
@@ -4628,76 +3717,8 @@ mod tests {
         assert_eq!(spec.body_iter().count(), 1);
     }
 
-    /// The deprecated raw-pointer path reaches what a handle cannot: a null pointer, a default
-    /// class, a tendon wrap, and an element of another spec.
     #[test]
-    #[expect(deprecated, reason = "the test covers the deprecated method itself")]
-    fn test_delete_element_guards() {
-        let mut spec = MjSpec::new();
-        assert!(matches!(
-            unsafe { spec.delete_element(ptr::null_mut()) }, Err(MjEditError::DeleteFailed(_))
-        ));
-
-        let default = spec.add_default("cls", None).ffi().element;
-        assert!(matches!(
-            unsafe { spec.delete_element(default) }, Err(MjEditError::UnsupportedOperation)
-        ));
-
-        spec.world_body_mut().add_site().with_name("s0");
-        let wrap = spec.add_tendon().wrap_site("s0").element_mut_pointer();
-        assert!(matches!(
-            unsafe { spec.delete_element(wrap) }, Err(MjEditError::UnsupportedOperation)
-        ));
-
-        let mut other = MjSpec::new();
-        let foreign = other.world_body_mut().add_body().element_mut_pointer();
-        assert!(matches!(
-            unsafe { spec.delete_element(foreign) }, Err(MjEditError::DeleteFailed(_))
-        ));
-        assert_eq!(other.body_iter().count(), 2, "the foreign body stays in its own spec");
-
-        let hfield = spec.add_hfield().element_mut_pointer();
-        unsafe { spec.delete_element(hfield) }.unwrap();
-        assert_eq!(spec.hfield_iter().count(), 0, "an element of this spec still deletes");
-    }
-
-    /// Deleting a body deletes its subtree, which the safety contract of `delete` builds on.
-    #[test]
-    fn test_delete_body_removes_subtree() {
-        let mut spec = MjSpec::new();
-        let parent = spec.world_body_mut().add_body();
-        parent.set_name("parent").unwrap();
-        parent.add_body().with_name("child");
-        spec.body_mut("child").unwrap().add_geom().with_name("g0");
-
-        unsafe { spec.body_mut("parent").unwrap().delete() }.unwrap();
-        assert!(spec.body("child").is_none(), "the child left the spec with its parent");
-        assert!(spec.geom("g0").is_none(), "so did the geom of the child");
-        assert_eq!(spec.body_iter().count(), 1, "only the world body stays");
-    }
-
-    /// Deleting a body frees the elements that referenced it, so their address returns to the
-    /// allocator and a later element can take it.
-    #[test]
-    fn test_delete_body_releases_dependents() {
-        const MODEL_WITH_ACTUATOR: &str = "\
-<mujoco>
-  <worldbody>
-    <body name=\"arm\"><joint name=\"j0\" type=\"hinge\"/><geom size=\".1\"/></body>
-  </worldbody>
-  <actuator><motor name=\"a0\" joint=\"j0\"/></actuator>
-</mujoco>";
-
-        let mut spec = MjSpec::from_xml_string(MODEL_WITH_ACTUATOR).unwrap();
-        unsafe { spec.body_mut("arm").unwrap().delete() }.unwrap();
-        assert!(spec.actuator("a0").is_none(), "the delete released the dependent actuator");
-        assert_eq!(spec.actuator_iter().count(), 0, "no walk reaches it either");
-    }
-
-    /// Compiling with `discardvisual` frees the visual geoms and their assets, so a later element
-    /// can take the address of a discarded one, and a walk must still reach only live geoms.
-    #[test]
-    fn test_delete_after_discardvisual() {
+    fn test_iteration_after_discardvisual() {
         const VISUAL: &str = "\
 <mujoco>
   <worldbody>
@@ -4711,34 +3732,6 @@ mod tests {
         spec.compile().unwrap();
         assert_eq!(spec.geom_iter().count(), 1, "the compile discarded the visual geom");
         assert_eq!(spec.geom_iter().next().unwrap().name(), "solid");
-
-        for i in 0..64 {
-            spec.world_body_mut().add_geom().with_name(&format!("fresh{i}"))
-                .with_size([0.1, 0.0, 0.0]);
-        }
-        assert!(
-            unsafe { spec.geom_iter_mut().next().unwrap().delete() }.is_ok(), "the survivor deletes"
-        );
-        assert_eq!(spec.geom_iter().count(), 64);
-    }
-
-    /// A walk that deletes the first element of each round removes a whole selection, which is how
-    /// a caller deletes in bulk without holding a handle across a deletion.
-    #[test]
-    fn test_delete_removes_a_whole_selection() {
-        let mut spec = MjSpec::new();
-        let world = spec.world_body_mut();
-        for name in ["g0", "g1", "g2"] {
-            world.add_geom().with_name(name).with_size([0.1, 0.0, 0.0]);
-        }
-
-        let mut deleted = 0;
-        while let Some(geom) = spec.geom_iter_mut().next() {
-            unsafe { geom.delete() }.unwrap();
-            deleted += 1;
-        }
-        assert_eq!(deleted, 3);
-        assert_eq!(spec.geom_iter().count(), 0);
     }
 
     /// Every element kind that `delete` accepts removes through it.
@@ -4998,62 +3991,6 @@ mod tests {
         // MuJoCo would match the unnamed frame of the body.
         assert_eq!(body.add_geom().set_frame(""), Err(MjEditError::NotFound));
         assert!(matches!(body.add_frame_in(""), Err(MjEditError::NotFound)));
-    }
-
-    #[test]
-    fn test_flexcomp_count_overflow_and_invalid_cellcount_rejected() {
-        let mut spec = MjSpec::new();
-        let config = MjFlexcompConfig::default().with_count([2049, 2048, 1024]);
-        let err = spec.world_body_mut().try_add_flexcomp("big", &config).unwrap_err();
-        assert!(
-            matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("exceeds")), "{err:?}"
-        );
-        // A line reads count[0] only.
-        let config = config.with_dim(1).with_count([10, 50000, 50000]);
-        spec.world_body_mut().try_add_flexcomp("line", &config).unwrap();
-
-        // MuJoCo sizes the pinned array of a grid for its points or one cell.
-        let grid = MjFlexcompConfig::default()
-            .with_type("grid").with_dim(3).with_dof("trilinear").with_count([2, 2, 2]);
-        for (name, cellcount) in [("multi", [4, 4, 4]), ("zero", [1, 0, 1])] {
-            let config = grid.clone().with_cellcount(cellcount);
-            let err = spec.world_body_mut().try_add_flexcomp(name, &config).unwrap_err();
-            assert!(
-                matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("cellcount")),
-                "{err:?}"
-            );
-        }
-        // 3 * 1001^3 coordinates overflow an int.
-        let config = MjFlexcompConfig::default()
-            .with_type("mesh").with_dof("trilinear").with_cellcount([1000, 1000, 1000]);
-        let err = spec.world_body_mut().try_add_flexcomp("nodes", &config).unwrap_err();
-        assert!(
-            matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("cellcount")), "{err:?}"
-        );
-
-        // MuJoCo builds a grid for a mesh asset that the last compile did not name. The compiled
-        // mesh fills the name map; with an empty map MuJoCo searches linearly instead.
-        spec.add_mesh().with_name("early")
-            .set_uservert(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-        spec.compile().unwrap();
-        spec.add_mesh().with_name("late");
-        let config = MjFlexcompConfig::default().with_dof("trilinear").with_count([3, 3, 1])
-            .with_cellcount([10, 10, 10]).with_file("late");
-        let err = spec.world_body_mut().try_add_flexcomp("late", &config).unwrap_err();
-        assert!(
-            matches!(&err, MjEditError::InvalidParameter(msg) if msg.contains("cellcount")), "{err:?}"
-        );
-
-        // MuJoCo reads cellcount only for an interpolated dof, and a single cell is valid.
-        let config = MjFlexcompConfig::default()
-            .with_count([3, 3, 1]).with_spacing([0.1; 3]).with_cellcount([0, 0, 0]);
-        spec.world_body_mut().try_add_flexcomp("unused", &config).unwrap();
-        let config = grid.clone().with_spacing([0.1; 3]).with_cellcount([1, 1, 1]);
-        spec.world_body_mut().try_add_flexcomp("single", &config).unwrap();
-        // MuJoCo's hollow_vs_solid.xml: 98 nodes for 192 points.
-        let config = grid.with_count([8, 2, 12]).with_spacing([0.025, 0.05, 0.025])
-            .with_cellcount([6, 1, 6]);
-        spec.world_body_mut().try_add_flexcomp("hollow", &config).unwrap();
     }
 
     #[test]

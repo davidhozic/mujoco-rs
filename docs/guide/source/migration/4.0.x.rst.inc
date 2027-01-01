@@ -120,7 +120,7 @@ ones.
 --------------------------------------------------------------------
 The passive model stored inside the viewer changed from ``Arc<MjModel>`` to
 ``Box<MjModel>``. The closure passed to
-:docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>add_ui_callback`
+:docs-rs:`MjViewer::add_ui_callback <mujoco_rs::viewer::<struct>Viewer::<method>add_ui_callback>`
 now receives ``&mut MjData<Box<MjModel>>``.
 
 **Before (3.x):**

@@ -99,6 +99,13 @@ impl GlStateEgl {
     }
 }
 
+/// Releases the context.
+impl Drop for GlStateEgl {
+    fn drop(&mut self) {
+        let _ = self.context.make_not_current_in_place();
+    }
+}
+
 
 /// A device as a log line names it: its DRM node, or that it is Mesa's
 /// software device, or whatever name it answers to.

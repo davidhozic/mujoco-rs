@@ -12,6 +12,8 @@ use crate::viewer::ui::SECONDARY_FONT;
 use crate::viewer::ViewerSharedState;
 use crate::util::LockUnpoison;
 
+use super::inspector_window;
+
 /// The default number of digits of precision that state values will be displayed with.
 const DEFAULT_NUM_DIGITS_STATE_PRECISION: usize = 3;
 
@@ -31,6 +33,7 @@ const STATE_NAMES: [&str; MjtState::mjNSTATE as usize] = [
     "Mocap orientation (mocap_quat)",
     "User data (userdata)",
     "Plugin",
+    "Plastic",
 ];
 
 /// Number of columns that the state window has for its checkboxes section.
@@ -98,12 +101,7 @@ pub fn show(
 {
     let StateDisplayInfo { open, elements, precision_digits } = info;
 
-    egui::Window::new("State")
-        .id(egui::Id::new("mujoco_rs_state_window"))
-        .open(open)
-        .scroll(true)
-        .drag_to_scroll(egui::scroll_area::DragScroll::Always)
-        .show(ui, |ui|
+    inspector_window("State", "mujoco_rs_state_window", open).show(ui, |ui|
     {
         /* States selector */
         egui::Grid::new("mujoco_rs_state_window")
@@ -155,26 +153,11 @@ pub fn show(
 
                 ui.label(RichText::new(name).font(SECONDARY_FONT));
 
-                // Efficiently page by pre-calculating offsets.
-                let start = pager.page_local_offset();
-                pager.paged_empty(start);
-                let limit = pager.available_in_current_page();
-                for ls in local_state.iter().skip(start).take(limit) {
-                    pager.paged(ui, |ui| {
-                        egui::Frame::canvas(ui.style()).show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{ls:.precision_digits$?}"))
-                                    .font(SECONDARY_FONT)
-                            );
-                        });
+                for value in &local_state[pager.visible_range(local_state.len())] {
+                    egui::Frame::canvas(ui.style()).show(ui, |ui| {
+                        ui.label(RichText::new(format!("{value:.precision_digits$?}")).font(SECONDARY_FONT));
                     });
                 }
-
-                // Fill the rest of the widgets we were supposed to add above. Substracted from start
-                // as we already filled that space and from limit since we added that much above.
-                // See the command at page_empty use for the sensor window inside sensor.rs
-                // for more detailed explanation.
-                pager.paged_empty(local_state.len().saturating_sub(start + limit));
                 ui.add(pager);
                 ui.end_row();
             }

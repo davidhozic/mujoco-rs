@@ -57,13 +57,7 @@ pub fn show(
                     .num_columns(CAMERA_MODAL_BUTTONS_PER_ROW)
                     .show(ui, |ui| {
                         for body_id in 0..nbody as usize {
-                            let body_name = if let Some(name) = model.id_to_name(
-                                MjtObjBase::mjOBJ_BODY, body_id
-                            ) {
-                                name.to_string()
-                            } else {
-                                format!("Body {}", body_id)
-                            };
+                            let body_name = model.display_name(MjtObjBase::mjOBJ_BODY, "Body", body_id);
 
                             let (rect, response) = ui.allocate_exact_size(
                                 CAMERA_MODAL_CELL_SIZE, egui::Sense::click()

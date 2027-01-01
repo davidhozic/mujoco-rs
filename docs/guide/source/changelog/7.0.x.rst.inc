@@ -121,7 +121,7 @@
   now refuse more models, and
   :docs-rs:`MjvScene::update <mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>update>`
   panics on each of them. A scene or a user scene that was filled from an accepted, but different,
-  model could read or write out of bounds. :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`
+  model could read or write out of bounds. :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`
   rebuilds its scenes on its own.
 - :docs-rs:`~~mujoco_rs::error::<enum>MjDataError::<variant>IncompatibleModel` and
   :docs-rs:`~~mujoco_rs::error::<enum>MjModelError::<variant>IncompatibleModel` now carry the
@@ -145,10 +145,10 @@
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsSensor::<method>with_objtype` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsSensor::<method>with_reftype` no longer
   panic, because the type now rejects the invalid object types.
-- :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>launch_passive`,
-  :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewerBuilder::<method>build_passive`,
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>new`,
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRendererBuilder::<method>build` and
+- :docs-rs:`MjViewer::launch_passive <mujoco_rs::viewer::<struct>Viewer::<method>launch_passive>`,
+  :docs-rs:`MjViewerBuilder::build_passive <mujoco_rs::viewer::<struct>ViewerBuilder::<method>build_passive>`,
+  :docs-rs:`MjRenderer::new <mujoco_rs::renderer::<struct>Renderer::<method>new>`,
+  :docs-rs:`MjRendererBuilder::build <mujoco_rs::renderer::<struct>RendererBuilder::<method>build>` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_visualization::<struct>MjvScene::<method>new` now take the model as
   ``&MjModel`` (|mj_model|) instead of a generic model type, because they only need the reference at construction.
 - |mj_viewer_cpp| now owns the simulation data, meaning another thread can step it while the main
@@ -195,12 +195,12 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_editing::<struct>MjsBody::<method>try_add_flexcomp` now returns
   :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>InvalidParameter` with MuJoCo's error
   message when MuJoCo fails to create the flex, for example for a missing mesh file. Before, it
-  returned :docs-rs:`~~mujoco_rs::error::<enum>MjEditError::<variant>AllocationFailed` and lost the
+  returned ``MjEditError::AllocationFailed`` and lost the
   message.
 - The ``Display`` output of :docs-rs:`~mujoco_rs::error::<enum>MjModelError`,
   :docs-rs:`~mujoco_rs::error::<enum>GlInitError`,
   :docs-rs:`~mujoco_rs::renderer::<enum>RendererError` and
-  :docs-rs:`~mujoco_rs::viewer::<enum>MjViewerError` no longer includes the inner error, because a
+  :docs-rs:`MjViewerError <mujoco_rs::viewer::<enum>ViewerError>` no longer includes the inner error, because a
   reporter that walks ``source()`` printed it twice. Walk ``source()`` to show the cause.
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>print`,
   :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>print_formatted`,
@@ -296,8 +296,9 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_data::<struct>MjData::<method>contact_force` now checks
   the ID before the call. The cast to ``i32`` could also wrap an ID of ``2^32`` or more into an in-bound,
   but wrong, contact index, thus the method returned the force of another contact.
-- :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` now checks its rendering context:
-  :docs-rs:`~~mujoco_rs::renderer::<struct>MjRenderer::<method>sync_data` rebuilds the context, and the
+- :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>` now checks its rendering context:
+  :docs-rs:`MjRenderer::sync_data
+  <mujoco_rs::renderer::<struct>Renderer::<method>sync_data>` rebuilds the context, and the
   ``update_*_from`` methods return
   :docs-rs:`~~mujoco_rs::renderer::<enum>RendererError::<variant>IncompatibleModel`, when the context
   cannot serve the model. Before, an upload could read out of bounds.
@@ -308,14 +309,14 @@
 - :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjActuatorModelViewMut::<method>zero` and
   :docs-rs:`~~mujoco_rs::wrappers::mj_model::<struct>MjBodyModelViewMut::<method>zero` no longer set
   ``plugin`` to ``0``, which bound the actuator or body to plugin instance 0 instead of no plugin (``-1``).
-- Fixed potential race condition when using separate :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer`
+- Fixed potential race condition when using separate :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>`
   instances in different threads. |mjr_context| and related wrappers now use a static mutex to prevent
   parallel access to the same data (``context_count`` in MuJoCo C code).
-- :docs-rs:`~~mujoco_rs::viewer::<struct>MjViewer::<method>render` now makes the viewer's OpenGL
+- :docs-rs:`MjViewer::render <mujoco_rs::viewer::<struct>Viewer::<method>render>` now makes the viewer's OpenGL
   context current again after the user UI callbacks. A callback that made another context current
   caused the viewer to draw into that context.
-- :docs-rs:`~mujoco_rs::viewer::<struct>MjViewer` and the winit fallback of
-  :docs-rs:`~mujoco_rs::renderer::<struct>MjRenderer` now release their OpenGL context and drop it,
+- :docs-rs:`MjViewer <mujoco_rs::viewer::<struct>Viewer>` and the winit fallback of
+  :docs-rs:`MjRenderer <mujoco_rs::renderer::<struct>Renderer>` now release their OpenGL context and drop it,
   with its surface, before they close the window. Before, the window closed first, while the
   context still used it.
 - Fixed a hole in :docs-rs:`~~mujoco_rs::wrappers::mj_rendering::<struct>MjrContext::<method>overlay`,

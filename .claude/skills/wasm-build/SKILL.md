@@ -65,11 +65,9 @@ EMCC_CFLAGS="-fwasm-exceptions" cmake --build mujoco/build/wasm --target mujoco 
 
 ## Step 4 -- Build and run the Rust example
 
-```bash
-LIB_DIR=$(realpath mujoco/build/wasm/lib)
-EMCC_CFLAGS="-fwasm-exceptions" MUJOCO_STATIC_LINK_DIR="$LIB_DIR" \
-    cargo build --example basic --target wasm32-unknown-emscripten
+Build the example with the commands in `docs/guide/source/webassembly.rst`. Then run it:
 
+```bash
 NODE_BIN="$(command -v node 2>/dev/null || echo '/home/davidhozic/repo/emsdk/node/22.16.0_64bit/bin/node')"
 "$NODE_BIN" target/wasm32-unknown-emscripten/debug/examples/basic.js
 ```
@@ -82,13 +80,7 @@ The Emscripten WASM heap defaults to 16 MB. Headless examples that programmatica
 complex models (many geoms, tendons, or connected bodies) can exceed this limit during
 `mj_compile()` and panic with `"Could not allocate memory"`. Pass
 `-sALLOW_MEMORY_GROWTH=1` together with `-sMAXIMUM_MEMORY=512MB` (to cap unbounded
-heap growth) as linker arguments via `RUSTFLAGS`:
-
-```bash
-EMCC_CFLAGS="-fwasm-exceptions" MUJOCO_STATIC_LINK_DIR="$LIB_DIR" \
-    RUSTFLAGS="-C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sMAXIMUM_MEMORY=512MB" \
-    cargo build --example <your_example> --target wasm32-unknown-emscripten
-```
+heap growth) as linker arguments via `RUSTFLAGS` (see "Memory limits" in the same guide page).
 
 ---
 

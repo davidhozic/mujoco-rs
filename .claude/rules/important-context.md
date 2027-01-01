@@ -34,7 +34,7 @@ All linking env vars must be absolute paths (`realpath`). Set **both** `MUJOCO_D
 - **Dense vs sparse C arrays**: check the C API docs before indexing.
 - **Address `-1` means None**: map to `Option`; address `-1` MUST yield `None`.
 - **Stride / length cross-reference**: check the field's dimension comment in `mujoco/include/mujoco/mjmodel.h`
-  or `mjdata.h` for every `info_method!` / `array_slice_dyn!` (e.g. `body_xpos` is `(nbody x 3)`, so
+  or `mjdata.h` for every `info_with_view!` / `array_slice_dyn!` (e.g. `body_xpos` is `(nbody x 3)`, so
   stride = 3). Most common source of silent bugs; full checklists in `macro-system.md`.
 - **`array_slice_dyn!` length field**: a wrong FFI length field (e.g. `ngeom` for a body array) reads
   out of bounds silently. The cast type's `N` must match the header's second dimension.

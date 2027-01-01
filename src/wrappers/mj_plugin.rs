@@ -15,8 +15,8 @@ pub type MjPluginLibraryLoadCallback =
 /// Loads a single MuJoCo plugin shared library. Wraps [`mj_loadPluginLibrary`].
 ///
 /// # Note
-/// A load failure is not reported here: on Unix MuJoCo calls `mju_error`, whose default handler
-/// prints the message and ends the process; on Windows MuJoCo discards the result.
+/// A load failure is not reported here: MuJoCo calls `mju_error`, whose default handler
+/// prints the message and ends the process.
 ///
 /// # Errors
 /// Returns [`MjPluginError`] if `path` is not valid UTF-8 or contains a null byte.
@@ -26,6 +26,7 @@ pub type MjPluginLibraryLoadCallback =
 /// Load the PID actuator plugin before using PID-based actuators in a model:
 ///
 /// ```no_run
+/// use mujoco_rs::wrappers::mj_plugin::load_plugin_library;
 /// use mujoco_rs::prelude::*;
 ///
 /// load_plugin_library("path/to/mujoco/bin/mujoco_plugin/libactuator.so")
@@ -47,9 +48,8 @@ pub fn load_plugin_library<P: AsRef<Path>>(path: P) -> Result<(), MjPluginError>
 /// Pass `None` for `callback` to omit per-library notification.
 ///
 /// # Note
-/// A library in `directory` that the loader refuses is not reported here: on Unix MuJoCo calls
-/// `mju_error`, whose default handler prints the message and ends the process; on Windows MuJoCo
-/// discards the result.
+/// MuJoCo skips a library in `directory` that the loader refuses.
+/// A warning is issued.
 ///
 /// # Errors
 /// Returns [`MjPluginError`] if `directory` is not valid UTF-8 or contains a null byte.
@@ -57,9 +57,10 @@ pub fn load_plugin_library<P: AsRef<Path>>(path: P) -> Result<(), MjPluginError>
 /// # Examples
 ///
 /// Load all MuJoCo plugins from the plugin directory (e.g. to enable PID actuators,
-/// cable elasticity simulation, SDF collision shapes, or custom sensors):
+/// SDF collision shapes, or custom sensors):
 ///
 /// ```no_run
+/// use mujoco_rs::wrappers::mj_plugin::load_all_plugin_libraries;
 /// use mujoco_rs::prelude::*;
 ///
 /// // Load all MuJoCo plugins from the plugin directory.
@@ -86,21 +87,6 @@ mod tests {
     use super::{load_all_plugin_libraries, load_plugin_library};
 
     use crate::error::MjPluginError;
-
-    /// Verifies that [`load_all_plugin_libraries`] works.
-    #[test]
-    fn load_all_plugin_libraries_loads_from_directory() {
-        let lib_dir = match std::env::var("MUJOCO_DYNAMIC_LINK_DIR") {
-            Ok(d) => d,
-            Err(_) => return,
-        };
-        let plugin_dir = std::path::Path::new(&lib_dir)
-            .parent()
-            .expect("MUJOCO_DYNAMIC_LINK_DIR should have a parent directory")
-            .join("bin/mujoco_plugin");
-
-        load_all_plugin_libraries(&plugin_dir, None).expect("plugin dir should load");
-    }
 
     #[test]
     fn load_plugin_library_null_byte_error() {

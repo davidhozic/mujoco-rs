@@ -1,12 +1,15 @@
 //! The example shows how to procedurally generate terrain.
 //! It generates a terrain of stair regions.
 //! The example is adapted from the MuJoCo Python's model editing tutorial:
-//! https://colab.research.google.com/github/google-deepmind/mujoco/blob/3.17.0/python/mjspec.ipynb#scrollTo=P2F0ObC2T8w8&line=40&uniqifier=1
+//! https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/mjspec.ipynb#scrollTo=P2F0ObC2T8w8&line=40&uniqifier=1
 //! 
 //! This example uses the viewer in single-threaded fashion.
-use mujoco_rs::viewer::MjViewer;
-use mujoco_rs::prelude::*;
 use std::time::Instant;
+
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase};
+use mujoco_rs::viewer::Viewer;
+use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 
@@ -24,7 +27,7 @@ fn main() {
 
     // Normal simulation with visualization.
     let mut data = MjData::new(&model);  // or model.make_data()
-    let mut viewer = MjViewer::launch_passive(&model, 0).expect("could not launch viewer");
+    let mut viewer = Viewer::launch_passive(&model, 0).expect("could not launch viewer");
     let timestep = model.opt().timestep;
     let mut timer = Instant::now();  // for stepping data
     let mut timer_refresh = Instant::now();  // for syncing viewer
@@ -95,7 +98,7 @@ fn create_model() -> MjModel {
 
 /// Generates a body of stair shape.
 /// This is adapted from MuJoCo Python's model editing tutorial:
-/// https://colab.research.google.com/github/google-deepmind/mujoco/blob/3.17.0/python/mjspec.ipynb#scrollTo=dtFWSSwWSgeD&line=1&uniqifier=1
+/// https://colab.research.google.com/github/google-deepmind/mujoco/blob/4.2.0/python/mjspec.ipynb#scrollTo=dtFWSSwWSgeD&line=1&uniqifier=1
 fn stairs(spec: &mut MjSpec, grid_loc: [f64; 2] , num_stairs: u32, direction: i8, name: &str) {
     const SQUARE_LENGTH: f64 = 2.0;
     const V_SIZE: f64 = 0.076;

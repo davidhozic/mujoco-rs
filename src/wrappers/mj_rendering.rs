@@ -7,7 +7,7 @@ use super::mj_model::{MjModel, MjModelLayout, MjtTexture, MjtTextureRole};
 
 use std::sync::{Arc, Mutex};
 use std::ffi::CString;
-use std::ptr;
+use std::{iter, ptr};
 
 /* Types */
 
@@ -284,15 +284,16 @@ impl MjrContext {
 
     /// Set Aux buffer for custom OpenGL rendering (call restoreBuffer when done).
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process when no Aux buffer exists at `index`; create
-    /// it with [`MjrContext::add_aux`] first.
-    ///
     /// # Errors
-    /// Returns [`MjrContextError::IndexOutOfBounds`] when `index >= mjNAUX` (10).
+    /// - [`MjrContextError::IndexOutOfBounds`] when `index >= mjNAUX` (10).
+    /// - [`MjrContextError::NoAuxBuffer`] when no Aux buffer exists at `index` (see
+    ///   [`MjrContext::add_aux`]).
     pub fn set_aux(&mut self, index: usize) -> Result<(), MjrContextError> {
         if index >= mjNAUX as usize {
             return Err(MjrContextError::IndexOutOfBounds { id: index, len: mjNAUX as usize });
+        }
+        if self.ffi().auxFBO[index] == 0 {
+            return Err(MjrContextError::NoAuxBuffer { id: index });
         }
         // SAFETY: index is bounds-checked above; self.ffi is valid.
         unsafe { mjr_setAux(index as i32, self.ffi_mut()); }
@@ -301,15 +302,21 @@ impl MjrContext {
 
     /// Draws a text overlay. The optional `overlay2` parameter displays additional overlay, next to `overlay`.
     ///
+    /// # Errors
+    /// Returns [`MjrContextError::NonAsciiText`] with the rejected text if `overlay` or `overlay2`
+    /// contains a byte at or above 0x7F (non-ASCII or DEL).
+    ///
     /// # Panics
-    /// Panics if `overlay` or `overlay2` contains a byte at or above 0x7F (non-ASCII or DEL) or a
-    /// NUL byte.
-    pub fn overlay(&mut self, font: MjtFont, gridpos: MjtGridPos, viewport: MjrRectangle, overlay: &str, overlay2: Option<&str>) {
+    /// Panics if `overlay` or `overlay2` contains a NUL byte.
+    pub fn overlay(
+        &mut self, font: MjtFont, gridpos: MjtGridPos, viewport: MjrRectangle,
+        overlay: &str, overlay2: Option<&str>
+    ) -> Result<(), MjrContextError>
+    {
         // C indexes charWidth/charWidthBig (127 entries) with each byte.
-        assert!(
-            overlay.bytes().chain(overlay2.unwrap_or("").bytes()).all(|b| b < 0x7F),
-            "the input text must be ASCII without DEL"
-        );
+        if let Some(text) = iter::once(overlay).chain(overlay2).find(|text| text.bytes().any(|b| b >= 0x7F)) {
+            return Err(MjrContextError::NonAsciiText(text.to_owned()));
+        }
 
         let c_overlay = CString::new(overlay).unwrap();
         let c_overlay2 = overlay2.map(|x| CString::new(x).unwrap());
@@ -322,6 +329,7 @@ impl MjrContext {
             c_overlay2.as_ref().map_or(std::ptr::null(), |x| x.as_ptr()),
             self.ffi()
         ); }
+        Ok(())
     }
 
     /// Reports whether `model` has the [`MjModelLayout`] of the model that created this context.

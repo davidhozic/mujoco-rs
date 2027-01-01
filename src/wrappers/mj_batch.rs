@@ -34,7 +34,6 @@
 use std::slice::{ChunksExact, ChunksExactMut};
 use std::ffi::{CStr, CString, c_void};
 use std::ptr::{self, NonNull};
-use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::fmt;
 
@@ -46,29 +45,24 @@ use crate::mujoco_c::{
     mjb_makeBatch, mjb_nstate, mjb_nthread, mjb_output, mjb_persistent, mjb_reset, mjb_rollout,
     mjb_setConst, mjb_state, mjb_status, mjb_step, mjb_warning
 };
+
+use crate::util::{ERROR_BUF_LEN, check_layout, checked_c_len, default_from_c, error_buffer_message};
 use crate::wrappers::mj_model::{MjModel, MjModelLayout, MjtStage};
-use crate::util::{ERROR_BUF_LEN, checked_c_len, string_from_c};
-use crate::wrappers::{MjData, MjWarningStat, MjtState};
+use crate::wrappers::mj_statistic::MjWarningStat;
+use crate::wrappers::mj_data::{MjData, MjtState};
+use crate::wrappers::mj_model::traits::ModelType;
 use crate::mujoco_c::mjtWarning::mjNWARNING;
 use crate::wrappers::mj_primitive::MjtNum;
-use crate::wrappers::traits::ModelType;
 use crate::error::MjBatchError;
 
 /// The threading configuration of a batch.
 pub type MjBatchConfig = mjBatchConfig;
 
-impl Default for MjBatchConfig {
+default_from_c! {
     /// Set the default [`MjBatchConfig`] parameters: one thread per logical CPU, and one
     /// [`MjData`] per thread.
     /// Wraps [`mjb_defaultConfig`].
-    fn default() -> Self {
-        let mut uninit = MaybeUninit::uninit();
-        // SAFETY: `mjb_defaultConfig` writes every field of the config.
-        unsafe {
-            mjb_defaultConfig(uninit.as_mut_ptr());
-            uninit.assume_init()
-        }
-    }
+    MjBatchConfig, mjb_defaultConfig
 }
 
 /// A field or state recorded by [`MjBatch::rollout`] after every step.
@@ -150,9 +144,8 @@ impl MjBatch {
             error.as_mut_ptr(), error.len() as i32
         ) };
 
-        // SAFETY: MuJoCo NUL-terminates the message within `error`.
         let handle = NonNull::new(ptr)
-            .ok_or_else(|| MjBatchError::MakeFailed(unsafe { string_from_c(error.as_ptr()) }))?;
+            .ok_or_else(|| MjBatchError::MakeFailed(error_buffer_message(&error)))?;
         Ok(Self { handle, num_sim, layout: Arc::clone(model.layout()) })
     }
 
@@ -308,17 +301,22 @@ impl MjBatch {
     /// `num_ids` is the length of the slice in `maybe_ids`, or [`num_sim`](MjBatch::num_sim) for
     /// [`None`].
     ///
+    /// # Note
+    /// When a simulation raises a warning (for example, when it becomes unstable), it stops early,
+    /// while the others continue. The rest of its records are then copies of its last record.
+    /// The return value does not count warnings, thus check [`warnings`](MjBatch::warnings) to find
+    /// such simulations. Call [`reset`](MjBatch::reset) on them before the next rollout,
+    /// otherwise they may not stop when they become unstable again.
+    ///
     /// # Returns
     /// Number of simulations in which MuJoCo raised an error.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process if `ids` inside `maybe_ids` is not sorted and
-    /// unique, if it holds an id not less than [`num_sim`](MjBatch::num_sim), or if `num_steps` is 0.
-    ///
     /// # Panics
-    /// Panics if `ids.len()`, `num_steps` or `batch_records.len()` exceeds [`i32::MAX`], if the
-    /// `states_and_mask` mask is not a subset of [`MjtState::mjSTATE_USER`], or if a buffer
-    /// length is not `num_ids * num_steps * state_size`.
+    /// - Panics if the ids inside `maybe_ids` are not sorted and unique or in range.
+    /// - Panics if `num_steps` is 0, or if `num_steps` or `batch_records.len()` exceeds
+    ///   [`i32::MAX`].
+    /// - Panics if the `states_and_mask` mask is not a subset of [`MjtState::mjSTATE_USER`], or if a
+    ///   buffer length is not `num_ids * num_steps * state_size`.
     ///
     /// # Example
     /// ```
@@ -368,10 +366,11 @@ impl MjBatch {
         states_and_mask: Option<(&[MjtNum], u32)>, batch_records: [MjBatchRecordBuilder<'_>; N]
     ) -> u32
     {
+        assert!(num_steps > 0, "num_steps must be positive");
+        let (ids, num_ids) = self.c_ids(maybe_ids);
         // SAFETY: handle is always valid here.
         let model = unsafe { mjb_model(self.handle.as_ptr()) };
-        let num_ids = maybe_ids.map_or(self.num_sim, |x| x.len());
-        let num_sims_times_steps = num_ids.strict_mul(num_steps as usize);
+        let num_sims_times_steps = maybe_ids.map_or(self.num_sim, |x| x.len()).strict_mul(num_steps as usize);
         // C reads and writes the buffers without a length check.
         let assert_len = |mask: u32, len: usize| {
             // SAFETY: the batch's model is valid while this MjBatch exists, `mask` is valid.
@@ -401,16 +400,31 @@ impl MjBatch {
         //         length, u32 has the same layout as i32, every buffer has the length C accesses,
         //         and each record borrows its buffer mutably for the call.
         unsafe { mjb_rollout(
-            self.handle.as_ptr(), maybe_ids.map_or(ptr::null(), |ids| ids.as_ptr().cast()),
-            maybe_ids.map_or(0, |ids| checked_c_len(ids.len())), checked_c_len(num_steps),
+            self.handle.as_ptr(), ids, num_ids, checked_c_len(num_steps),
             states_and_mask.map_or(ptr::null(), |(states, _)| states.as_ptr()),
             states_and_mask.map_or(0, |(_, mask)| mask as i32),
             c_records.as_ptr(), checked_c_len(c_records.len())
         ) as u32 }
     }
 
+    /// Converts selected ids to a C pointer and its data length (0 for [`None`]).
+    /// Panics when ids are not sorted, unique and less than `self.num_sim`.
+    fn c_ids(&self, maybe_ids: Option<&[u32]>) -> (*const i32, i32) {
+        maybe_ids.map_or((ptr::null(), 0), |ids| {
+            assert!(
+                ids.is_sorted_by(|a, b| a < b) && ids.last().is_none_or(|&id| (id as usize) < self.num_sim),
+                "simulation ids must be sorted, unique and in [0, {})", self.num_sim
+            );
+            (ids.as_ptr().cast(), checked_c_len(ids.len()))
+        })
+    }
+
     /// Copies the model of `index`-th simulation, with its per-simulation fields, into `model`.
     /// Wraps [`mjb_getModel`].
+    ///
+    /// # Note
+    /// Assets (meshes, height fields, textures and skins), `vis` and `stat` are not copied.
+    /// Pass a clone of the model that created the batch to get a complete model.
     ///
     /// # Errors
     /// Returns [`MjBatchError::IncompatibleModel`] if `model` is not compatible with the batch's
@@ -425,7 +439,9 @@ impl MjBatch {
         let (source, destination) = (unsafe { &*mjb_model(self.handle.as_ptr()) }, model.ffi());
         // The layout does not include these extra size fields. However, MuJoCo's batching API does
         // compare them and stops the process when they are not equal in value.
-        let sizes = |m: &mjModel| [m.nnames, m.npaths, m.noct, m.ngravcomp, m.nbuffer];
+        let sizes = |m: &mjModel| [
+            m.ngravcomp, m.nbuffer, m.npolygonmax, m.nmeshdegmax,
+        ];
         if self.layout != *model.layout() || sizes(source) != sizes(destination) {
             return Err(MjBatchError::IncompatibleModel {
                 source: Arc::clone(&self.layout),
@@ -433,10 +449,7 @@ impl MjBatch {
             });
         }
 
-        // SAFETY: handle is always valid while MjBatch is alive, `index < num_sim` and `num_sim`
-        //         fits in an `int` (checked at construction), and `model` has the batch's layout,
-        //         which the copy keeps. `mjb_getModel` only reads the batch, under its internal
-        //         mutex.
+        // SAFETY: handle is always valid while MjBatch is alive. `index` is checked above.
         unsafe {
             mjb_getModel(self.handle.as_ptr(), index as i32, model.ffi_mut());
         }
@@ -460,18 +473,18 @@ impl MjBatch {
     /// # Returns
     /// Number of simulations in which MuJoCo raised an error.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process if `ids` inside `maybe_ids` is not sorted and unique, if it
-    /// holds an id not less than [`num_sim`](MjBatch::num_sim), or if `num_steps` is 0.
-    ///
     /// # Panics
-    /// Panics if `ids.len()` or `num_steps` exceeds [`i32::MAX`].
+    /// - Panics if the ids inside `maybe_ids` are not sorted and unique, or if one is not less than
+    ///   [`num_sim`](MjBatch::num_sim).
+    /// - Panics if `num_steps` is 0 or exceeds [`i32::MAX`].
     pub fn step(&mut self, maybe_ids: Option<&[u32]>, num_steps: u32, stage: MjtStage) -> u32 {
+        assert!(num_steps > 0, "num_steps must be positive");
+        let (ids, num_ids) = self.c_ids(maybe_ids);
+
         // SAFETY: handle is always valid here, ids and num_steps have checked length, u32 has
         //         the same layout as i32, casting stage to i32 can't overflow.
         unsafe { mjb_step(
-            self.handle.as_ptr(), maybe_ids.map_or(ptr::null(), |ids| ids.as_ptr().cast()),
-            maybe_ids.map_or(0, |ids| checked_c_len(ids.len())),
+            self.handle.as_ptr(), ids, num_ids,
             checked_c_len(num_steps),
             stage as i32
         ) as u32 }
@@ -484,18 +497,16 @@ impl MjBatch {
     /// # Returns
     /// Number of simulations in which MuJoCo raised an error.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process if `ids` inside `maybe_ids` is not sorted and
-    /// unique, or if it holds an id not less than [`num_sim`](MjBatch::num_sim).
-    ///
     /// # Panics
-    /// Panics if `ids.len()` exceeds [`i32::MAX`].
+    /// Panics if the ids inside `maybe_ids` are not sorted and unique, or if one is not less than
+    /// [`num_sim`](MjBatch::num_sim).
     pub fn forward(&mut self, maybe_ids: Option<&[u32]>, stage: MjtStage) -> u32 {
+        let (ids, num_ids) = self.c_ids(maybe_ids);
+
         // SAFETY: handle is always valid here, ids have checked length, u32 has the same layout
         //         as i32, casting stage to i32 can't overflow.
         unsafe { mjb_forward(
-            self.handle.as_ptr(), maybe_ids.map_or(ptr::null(), |ids| ids.as_ptr().cast()),
-            maybe_ids.map_or(0, |ids| checked_c_len(ids.len())),
+            self.handle.as_ptr(), ids, num_ids,
             stage as i32
         ) as u32 }
     }
@@ -511,27 +522,30 @@ impl MjBatch {
     /// # Returns
     /// Number of simulations in which MuJoCo raised an error.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process if `ids` inside `maybe_ids` is not sorted and
-    /// unique, if it holds an id not less than [`num_sim`](MjBatch::num_sim), or if a key is not -1
-    /// or a keyframe index of the model.
-    ///
     /// # Panics
-    /// - Panics if `ids.len()` exceeds [`i32::MAX`].
+    /// - Panics if the ids inside `maybe_ids` are not sorted and unique, or if one is not less than
+    ///   [`num_sim`](MjBatch::num_sim).
     /// - Panics if `keys` is `Some` and its length differs from the number of selected
     ///   simulations.
+    /// - Panics if a key is not -1 or a keyframe index of the model.
     pub fn reset(&mut self, maybe_ids: Option<&[u32]>, keys: Option<&[i32]>, stage: MjtStage) -> u32 {
         // MuJoCo reads one key per selected simulation before it checks the keys.
         if let Some(keys) = keys {
             let num_ids = maybe_ids.map_or(self.num_sim, |x| x.len());
             assert_eq!(keys.len(), num_ids, "keys must have one element per selected simulation");
+            // SAFETY: the batch's model is valid while this MjBatch exists.
+            let nkey = unsafe { (*mjb_model(self.handle.as_ptr())).nkey };
+            assert!(
+                keys.iter().all(|&key| key >= -1 && i64::from(key) < nkey),
+                "keys must be in [-1, {nkey})"
+            );
         }
+        let (ids, num_ids) = self.c_ids(maybe_ids);
 
         // SAFETY: handle is always valid here, ids and keys have checked length, u32 has the
         //         same layout as i32, casting stage to i32 can't overflow.
         unsafe { mjb_reset(
-            self.handle.as_ptr(), maybe_ids.map_or(ptr::null(), |ids| ids.as_ptr().cast()),
-            maybe_ids.map_or(0, |ids| checked_c_len(ids.len())),
+            self.handle.as_ptr(), ids, num_ids,
             keys.map_or(ptr::null(), <[i32]>::as_ptr),
             stage as i32
         ) as u32 }
@@ -545,18 +559,18 @@ impl MjBatch {
     /// Returns [`MjBatchError::IncompatibleModel`] if `data` was created from a model that is not
     /// compatible with the batch's model.
     ///
+    /// # Note
+    /// If the batch is persistent and the model of `data` differs from the simulation in the `jacobian`,
+    /// `cone` or `integrator` option, call [`MjData::forward`] on `data` before using contact or
+    /// constraint results.
+    ///
     /// # Panics
     /// Panics if `index` is not less than [`num_sim`](MjBatch::num_sim).
     pub fn copy_data_into<M: ModelType>(&self, index: usize, data: &mut MjData<M>) -> Result<(), MjBatchError> {
         assert!(index < self.num_sim, "simulation index {index} is out of range [0, {})", self.num_sim);
 
         // C only compares the total buffer sizes, which a model with a different layout can match.
-        if self.layout != *data.model().layout() {
-            return Err(MjBatchError::IncompatibleModel {
-                source: Arc::clone(&self.layout),
-                destination: Arc::clone(data.model().layout()),
-            });
-        }
+        check_layout!(MjBatchError, &self.layout, data.model().layout())?;
 
         // SAFETY: handle is always valid while MjBatch is alive, `index < num_sim` and `num_sim`
         //         fits in an `int` (checked at construction), and `data` has the batch's layout.
@@ -634,8 +648,20 @@ impl MjBatch {
     /// The type `T` is enforced the same way as in [`output`](MjBatch::output).
     ///
     /// # Safety
-    /// MuJoCo uses some [`MjModel`] fields as indices, addresses or counts (e.g., `body_parentid`,
-    /// `jnt_qposadr`). Values written to such a field must stay valid for the model.
+    /// Some [`MjModel`] fields are used by MuJoCo as indices, addresses, counts, booleans, enums
+    /// or NUL-terminated text (e.g., `body_parentid`, `jnt_qposadr`, `jnt_limited`,
+    /// `jnt_type`, `names`). When writing to such fields, make sure the values are valid for the model.
+    ///
+    /// Additionally, when using [`copy_data_into`](MjBatch::copy_data_into) or
+    /// [`copy_model_into`](MjBatch::copy_model_into), make sure the simulation was run with the same
+    /// values of the [`MjModelLayout`] fields (e.g., `eq_type`) as the batch's model has.
+    ///
+    /// Some changes require an extra call before you can use the changed simulations again:
+    /// - Call [`reset`](MjBatch::reset) after enabling sleep. While sleep is enabled, also call it after
+    ///   changing the integrator or the stiffness of a flex.
+    /// - Call [`set_const`](MjBatch::set_const) after changing `tree_sleep_policy`, or after changing
+    ///   the stiffness or damping of a tendon from or to zero (including the polynomial coefficients).
+    ///   For tendons, this is also needed when sleep is disabled.
     ///
     /// # Errors
     /// - Returns [`MjBatchError::InvalidExpand`] if `name` is not an [`MjModel`] field or is an
@@ -717,18 +743,16 @@ impl MjBatch {
     /// # Returns
     /// Number of simulations in which MuJoCo raised an error.
     ///
-    /// # Note
-    /// MuJoCo reports an error and stops the process if `ids` inside `maybe_ids` is not sorted and
-    /// unique, or if it holds an id not less than [`num_sim`](MjBatch::num_sim).
-    ///
     /// # Panics
-    /// Panics if `ids.len()` exceeds [`i32::MAX`].
+    /// Panics if the ids inside `maybe_ids` are not sorted and unique, or if one is not less than
+    /// [`num_sim`](MjBatch::num_sim).
     pub fn set_const(&mut self, maybe_ids: Option<&[u32]>) -> u32 {
+        let (ids, num_ids) = self.c_ids(maybe_ids);
+
         // SAFETY: handle is always valid here, ids have checked length, u32 has the same layout
         //         as i32. The batch never runs on caller models, on which MuJoCo aborts.
         unsafe { mjb_setConst(
-            self.handle.as_ptr(), maybe_ids.map_or(ptr::null(), |ids| ids.as_ptr().cast()),
-            maybe_ids.map_or(0, |ids| checked_c_len(ids.len()))
+            self.handle.as_ptr(), ids, num_ids
         ) as u32 }
     }
 }

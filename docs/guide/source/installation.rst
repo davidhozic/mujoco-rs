@@ -4,9 +4,9 @@
 Installation
 =============================
 
-.. _mj_download: https://github.com/google-deepmind/mujoco/releases/tag/3.17.0
+.. _mj_download: https://github.com/google-deepmind/mujoco/releases/tag/4.2.0
 
-.. _mj_fork: https://github.com/davidhozic/mujoco-fork/tree/release/3.17.0-static
+.. _mj_fork: https://github.com/davidhozic/mujoco-fork/tree/release/4.2.0-static
 
 
 MuJoCo-rs
@@ -103,8 +103,9 @@ You have multiple ways of providing it:
 .. |checkmark| unicode:: U+2713
 
 MuJoCo-rs uses the first available configuration, in this order: ``MUJOCO_STATIC_LINK_DIR``,
-``MUJOCO_DYNAMIC_LINK_DIR``, automatic download of static MuJoCo library, pkg-config,
-automatic download of dynamic MuJoCo library.
+``MUJOCO_DYNAMIC_LINK_DIR``, then the one that is enabled through a Cargo feature
+(automatic download of static MuJoCo library, automatic download of dynamic MuJoCo library or pkg-config).
+Only one of these Cargo features can be enabled at a time.
 
 .. note::
 
@@ -119,21 +120,21 @@ automatic download of dynamic MuJoCo library.
 pkg-config
 ~~~~~~~~~~~~~
 On **Linux** and **macOS** platforms, pkg-config can be used to streamline the configuration.
-You need to set this up yourself. See `this pull request <https://github.com/davidhozic/mujoco-rs/pull/94>`_
+To use it, enable MuJoCo-rs's Cargo feature ``pkg-config``:
+
+::
+
+    cargo add mujoco-rs --features "pkg-config"
+
+You need to provide the ``mujoco.pc`` file yourself. See `this pull request <https://github.com/davidhozic/mujoco-rs/pull/94>`_
 for more info. The MuJoCo version that pkg-config reports must be exactly |MUJOCO_VERSION_BOLD|.
 
 Depending on where the library is placed, you may still need to set up the dynamic loader
 environment variable, as described in :ref:`here <runtime_library_path>`.
 
-.. attention::
+.. note::
 
-    Currently, **pkg-config precedes the automatic download of the dynamically linked MuJoCo library**
-    (described below).
-    This is an old behavior allowing to preserve backward compatibility. It will change in the next
-    major (by SemVer standards) release.
-
-    Automatic downloads of statically linked library, as well as manual linking of either
-    dynamic or static MuJoCo libraries, precede pkg-config. 
+    The ``pkg-config`` feature can not be combined with ``download-dynamic-mujoco`` or ``download-static-mujoco``.
 
 .. _dynamic_linking:
 
@@ -234,7 +235,8 @@ You can fix these kinds of errors like so:
 
     .. tab:: Linux
 
-        Either copy ``libmujoco.so`` and ``libmujoco.so.x.y.z`` to the standard location (i.e., ``/usr/lib/``)
+        Either copy ``libmujoco.so`` and ``libmujoco.so.x.y.z`` to the standard location
+        (``/usr/lib/``, or ``/usr/lib64/`` on Fedora and RHEL) and run ``sudo ldconfig``
 
         or,
 
@@ -263,10 +265,10 @@ You can fix these kinds of errors like so:
 
         Update the ``DYLD_LIBRARY_PATH`` environment variable.
 
-        Assuming ``libmujoco.dylib`` is located in ``/path/to/mujoco/lib/``:
+        Assuming ``mujoco.framework`` is located in ``/path/to/mujoco/``:
         ::
 
-            export DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH:/path/to/mujoco/lib/
+            export DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH:/path/to/mujoco/mujoco.framework/Versions/Current/
 
 
 .. _static_linking:
@@ -298,7 +300,7 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
 
         While Google Deepmind's MuJoCo team maintains the official dynamically linked release binaries,
         we (MuJoCo-rs authors) maintain unofficial statically linkable builds, uploaded at the
-        `releases page <https://github.com/davidhozic/mujoco-fork/releases/tag/unofficial-3.17.0-static>`__
+        `releases page <https://github.com/davidhozic/mujoco-fork/releases/tag/unofficial-4.2.0-static>`__
         of our `unofficial MuJoCo fork <mj_fork_>`__. Specifically, we build for the following platforms:
 
         .. list-table::
@@ -380,9 +382,7 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
         With **LTO disabled on Windows**, the default ``/EHsc`` flag causes a crash after a MuJoCo error.
         On Windows (MSVC), thus also add ``-DCMAKE_CXX_FLAGS=/EHs``.
 
-        This was tested with the ``gcc`` compiler on Linux. GCC 16 stops the build with a
-        ``-Werror=stringop-truncation`` error. With such GCC version, also use/add
-        ``-DCMAKE_CXX_FLAGS=-Wno-stringop-truncation``.
+        This was tested with the ``gcc`` compiler on Linux.
 
         To actually build MuJoCo-rs, and make it link to the just built MuJoCo library, set the
         ``MUJOCO_STATIC_LINK_DIR`` environment variable to the **absolute** path of where the MuJoCo library lies.
@@ -416,14 +416,14 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
         There should be no problems on macOS.
 
         To obtain better performance by enabling link-time optimization, set
-        ``-DMUJOCO_ENABLE_LTO:BOOL=ON`` and tell Rust to link everything using the
-        OS system linker, as opposed to rust-lld:
+        ``-DMUJOCO_ENABLE_LTO:BOOL=ON``. On **x86_64 Linux**, also tell Rust to link everything using the
+        OS system linker, as opposed to rust-lld (other platforms already use the system linker):
 
         ::
 
             RUSTFLAGS="-C linker-features=-lld" cargo build
 
-        Alternatively, you may also compile MuJoCo using the Clang compiler, which *should* [#clang-rust-comp]_ produce
+        Alternatively, you may also compile MuJoCo using **the Clang compiler**, which *should* [#clang-rust-comp]_ produce
         artifacts compatible with the rust-lld linker.
 
         .. [#clang-rust-comp] rust-lld, being an LLVM-compatible linker, should be able to link older clang-built
@@ -432,7 +432,7 @@ automatically downloaded by MuJoCo-rs, on certain platforms.
 
         .. seealso::
 
-           See this `Dockerfile <https://github.com/davidhozic/mujoco-rs/blob/v7.2.x/Dockerfile.ubuntu>`_
+           See this `Dockerfile <https://github.com/davidhozic/mujoco-rs/blob/v8.0.x/Dockerfile.ubuntu>`_
            for a reproducible build environment which, to our knowledge, matches MuJoCo's official
            build environment.
            The Dockerfile includes commented-out commands for installing the Rust toolchain and

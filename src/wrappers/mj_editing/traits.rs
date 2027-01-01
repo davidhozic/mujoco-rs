@@ -86,25 +86,29 @@ pub trait SpecItem: SpecElement {
     }
 
     /// Assign the item to a default class.
+    ///
+    /// <div class="warning">
+    /// Setting the class name only affects NEW children of this item (if it supports having children).
+    /// While the name of the default class is still set to this item, its attribute values
+    /// (and of its existing children) will not be copied over from the given default class.
+    ///
+    /// When saving to XML, this will show as the class name being set, with all attributes that differ
+    /// between item and the default class being explicitly overridden to the item's attribute value.
+    /// </div>
+    ///
     /// # Errors
     /// Returns [`MjEditError::NotFound`] when the default with the `class_name` doesn't exist.
+    ///
     /// # Panics
     /// When the `class_name` contains '\0' characters, a panic occurs.
     fn set_default(&mut self, class_name: &str) -> Result<(), MjEditError> {
-        /* Workaround to pass the borrow checker (we use the existing borrow) */
-        let cname = CString::new(class_name).unwrap();  // panics on interior NUL bytes only.
-        let element = self.element_pointer();
-        let spec = unsafe { mjs_getSpec(element) };
-        let default = unsafe { mjs_findDefault(spec, cname.as_ptr()) };
-        if default.is_null() {
-            return Err(MjEditError::NotFound);
-        }
-
+        // SAFETY: the item is a live element of its specification.
+        let default = unsafe { find_default(mjs_getSpec(self.element_pointer()), class_name) }?;
         unsafe { mjs_setDefault(self.element_mut_pointer(), default); }
         Ok(())
     }
 
-    /// Builder style make the item inherit from a default class.
+    /// Builder-style version of [`SpecItem::set_default`].
     /// # Errors
     /// Same as [`SpecItem::set_default`].
     /// # Panics
@@ -400,46 +404,22 @@ pub trait AttachTo<P>: sealed::Sealed {
 // A specification is no `SpecItem`, so it carries its own seal for this trait.
 impl sealed::Sealed for MjSpec {}
 
-impl AttachTo<MjsFrame> for MjsBody {
-    fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
-        self.element_mut_pointer()
-    }
+/// Implements [`AttachTo`] for all the supported combinations of a child and its parents.
+macro_rules! attach_to {
+    ($($child:ty => [$($parent:ty),*], |$this:ident| $element:expr;)*) => {$($(
+        impl AttachTo<$parent> for $child {
+            fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
+                let $this = self;
+                $element
+            }
+        }
+    )*)*};
 }
 
-impl AttachTo<MjsSite> for MjsBody {
-    fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
-        self.element_mut_pointer()
-    }
-}
-
-impl AttachTo<MjsFrame> for MjsFrame {
-    fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
-        self.element_mut_pointer()
-    }
-}
-
-impl AttachTo<MjsSite> for MjsFrame {
-    fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
-        self.element_mut_pointer()
-    }
-}
-
-impl AttachTo<MjsBody> for MjSpec {
-    fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
-        self.ffi().element
-    }
-}
-
-impl AttachTo<MjsFrame> for MjSpec {
-    fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
-        self.ffi().element
-    }
-}
-
-impl AttachTo<MjsSite> for MjSpec {
-    fn child_element_mut_pointer(&mut self) -> *mut mjsElement {
-        self.ffi().element
-    }
+attach_to! {
+    MjsBody  => [MjsFrame, MjsSite],          |body| body.element_mut_pointer();
+    MjsFrame => [MjsFrame, MjsSite],          |frame| frame.element_mut_pointer();
+    MjSpec   => [MjsBody, MjsFrame, MjsSite], |spec| spec.ffi().element;
 }
 
 /// A parent that [`mjs_attach`] accepts.

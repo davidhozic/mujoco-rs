@@ -1,4 +1,4 @@
-//! Demonstrates runtime GPU asset re-upload with the [`MjRenderer`].
+//! Demonstrates runtime GPU asset re-upload with the [`Renderer`].
 //!
 //! Three types of animated assets are rendered across multiple frames, each saved as a PNG:
 //!
@@ -10,13 +10,16 @@
 //!   deform into a wave surface.
 //!
 //! After modifying the raw asset arrays directly on the `MjData`'s embedded model, the
-//! changes are uploaded to the GPU via [`MjRenderer::update_hfield_from`],
-//! [`MjRenderer::update_texture_from`], and [`MjRenderer::update_mesh_from`] before
-//! calling [`MjRenderer::render`].  The output PNGs are written to `./output_renderer_asset_reupload/`.
+//! changes are uploaded to the GPU via [`Renderer::update_hfield_from`],
+//! [`Renderer::update_texture_from`], and [`Renderer::update_mesh_from`] before
+//! calling [`Renderer::render`].  The output PNGs are written to `./output_renderer_asset_reupload/`.
 use std::fs;
 
-use mujoco_rs::renderer::MjRenderer;
+use mujoco_rs::wrappers::mj_model::{MjtJoint, MjtGeomBase, MjtTexture, MjtTextureRoleBase};
+use mujoco_rs::wrappers::mj_visualization::{MjvCamera, MjtMouse};
+use mujoco_rs::renderer::Renderer;
 use mujoco_rs::prelude::*;
+
 use env_logger::Env;
 
 /// Width and height of the 2-D texture in pixels.
@@ -54,7 +57,7 @@ fn main() {
     let hf_nrow      = data.model().hfield_nrow()[0] as usize;
 
     let model = data.model();
-    let mut renderer = MjRenderer::builder()
+    let mut renderer = Renderer::builder()
         .width(0)   // 0 = inherit offwidth from model's visual.global settings
         .height(0)  // 0 = inherit offheight from model's visual.global settings
         .build(model)
@@ -117,7 +120,8 @@ fn main() {
         }
 
         /* Mesh: sinusoidal Z deformation based on radial distance + time */
-        let verts = m.mesh_vert_mut();
+        // SAFETY: the values are finite, and the mesh geom does not collide.
+        let verts = unsafe { m.mesh_vert_mut() };
         for k in 0..mesh_count {
             let x = verts[mesh_adr + k][0];
             let y = verts[mesh_adr + k][1];
@@ -148,7 +152,7 @@ fn main() {
 /// Builds an [`MjModel`] containing a heightfield, a textured ball, and a wave mesh.
 ///
 /// The offscreen buffer is sized to 1280x720 via the spec's `visual.global` settings so
-/// that callers can construct an [`MjRenderer`] with `width(0).height(0)` to inherit the
+/// that callers can construct an [`Renderer`] with `width(0).height(0)` to inherit the
 /// model's configured resolution.
 fn create_model() -> MjModel {
     let mut spec = MjSpec::new();
@@ -251,6 +255,8 @@ fn create_model() -> MjModel {
         .add_geom()
         .with_type(MjtGeomBase::mjGEOM_MESH)
         .with_meshname("wave")
+        .with_contype(0)
+        .with_conaffinity(0)
         .with_rgba([0.3, 0.7, 1.0, 1.0]);
 
     spec.compile().unwrap()

@@ -1,10 +1,12 @@
-//! This example illustrates how to use the user scene to draw custom
+//! This example illustrates how to use the user geoms to draw custom
 //! visual-only geoms.
 //! 
 //! This example uses the viewer in single-threaded fashion.
 use std::time::Duration;
 
-use mujoco_rs::viewer::MjViewer;
+use mujoco_rs::wrappers::mj_visualization::MjvGeom;
+use mujoco_rs::wrappers::mj_model::MjtGeom;
+use mujoco_rs::viewer::Viewer;
 use mujoco_rs::prelude::*;
 use env_logger::Env;
 
@@ -43,7 +45,7 @@ fn main() {
     let mut data = MjData::new(&model);  // or model.make_data()
 
     /* Launch a passive Rust-native viewer */
-    let mut viewer = MjViewer::launch_passive(
+    let mut viewer = Viewer::launch_passive(
         &model,
         10  // create space for 10 visual-only geoms
     )
@@ -63,20 +65,15 @@ fn main() {
         viewer.with_state_lock(|mut state_lock| {
             state_lock.sync_data(&mut data);
 
-            /* Prepare the scene */
-            let scene = state_lock.user_scene_mut();  // obtain a mutable reference to the user scene
-            scene.clear_geom();  // clear existing geoms
+            /* Prepare the geoms */
+            let geoms = state_lock.user_geoms_mut();  // obtain a mutable reference to the user geoms
+            geoms.clear();  // clear existing geoms
 
-            /* Create a line, that (visually) connects the two balls we have in the example model */
-            // SAFETY: the geom keeps the material, texture and object ids that create_geom sets to none.
-            let new_geom = unsafe {
-                scene.create_geom(
-                    MjtGeom::mjGEOM_LINE,  // type of geom to draw.
-                    None,  // size, ignore here as we set it below.
-                    None,   // position: ignore here as we set it below.
-                    None,   // rotational matrix: ignore here as we set it below.
-                    Some([1.0, 1.0, 1.0, 1.0])  // color (rgba): pure white.
-                )
+            /* Create a white line, that (visually) connects the two balls we have in the example model */
+            let mut new_geom = MjvGeom {
+                type_: MjtGeom::mjGEOM_LINE as i32,  // type of geom to draw.
+                rgba: [1.0, 1.0, 1.0, 1.0],  // color: pure white.
+                ..Default::default()
             };
 
             /* Read X, Y and Z coordinates of both balls. */
@@ -91,6 +88,9 @@ fn main() {
                 ball1_position,  // from
                 ball2_position     //  to
             );
+
+            /* Add the line to the user geoms */
+            geoms.push(new_geom);
         }).unwrap();
 
         viewer.render().unwrap();

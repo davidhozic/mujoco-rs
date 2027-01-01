@@ -80,18 +80,33 @@ state, performs an unchecked access, or does anything else relevant to the findi
 function name without reading its implementation is not sufficient. If the C/C++ source was
 not read, the candidate must be dropped.
 
+Follow the chain in the C code. Check also what the value affects (flags, counts, sizes, sparsity, poses, fields that C
+derives from it), and if those affected values can cause UB or an access out of bounds.
+
+**Not a finding:**
+- A MuJoCo bug that plain C or C++ code also has, or a parameter check that MuJoCo itself misses. List it separately,
+  so that it can be reported upstream.
+- A controlled stop with `mjERROR`.
+- A fault that needs an MJB file whose bytes were edited by hand. A model that compiles from XML does count.
+
 ### Phase 2 -- TRIAGE / DEDUP (barrier)
 Collect all candidates; dedupe by location+mechanism; drop out-of-scope items
 (unsafe-only-reachable; stride/length/type).
 The classify step after Phase 3 assigns the origin section (A or B, see the Deliverable).
 
 ### Phase 3 -- ADVERSARIAL VERIFICATION (pipeline, per surviving candidate)
-For each candidate spawn, independently:
-- a hostile **reachability refuter** prompted to *prove the issue is NOT reachable from safe
-  code* (default to "refuted" when uncertain), and
-- an independent **re-deriver** that reconstructs the mechanism from scratch without seeing the
-  finder's notes.
-Keep a finding only if it survives both (genuinely reachable + independently reproduced).
+Give the candidates of each finder cell to four agents:
+- Two provers and two disprovers work separately. None of them sees the answer of another. A prover must reproduce
+  the finding with its own code. A disprover must refute it with its own code.
+- A finding is confirmed only when all four agree that it is real, and rejected only when all four agree that it
+  is not. If they disagree, or if a vote is missing, the main agent checks it with its own program and its own
+  reading of the C code.
+- Each reproduction needs a control: a similar case that must pass, and that passes.
+- Reject a finding by a run, not by reasoning alone. A finding without a reproduction is "unproved": do not keep it,
+  and do not use it to reject another one. Compile-level evidence counts for a type-level claim.
+- The disprovers try to *prove that the issue is NOT reachable from safe code*. The provers build the mechanism from
+  scratch, without the notes of the finder.
+
 Apply the same C/C++ citation rule from Phase 1: read the source, cite file:line, or drop the claim.
 
 For thread-safety and other type-level claims, settle disputes with **compile-level evidence**:
@@ -112,7 +127,7 @@ Statuses (exactly four -- do not invent others; there is NO "Accepted"):
 | Status | When to use | Assignment rule |
 |---|---|---|
 | **Open** | Confirmed, not yet fixed | everything else |
-| **Defer (MuJoCo)** | Root cause is upstream; unfixable in the Rust wrapper alone | root cause is in MuJoCo C/C++ |
+| **Defer (MuJoCo)** | Upstream bug from the separate list; unfixable in the Rust wrapper alone | root cause is in MuJoCo C/C++ |
 | **Open (latent)** | Real bug, not practically triggerable today | requires e.g. >2^31 elements or similar |
 | **Fixed** | Fix was applied outside this skill run | only when the fix already exists in the codebase |
 

@@ -78,7 +78,8 @@ impl fmt::Debug for MjCache {
 
 #[cfg(test)]
 mod tests {
-    use crate::wrappers::{MjModel, MjVfs};
+    use crate::wrappers::mj_auxiliary::MjVfs;
+    use crate::wrappers::mj_model::MjModel;
     use super::*;
 
     /// The default cache size set inside the MuJoCo's code (1 << 20 gives scaler for MiB to bytes).
@@ -91,7 +92,8 @@ mod tests {
         let cache = MjCache::current();
         // Preallocated by default.
         assert_eq!(cache.capacity(), MJ_DEFAULT_CACHE_CAPACITY);
-        assert_eq!(cache.set_capacity(0), cache.capacity());
+        assert_eq!(cache.set_capacity(0), 0);
+        assert_eq!(cache.capacity(), 0);
     }
 
     /// Tests whether the cache actually caches elements.
