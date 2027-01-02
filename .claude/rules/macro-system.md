@@ -46,9 +46,11 @@ Creates raw-pointer slices safely (null-pointer and zero-length guarded):
 
 #### Sanitizer probe: `probe = <name>;`
 A scalar-arm block may open with `probe = <name>;`. The macro then also generates two
-`#[cfg(test)] pub(crate)` methods that touch the first and last element of every slice the block
-declares, on the read path and the write path. Each write restores the value it read, so no field
-changes.
+methods that touch the first and last element of every slice the block declares, on the read path
+and the write path. Each write restores the value it read, so no field changes. `<name>` exists
+under `#[cfg(any(test, sanitizer_probe))]` and is `pub`, because `tests/sanitizer.rs` calls it. Cargo
+sets `cfg(test)` only for the in-crate tests, so that file needs `RUSTFLAGS="--cfg sanitizer_probe"`.
+`<name>_unsafe` is `#[cfg(test)] pub(crate)`.
 
 | Method | Signature | Covers |
 |---|---|---|
@@ -61,8 +63,8 @@ sanitizer fault there is a real bug. Call `<name>_unsafe` only after the stage i
 `(read = unsafe)` fields need. The safe method being a safe `fn` is itself a check: an accessor
 that the split misroutes fails to compile.
 
-The two helpers it calls live in `src/util/testing.rs`, a `#[cfg(test)]` `pub(crate)` submodule
-of `util`. Both clone the element and pass the clone through `black_box`: the sanitizer
+The two helpers it calls live in `src/util/testing.rs`, a `pub(crate)` submodule of `util`
+under the same condition. Both clone the element and pass the clone through `black_box`: the sanitizer
 instruments a load or a store, not the creation of a reference, and a plain identity write
 disappears in the optimizer before the sanitizer pass runs. Every element type an
 `array_slice_dyn!` block casts to is therefore `Clone`.

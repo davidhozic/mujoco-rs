@@ -53,6 +53,12 @@ export RUSTFLAGS="-Zsanitizer=address"
 cargo +nightly test --lib --target x86_64-unknown-linux-gnu --no-default-features --features renderer
 ```
 
+To run the stage-order test with the array probes:
+```bash
+export RUSTFLAGS="-Zsanitizer=address --cfg sanitizer_probe"
+cargo +nightly test --test sanitizer --target x86_64-unknown-linux-gnu
+```
+
 To run a specific example (e.g., `basic`):
 ```bash
 export MUJOCO_STATIC_LINK_DIR="$(realpath mujoco/build/lib64)"

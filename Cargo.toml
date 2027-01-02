@@ -6,6 +6,9 @@ license-file = "LICENSE"
 repository  = "https://github.com/davidhozic/mujoco-rs"
 rust-version = "1.95"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(sanitizer_probe)'] }
+
 [workspace.lints.clippy]
 unnecessary_lazy_evaluations = "allow"
 
@@ -46,6 +49,11 @@ exclude = [
 
 [package.metadata.docs.rs]
 features = ["viewer-ui", "renderer-winit-fallback", "cpp-viewer"]
+
+# Without the harness, because the harness process crashes at exit under Miri.
+[[test]]
+name = "sanitizer"
+harness = false
 
 [[example]]
 name = "basic"

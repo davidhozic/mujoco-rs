@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::mujoco_c::{mj_version, mjVERSION_HEADER};
 
 /// Helpers for the generated sanitizer probes, and fixtures for the in-crate tests.
-#[cfg(test)]
+#[cfg(any(test, sanitizer_probe))]
 pub(crate) mod testing;
 
 /// Standard size of temporary error buffers passed to MuJoCo C functions.
@@ -939,8 +939,8 @@ macro_rules! array_slice_dyn {
             ///
             /// Each write restores the value it read, so no field changes. Call this on a freshly
             /// built value, before any pipeline stage runs.
-            #[cfg(test)]
-            pub(crate) fn $probe(&mut self) {
+            #[cfg(any(test, sanitizer_probe))]
+            pub fn $probe(&mut self) {
                 $(
                     $crate::probe_touch!(safe; $($unsafe_read)?;
                         $crate::util::testing::touch_slice_ends(&self.[<$name:camel:snake>]()));
